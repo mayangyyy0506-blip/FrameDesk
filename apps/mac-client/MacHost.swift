@@ -1,0 +1,548 @@
+import Foundation
+import Network
+import WebRTC
+import CryptoKit
+
+struct PendingHostApproval: Identifiable {
+    let id = UUID()
+    let peerIP: String
+    let peerName: String
+    let peerID: String
+    let digits: String
+    let requestTrust: Bool
+    let resolve: (_ input: Bool, _ audio: Bool, _ trust: Bool, _ ok: Bool) -> Void
+}
+
+private struct IncomingOffer: Decodable {
+    let Version: Int
+    let Mode: String
+    let Nonce: String
+    let SDP: String
+    let Quality: Quality
+    let Audio: Bool
+    let DeviceName: String
+    let DevicePub: String
+    let Signature: String
+    let Trust: Bool
+}
+
+/// Mac Controlled Host: listens on TLS 1.3 port 47988 with the exact same v2
+/// Ed25519 challenge-response + WebRTC protocol as Windows Host, allowing
+/// Windows (or another Mac) to view and control this Mac bidirectionally.
+final class MacHost: NSObject, ObservableObject {
+    @Published private(set) var listening = false
+    @Published private(set) var listeningIP = ""
+    @Published private(set) var inviteString = ""
+    @Published private(set) var invitePin = ""
+    @Published private(set) var activePeer = ""
+    @Published private(set) var statusNote = ""
+    @Published var pendingApproval: PendingHostApproval?
+    @Published var allowIncoming = true {
+        didSet {
+            if !allowIncoming {
+                closeInvite()
+                stopActiveSession("本机已关闭允许被连接")
+            }
+        }
+    }
+    var ctrlAsCommand = true {
+        didSet { injector.ctrlAsCommand = ctrlAsCommand }
+    }
+    var externalBusy: (() -> Bool)?
+
+    private let store: TrustStore
+    private let netQueue = DispatchQueue(label: "framedesk.machost.net")
+    private var listener: NWListener?
+    private var certHash = ""
+    private var inviteUntil = Date.distantPast
+    private var nonces: [String: Date] = [:]
+
+    private let factory = RTCPeerConnectionFactory(
+        encoderFactory: RTCVideoEncoderFactoryH264(),
+        decoderFactory: RTCVideoDecoderFactoryH264()
+    )
+    private var pc: RTCPeerConnection?
+    private var dc: RTCDataChannel?
+    private var capture: MacCapture?
+    private var injector = MacInputInjector()
+    private var allowInput = false
+    private var inputActive = false
+    private var leaseTimer: Timer?
+    private var lastPing: Double = 0
+    private var inviteTimer: Timer?
+
+    init(store: TrustStore) {
+        self.store = store
+        super.init()
+    }
+
+    var isBusy: Bool { pc != nil || pendingApproval != nil }
+
+    func startListening(ip: String, port: UInt16 = 47988) {
+        stopListening()
+        guard let tlsId = store.loadOrCreateTLSIdentity() else {
+            DispatchQueue.main.async { self.statusNote = "无法初始化本机 TLS 证书" }
+            return
+        }
+        certHash = tlsId.certHash
+        let tlsOpts = NWProtocolTLS.Options()
+        sec_protocol_options_set_local_identity(tlsOpts.securityProtocolOptions, tlsId.secIdentity)
+        sec_protocol_options_set_min_tls_protocol_version(tlsOpts.securityProtocolOptions, .TLSv13)
+        let params = NWParameters(tls: tlsOpts)
+        params.allowLocalEndpointReuse = true
+        params.requiredLocalEndpoint = NWEndpoint.hostPort(host: NWEndpoint.Host(ip), port: NWEndpoint.Port(rawValue: port)!)
+        do {
+            let ln = try NWListener(using: params)
+            ln.stateUpdateHandler = { [weak self] state in
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    switch state {
+                    case .ready:
+                        self.listening = true
+                        self.listeningIP = ip
+                        self.statusNote = "已就绪：已信任设备可直接免码连接本机"
+                    case .failed(let err):
+                        self.listening = false
+                        self.statusNote = "监听失败：\(err.localizedDescription)"
+                    default: break
+                    }
+                }
+            }
+            ln.newConnectionHandler = { [weak self] conn in
+                self?.handleConnection(conn)
+            }
+            ln.start(queue: netQueue)
+            self.listener = ln
+        } catch {
+            DispatchQueue.main.async { self.statusNote = "无法启动监听：\(error.localizedDescription)" }
+        }
+    }
+
+    func stopListening() {
+        closeInvite()
+        stopActiveSession("本机已停止监听")
+        listener?.cancel()
+        listener = nil
+        DispatchQueue.main.async {
+            self.listening = false
+        }
+    }
+
+    func openInvite() {
+        guard listening, !listeningIP.isEmpty, !certHash.isEmpty else { return }
+        allowIncoming = true
+        inviteUntil = Date().addingTimeInterval(300)
+        let full = "\(listeningIP):47988#\(certHash)"
+        let prefix = String(certHash.prefix(20))
+        let formatted = stride(from: 0, to: 20, by: 5).map {
+            String(prefix.dropFirst($0).prefix(5))
+        }.joined(separator: " ")
+        DispatchQueue.main.async {
+            self.inviteString = full
+            self.invitePin = formatted
+            self.inviteTimer?.invalidate()
+            self.inviteTimer = Timer.scheduledTimer(withTimeInterval: 300, repeats: false) { [weak self] _ in
+                self?.closeInvite()
+            }
+        }
+    }
+
+    func closeInvite() {
+        inviteUntil = .distantPast
+        DispatchQueue.main.async {
+            self.inviteTimer?.invalidate()
+            self.inviteTimer = nil
+            self.inviteString = ""
+            self.invitePin = ""
+        }
+    }
+
+    func stopActiveSession(_ reason: String = "已断开连接") {
+        DispatchQueue.main.async {
+            self.leaseTimer?.invalidate()
+            self.leaseTimer = nil
+            self.injector.releaseAll()
+            self.capture?.stop()
+            self.capture = nil
+            self.dc?.delegate = nil
+            self.dc?.close()
+            self.dc = nil
+            self.pc?.delegate = nil
+            self.pc?.close()
+            self.pc = nil
+            self.allowInput = false
+            self.inputActive = false
+            self.activePeer = ""
+            if let pending = self.pendingApproval {
+                self.pendingApproval = nil
+                pending.resolve(false, false, false, false)
+            }
+            if self.listening {
+                self.statusNote = reason
+            }
+        }
+    }
+
+    private func handleConnection(_ conn: NWConnection) {
+        conn.start(queue: netQueue)
+        var buffer = Data()
+        func readMore() {
+            conn.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, isComplete, error in
+                guard let self else { conn.cancel(); return }
+                if let data { buffer.append(data) }
+                if let (method, path, headers, body) = self.parseHTTP(buffer) {
+                    self.routeHTTP(conn: conn, method: method, path: path, headers: headers, body: body)
+                    return
+                }
+                if isComplete || error != nil || buffer.count > 131072 {
+                    conn.cancel()
+                    return
+                }
+                readMore()
+            }
+        }
+        readMore()
+    }
+
+    private func parseHTTP(_ data: Data) -> (String, String, [String: String], Data)? {
+        let sep = Data("\r\n\r\n".utf8)
+        guard let range = data.range(of: sep) else { return nil }
+        guard let headerText = String(data: data[..<range.lowerBound], encoding: .utf8) else { return nil }
+        let lines = headerText.components(separatedBy: "\r\n")
+        guard let first = lines.first else { return nil }
+        let parts = first.split(separator: " ")
+        guard parts.count >= 2 else { return nil }
+        var headers: [String: String] = [:]
+        for line in lines.dropFirst() {
+            if let colon = line.firstIndex(of: ":") {
+                let k = line[..<colon].trimmingCharacters(in: .whitespaces).lowercased()
+                let v = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+                headers[k] = v
+            }
+        }
+        let bodyStart = range.upperBound
+        let contentLen = Int(headers["content-length"] ?? "0") ?? 0
+        guard data.count - bodyStart >= contentLen else { return nil }
+        let body = data[bodyStart..<(bodyStart + contentLen)]
+        return (String(parts[0]), String(parts[1]), headers, Data(body))
+    }
+
+    private func sendHTTP(_ conn: NWConnection, status: Int, body: Data) {
+        let statusText: String
+        switch status {
+        case 200: statusText = "OK"
+        case 400: statusText = "Bad Request"
+        case 403: statusText = "Forbidden"
+        case 409: statusText = "Conflict"
+        case 422: statusText = "Unprocessable Entity"
+        default: statusText = "Error"
+        }
+        let head = "HTTP/1.1 \(status) \(statusText)\r\nContent-Type: application/json\r\nCache-Control: no-store\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n"
+        var payload = Data(head.utf8)
+        payload.append(body)
+        conn.send(content: payload, completion: .contentProcessed { _ in conn.cancel() })
+    }
+
+    private func sendJSONError(_ conn: NWConnection, status: Int, code: String) {
+        let data = (try? JSONSerialization.data(withJSONObject: ["error": code])) ?? Data()
+        sendHTTP(conn, status: status, body: data)
+    }
+
+    private func remoteIP(_ conn: NWConnection) -> String {
+        if case .hostPort(let host, _) = conn.endpoint {
+            let s = "\(host)"
+            if let pct = s.firstIndex(of: "%") { return String(s[..<pct]) }
+            return s
+        }
+        return ""
+    }
+
+    private func issueNonce() -> String {
+        var bytes = [UInt8](repeating: 0, count: 32)
+        _ = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
+        let nonce = TrustStore.hexEncode(bytes)
+        let now = Date()
+        nonces = nonces.filter { $0.value > now }
+        nonces[nonce] = now.addingTimeInterval(30)
+        return nonce
+    }
+
+    private func consumeNonce(_ nonce: String) -> Bool {
+        guard nonce.count == 64, let exp = nonces.removeValue(forKey: nonce) else { return false }
+        return exp > Date()
+    }
+
+    private func extractSDPFingerprint(_ sdp: String) -> (digits: String, full: String)? {
+        let lines = sdp.components(separatedBy: "\r\n")
+        let hashes = lines.compactMap { line -> String? in
+            let t = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard t.hasPrefix("a=fingerprint:sha-256 ") else { return nil }
+            return t.split(separator: " ").last.map { String($0).replacingOccurrences(of: ":", with: "").uppercased() }
+        }
+        guard let full = hashes.first, full.count == 64, Set(hashes).count == 1 else { return nil }
+        let digits = stride(from: 0, to: 16, by: 4).map { String(full.dropFirst($0).prefix(4)) }.joined(separator: " ")
+        return (digits, full)
+    }
+
+    private func routeHTTP(conn: NWConnection, method: String, path: String, headers: [String: String], body: Data) {
+        guard method == "POST", headers["origin"] == nil, headers["content-type"]?.contains("application/json") == true else {
+            sendJSONError(conn, status: 403, code: "forbidden")
+            return
+        }
+        if path == "/challenge" {
+            let nonce = issueNonce()
+            let resp: [String: Any] = [
+                "Nonce": nonce,
+                "DeviceID": store.deviceID,
+                "DeviceName": store.deviceName,
+                "DevicePub": store.publicKeyHex,
+                "Sig": store.signHostChallenge(nonce: nonce, certHash: certHash)
+            ]
+            let data = (try? JSONSerialization.data(withJSONObject: resp)) ?? Data()
+            sendHTTP(conn, status: 200, body: data)
+            return
+        }
+        guard path == "/pair" else {
+            sendJSONError(conn, status: 404, code: "not_found")
+            return
+        }
+        guard let offer = try? JSONDecoder().decode(IncomingOffer.self, from: body),
+              offer.Version == 2, offer.Quality.valid,
+              let fp = extractSDPFingerprint(offer.SDP) else {
+            sendJSONError(conn, status: 400, code: "bad_request")
+            return
+        }
+        guard consumeNonce(offer.Nonce) else {
+            sendJSONError(conn, status: 403, code: "invalid_nonce")
+            return
+        }
+        guard TrustStore.verifyClientPair(pubHex: offer.DevicePub, nonce: offer.Nonce, certHash: certHash, sdpFingerprint: fp.full, sigHex: offer.Signature) else {
+            sendJSONError(conn, status: 403, code: "bad_signature")
+            return
+        }
+        let ip = remoteIP(conn)
+        DispatchQueue.main.async {
+            guard self.allowIncoming else {
+                self.sendJSONError(conn, status: 403, code: "disabled")
+                return
+            }
+            if self.isBusy || self.externalBusy?() == true {
+                self.sendJSONError(conn, status: 409, code: "busy")
+                return
+            }
+            let peerName = offer.DeviceName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? ip : offer.DeviceName
+            if let trusted = self.store.device(pubKey: offer.DevicePub) {
+                self.store.touch(pubKey: offer.DevicePub, name: peerName, endpoint: ip)
+                self.negotiateWebRTC(conn: conn, offer: offer, peerLabel: "已信任 · \(peerName)", allowInput: true, allowAudio: false, mutualGranted: trusted.mutual)
+                return
+            }
+            if offer.Mode == "trusted" {
+                self.sendJSONError(conn, status: 403, code: "untrusted")
+                return
+            }
+            guard offer.Mode == "invite", Date() < self.inviteUntil else {
+                self.sendJSONError(conn, status: 403, code: "invite_closed")
+                return
+            }
+            NSApp.requestUserAttention(.criticalRequest)
+            self.pendingApproval = PendingHostApproval(
+                peerIP: ip,
+                peerName: peerName,
+                peerID: TrustStore.fingerprint(offer.DevicePub),
+                digits: fp.digits,
+                requestTrust: offer.Trust
+            ) { [weak self] allowIn, allowAu, allowTrust, ok in
+                guard let self else { return }
+                self.pendingApproval = nil
+                guard ok else {
+                    self.sendJSONError(conn, status: 403, code: "denied")
+                    return
+                }
+                self.closeInvite()
+                let mutual = offer.Trust && allowTrust
+                if mutual {
+                    self.store.trust(pubKey: offer.DevicePub, name: peerName, endpoint: ip, mutual: true)
+                }
+                self.negotiateWebRTC(conn: conn, offer: offer, peerLabel: peerName, allowInput: allowIn, allowAudio: allowAu && offer.Audio, mutualGranted: mutual)
+            }
+        }
+    }
+
+    private func negotiateWebRTC(conn: NWConnection, offer: IncomingOffer, peerLabel: String,
+                                 allowInput: Bool, allowAudio: Bool, mutualGranted: Bool) {
+        let cfg = RTCConfiguration()
+        cfg.sdpSemantics = .unifiedPlan
+        cfg.iceServers = []
+        cfg.bundlePolicy = .maxBundle
+        cfg.tcpCandidatePolicy = .disabled
+        cfg.continualGatheringPolicy = .gatherOnce
+        let constraints = RTCMediaConstraints(mandatoryConstraints: nil, optionalConstraints: nil)
+        guard let peer = factory.peerConnection(with: cfg, constraints: constraints, delegate: self) else {
+            sendJSONError(conn, status: 422, code: "negotiate")
+            return
+        }
+        self.pc = peer
+        self.allowInput = allowInput
+        self.inputActive = false
+        self.activePeer = peerLabel
+
+        let videoSource = factory.videoSource()
+        let videoTrack = factory.videoTrack(with: videoSource, trackId: "screen")
+        peer.add(videoTrack, streamIds: ["framedesk"])
+
+        let cap = MacCapture(videoSource: videoSource, quality: offer.Quality)
+        cap.onInfo = { [weak self] info in
+            DispatchQueue.main.async { self?.sendControl(["type": "media", "message": info]) }
+        }
+        cap.onError = { [weak self] err in
+            DispatchQueue.main.async {
+                self?.sendControl(["type": "error", "message": err])
+                self?.stopActiveSession(err)
+            }
+        }
+        self.capture = cap
+
+        peer.setRemoteDescription(RTCSessionDescription(type: .offer, sdp: offer.SDP)) { [weak self] err in
+            guard let self else { return }
+            if err != nil {
+                self.sendJSONError(conn, status: 422, code: "negotiate")
+                self.stopActiveSession("协商失败")
+                return
+            }
+            peer.answer(for: constraints) { [weak self] answerSDP, err in
+                guard let self, let answerSDP, err == nil else {
+                    self?.sendJSONError(conn, status: 422, code: "negotiate")
+                    self?.stopActiveSession("无法生成应答")
+                    return
+                }
+                peer.setLocalDescription(answerSDP) { [weak self] err in
+                    guard let self, err == nil else {
+                        self?.sendJSONError(conn, status: 422, code: "negotiate")
+                        self?.stopActiveSession("本地媒体配置失败")
+                        return
+                    }
+                    self.waitICEAndReply(peer: peer, conn: conn, allowInput: allowInput, allowAudio: allowAudio, mutualGranted: mutualGranted)
+                }
+            }
+        }
+    }
+
+    private func waitICEAndReply(peer: RTCPeerConnection, conn: NWConnection,
+                                 allowInput: Bool, allowAudio: Bool, mutualGranted: Bool, attempts: Int = 50) {
+        if peer.iceGatheringState == .complete || attempts <= 0 {
+            guard let sdp = peer.localDescription?.sdp else {
+                sendJSONError(conn, status: 422, code: "negotiate")
+                stopActiveSession("收集局域网地址超时")
+                return
+            }
+            let reply: [String: Any] = [
+                "SDP": sdp,
+                "Input": allowInput,
+                "Audio": false,
+                "Trusted": mutualGranted,
+                "DeviceID": store.deviceID,
+                "DeviceName": store.deviceName,
+                "DevicePub": store.publicKeyHex,
+                "ExactAspect": true,
+                "CoalescedDisplays": 1,
+                "PrivacyActive": false
+            ]
+            let data = (try? JSONSerialization.data(withJSONObject: reply)) ?? Data()
+            sendHTTP(conn, status: 200, body: data)
+            DispatchQueue.main.async {
+                self.capture?.start()
+                self.lastPing = CACurrentMediaTime()
+                self.leaseTimer?.invalidate()
+                self.leaseTimer = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { [weak self] _ in
+                    guard let self, self.pc != nil else { return }
+                    if self.dc != nil && CACurrentMediaTime() - self.lastPing > 2.5 {
+                        self.stopActiveSession("心跳超时，已释放键鼠并断开")
+                    }
+                }
+            }
+            return
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
+            self?.waitICEAndReply(peer: peer, conn: conn, allowInput: allowInput, allowAudio: allowAudio, mutualGranted: mutualGranted, attempts: attempts - 1)
+        }
+    }
+
+    private func sendControl(_ obj: [String: Any]) {
+        guard let dc, dc.readyState == .open,
+              let data = try? JSONSerialization.data(withJSONObject: obj) else { return }
+        dc.sendData(RTCDataBuffer(data: data, isBinary: false))
+    }
+}
+
+extension MacHost: RTCPeerConnectionDelegate, RTCDataChannelDelegate {
+    func peerConnection(_ peerConnection: RTCPeerConnection, didChange stateChanged: RTCSignalingState) {}
+    func peerConnection(_ peerConnection: RTCPeerConnection, didAdd stream: RTCMediaStream) {}
+    func peerConnection(_ peerConnection: RTCPeerConnection, didRemove stream: RTCMediaStream) {}
+    func peerConnectionShouldNegotiate(_ peerConnection: RTCPeerConnection) {}
+    func peerConnection(_ peerConnection: RTCPeerConnection, didChange newState: RTCIceGatheringState) {}
+    func peerConnection(_ peerConnection: RTCPeerConnection, didGenerate candidate: RTCIceCandidate) {}
+    func peerConnection(_ peerConnection: RTCPeerConnection, didRemove candidates: [RTCIceCandidate]) {}
+    func peerConnection(_ peerConnection: RTCPeerConnection, didChange newState: RTCIceConnectionState) {
+        if newState == .disconnected || newState == .failed || newState == .closed {
+            stopActiveSession("对端已断开")
+        }
+    }
+    func peerConnection(_ peerConnection: RTCPeerConnection, didOpen dataChannel: RTCDataChannel) {
+        DispatchQueue.main.async {
+            guard dataChannel.label == "framedesk.v1" else { return }
+            self.dc = dataChannel
+            dataChannel.delegate = self
+            self.lastPing = CACurrentMediaTime()
+        }
+    }
+
+    func dataChannelDidChangeState(_ dataChannel: RTCDataChannel) {
+        if dataChannel.readyState == .closed {
+            stopActiveSession("对端已断开")
+        }
+    }
+
+    func dataChannel(_ dataChannel: RTCDataChannel, didReceiveMessageWith buffer: RTCDataBuffer) {
+        guard buffer.data.count <= 8192,
+              let msg = try? JSONSerialization.jsonObject(with: buffer.data) as? [String: Any],
+              let type = msg["type"] as? String else { return }
+        DispatchQueue.main.async {
+            switch type {
+            case "ping":
+                self.lastPing = CACurrentMediaTime()
+                if let seq = msg["seq"] { self.sendControl(["type": "pong", "seq": seq]) }
+            case "activate":
+                self.inputActive = self.allowInput
+                self.capture?.setShowCursor(!self.inputActive)
+            case "pause":
+                self.inputActive = false
+                self.injector.releaseAll()
+                self.capture?.setShowCursor(true)
+            case "cursor":
+                if let show = msg["show"] as? Bool {
+                    self.capture?.setShowCursor(self.inputActive ? show : true)
+                }
+            case "quality":
+                if let qDict = msg["quality"] as? [String: Any],
+                   let data = try? JSONSerialization.data(withJSONObject: qDict),
+                   let q = try? JSONDecoder().decode(Quality.self, from: data), q.valid {
+                    self.inputActive = false
+                    self.injector.releaseAll()
+                    self.capture?.setShowCursor(true)
+                    self.capture?.updateQuality(q) { ok in
+                        self.sendControl(["type": "quality", "message": ok ? "ok" : "restored"])
+                    }
+                }
+            case "privacy":
+                // Per user decision Q12: Mac controlled side stays lit without a black overlay.
+                self.sendControl(["type": "privacy", "enabled": false, "message": "Mac 被控端按设置不启用黑幕遮罩"])
+            case "bye":
+                self.stopActiveSession("主控端已断开")
+            default:
+                if self.inputActive {
+                    self.injector.apply(msg)
+                }
+            }
+        }
+    }
+}

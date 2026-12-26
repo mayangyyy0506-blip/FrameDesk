@@ -37,6 +37,9 @@ final class VideoPlane: MTKView {
     private var latest: RTCVideoFrame?
     private var lastTimestamp: Int32?
     private var inFlight = 0
+    var fillMode = true {
+        didSet { if oldValue != fillMode { needsDisplay = true } }
+    }
     var presented: ((CGSize, Double)->Void)?
     var failed: ((String)->Void)?
 
@@ -55,6 +58,8 @@ final class VideoPlane: MTKView {
     }
     required init(coder: NSCoder) { fatalError() }
 
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
     func display(_ frame: RTCVideoFrame) {
         latest = frame
         needsDisplay = true
@@ -70,11 +75,13 @@ final class VideoPlane: MTKView {
         let size = CGSize(width: Int(frame.width), height: Int(frame.height))
         let target = CGRect(x:0,y:0,width:drawable.texture.width,height:drawable.texture.height)
         let src = CIImage(cvPixelBuffer: nv12.pixelBuffer)
-        let scale = min(target.width/size.width, target.height/size.height)
+        let scale = fillMode ? max(target.width/size.width, target.height/size.height)
+                             : min(target.width/size.width, target.height/size.height)
         let rect = CGRect(x:(target.width-size.width*scale)/2, y:(target.height-size.height*scale)/2,
                           width:size.width*scale, height:size.height*scale)
         let fitted = src.transformed(by:CGAffineTransform(a:rect.width/src.extent.width,b:0,c:0,
                                   d:rect.height/src.extent.height,tx:rect.minX,ty:rect.minY))
+            .cropped(to: target)
         let image = fitted.composited(over:CIImage(color:.black).cropped(to:target))
         let start = CACurrentMediaTime()
         context.render(image, to: drawable.texture, commandBuffer:cmd, bounds:target, colorSpace:space)
@@ -105,6 +112,12 @@ final class Surface: NSView {
     let input = RemoteInput(frame:.zero)
     let video: VideoPlane
     let sink: FrameSink
+    var fillMode: Bool = true {
+        didSet {
+            video.fillMode = fillMode
+            input.fillMode = fillMode
+        }
+    }
     init?(frameSize: CGSize = .zero) {
         guard let plane = VideoPlane(frameSize:frameSize) else {return nil}
         video = plane
@@ -121,5 +134,10 @@ final class Surface: NSView {
         video.frame = bounds
         input.frame = bounds
         video.needsDisplay = true
+    }
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let local = convert(point, from: superview)
+        guard bounds.contains(local) else { return nil }
+        return input
     }
 }

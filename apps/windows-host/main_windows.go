@@ -6,8 +6,11 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"sync/atomic"
 
+	"framedesk/internal/client"
 	"framedesk/internal/desk"
+	"framedesk/internal/display"
 	"framedesk/internal/link"
 	"framedesk/internal/trust"
 	"framedesk/media"
@@ -15,7 +18,12 @@ import (
 )
 
 func main() {
-	store, err := trust.Open("")
+	stateDir, _ := trust.DefaultDir()
+	disp := display.NewController(stateDir)
+	disp.RecoverPending()
+	defer disp.Close()
+
+	store, err := trust.Open(stateDir)
 	if err != nil {
 		alert("无法初始化设备身份：" + err.Error())
 		return
@@ -23,6 +31,7 @@ func main() {
 	var mu sync.Mutex
 	var active *link.Host
 	var activeIP string
+	var clientBusy atomic.Bool
 
 	ui := link.UI{
 		Approve: func(req link.ApprovalRequest) link.ApprovalResult {
@@ -49,6 +58,8 @@ func main() {
 		if err != nil {
 			return err
 		}
+		h.SetDisplay(disp)
+		h.SetExternalBusy(clientBusy.Load)
 		active = h
 		activeIP = ip
 		go func(host *link.Host) {
@@ -94,20 +105,65 @@ func main() {
 		if h != nil {
 			h.Stop()
 		}
+		disp.Close()
+	}
+
+	launchViewer := func(target client.Target) error {
+		mu.Lock()
+		h := active
+		mu.Unlock()
+		if h != nil && h.Active() {
+			return errors.New("本机正在被远程控制，请先断开当前共享后再连接对方")
+		}
+		if !clientBusy.CompareAndSwap(false, true) {
+			return errors.New("已有正在进行的远程控制窗口")
+		}
+		go func() {
+			defer clientBusy.Store(false)
+			reason := client.RunViewerWindow(context.Background(), target, store, link.Quality{Width: 1920, Height: 1080, FPS: 60, Kbps: 20000})
+			desk.TrustedChanged()
+			desk.Ended(reason)
+		}()
+		return nil
+	}
+
+	connectInvite := func(addr, code string, requestTrust bool) error {
+		target, err := client.ParseInvite(addr, code, false)
+		if err != nil {
+			return err
+		}
+		target.RequestTrust = requestTrust
+		return launchViewer(target)
+	}
+
+	connectTrusted := func(peer trust.Peer) error {
+		host, port, err := client.ParseEndpoint(peer.LastAddr, false)
+		if err != nil {
+			return errors.New("该已信任设备缺少有效的局域网地址，请重新配对或核对地址")
+		}
+		p := peer
+		return launchViewer(client.Target{
+			Host:         host,
+			Port:         port,
+			TrustedPeer:  &p,
+			RequestTrust: true,
+		})
 	}
 
 	cb := desk.Callbacks{
-		DeviceName:  store.DeviceName(),
-		DeviceID:    store.DeviceID(),
-		Addresses:   link.Addresses(),
-		Bind:        bind,
-		OpenInvite:  openInvite,
-		CloseInvite: closeInvite,
-		StopSession: stopSession,
-		Shutdown:    shutdown,
-		Check:       func(ctx context.Context) string { return link.LocalVideoCheck(ctx, media.Desktop{}) },
-		ListTrusted: store.List,
-		Revoke:      store.Revoke,
+		DeviceName:     store.DeviceName(),
+		DeviceID:       store.DeviceID(),
+		Addresses:      link.Addresses(),
+		Bind:           bind,
+		OpenInvite:     openInvite,
+		CloseInvite:    closeInvite,
+		StopSession:    stopSession,
+		Shutdown:       shutdown,
+		Check:          func(ctx context.Context) string { return link.LocalVideoCheck(ctx, media.Desktop{}) },
+		ListTrusted:    store.List,
+		Revoke:         store.Revoke,
+		ConnectInvite:  connectInvite,
+		ConnectTrusted: connectTrusted,
 	}
 	if err := desk.Run(cb); err != nil {
 		alert(err.Error())

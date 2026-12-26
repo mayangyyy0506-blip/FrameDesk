@@ -50,6 +50,7 @@ precondition(movement?["dx"] as? Int == 1 && movement?["dy"] as? Int == -1)
 let _ = NSApplication.shared
 let testWin = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 600), styleMask: [.titled], backing: .buffered, defer: false)
 let inputView = RemoteInput(frame: NSRect(x: 0, y: 0, width: 800, height: 600))
+inputView.fillMode = false
 inputView.videoSize = CGSize(width: 1920, height: 1080) // fitted height = 450, vertical margins = 75..525
 testWin.contentView?.addSubview(inputView)
 // AppKit window coordinates have bottom-left origin: y=525 is top of fitted video, y=75 is bottom of fitted video.
@@ -65,6 +66,15 @@ precondition(abs(botLeft.x - 0) < 1e-6 && abs(botLeft.y - 1) < 1e-6)
 precondition(abs(botRight.x - 1) < 1e-6 && abs(botRight.y - 1) < 1e-6)
 precondition(upperMid.y < lowerMid.y, "moving up must decrease normalized Y")
 precondition(topLeft.x < topRight.x, "moving right must increase normalized X")
+// Verify zero-black-bar fillMode mapping (16:9 video filling 4:3 canvas 800x600)
+inputView.fillMode = true
+let fillTop = inputView.mapPoint(windowPoint: CGPoint(x: 400, y: 600), dragging: false)!
+let fillBot = inputView.mapPoint(windowPoint: CGPoint(x: 400, y: 0), dragging: false)!
+precondition(abs(fillTop.x - 0.5) < 1e-6 && abs(fillTop.y - 0) < 1e-6)
+precondition(abs(fillBot.x - 0.5) < 1e-6 && abs(fillBot.y - 1) < 1e-6)
+precondition(inputView.wantsLayer && inputView.acceptsFirstMouse(for: nil) == false)
+inputView.enabled = true
+precondition(inputView.acceptsFirstMouse(for: nil) == true)
 
 // Verify persistent Ed25519 identity and TrustStore lifecycle.
 let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("framedesk-trust-\(UUID().uuidString)", isDirectory: true)

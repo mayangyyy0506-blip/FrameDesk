@@ -20,6 +20,13 @@ void *audio_open(char *error, int cap);
 int audio_read(void *handle, short *dest, int frames);
 void audio_close(void *handle);
 
+// Hardware/software H.264 decoder + D3D11 SwapChain presenter for Windows viewer mode.
+void *viewer_open(unsigned long long hwnd, char *error, int cap);
+void viewer_resize(void *handle, int width, int height);
+int viewer_decode(void *handle, const unsigned char *annexB, int length, int fillMode, int *outWidth, int *outHeight);
+const char *viewer_error(void *handle);
+void viewer_close(void *handle);
+
 #ifdef __cplusplus
 }
 #endif

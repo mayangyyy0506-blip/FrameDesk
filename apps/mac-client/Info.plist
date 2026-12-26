@@ -15,6 +15,6 @@
     <key>LSMinimumSystemVersion</key><string>14.0</string>
     <key>NSHighResolutionCapable</key><true/>
     <key>NSLocalNetworkUsageDescription</key>
-    <string>帧桥需要连接你指定并授权的 Windows 工作站，接收画面与系统声音并发送键鼠操作。</string>
+    <string>帧桥需要在局域网内与已授权的设备互相连接，传输画面与键鼠控制。</string>
 </dict>
 </plist>

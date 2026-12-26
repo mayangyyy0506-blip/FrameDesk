@@ -58,14 +58,21 @@ func TestCoordinatesAndText(t *testing.T) {
 	var i Input
 	for _, msg := range []string{
 		`{"type":"move","x":0.5,"y":1}`,
+		`{"type":"button","button":0,"down":true,"x":0.25,"y":0.5}`,
+		`{"type":"button","button":0,"down":false,"x":0.25,"y":0.5}`,
 		`{"type":"wheel","dx":-120,"dy":240}`,
 		`{"type":"text","text":"帧🎬"}`,
 	} {
-		if err := i.apply([]byte(msg), func(es []nativeEvent) int { got = append(got, es...); return len(es) }, nil); err != nil {
+		if err := i.apply([]byte(msg), func(es []nativeEvent) int { got = append(got, es...); return len(es) }, func(control) bool { return true }); err != nil {
 			t.Fatal(err)
 		}
 	}
-	want := []nativeEvent{mouse(0x8001, 32768, 65535, 0), mouse(0x800, 0, 0, 240), mouse(0x1000, 0, 0, -120)}
+	want := []nativeEvent{
+		mouse(0x8001, 32768, 65535, 0),
+		mouse(0x8001, 16384, 32768, 0), mouse(2, 0, 0, 0),
+		mouse(0x8001, 16384, 32768, 0), mouse(4, 0, 0, 0),
+		mouse(0x800, 0, 0, 240), mouse(0x1000, 0, 0, -120),
+	}
 	for _, c := range []uint16{'帧', 0xd83c, 0xdfac} {
 		want = append(want, keyboard(c, 4), keyboard(c, 6))
 	}

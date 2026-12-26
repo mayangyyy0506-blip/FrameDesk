@@ -83,7 +83,7 @@ struct DeskRoot: View {
                 }.opacity(0.65).padding(.horizontal,14).padding(.top,25)
                 ForEach(model.recent, id:\.self){ endpoint in
                     Button {
-                        model.address = endpoint;model.code = "";model.page = .home;model.show("请输入这台工作站的新配对码。")
+                        model.address = endpoint;model.code = "";model.page = .home;model.show("请输入对方的新控制码。")
                     } label:{
                         Label(endpoint,systemImage:"desktopcomputer").font(.system(size:12,design:.monospaced)).lineLimit(1)
                     }.buttonStyle(.plain).padding(.leading,14).frame(height:26)
@@ -113,7 +113,7 @@ private struct Heading: View {
                 Text(title).font(.system(size:27,weight:.bold))
                 Spacer()
                 if network {
-                    Label("局域网直连",systemImage:"network").font(.system(size:12,weight:.medium))
+                    Label("局域网双向互控",systemImage:"arrow.left.arrow.right.circle").font(.system(size:12,weight:.medium))
                         .foregroundStyle(highlight).padding(.horizontal,11).padding(.vertical,6)
                         .background(highlight.opacity(0.11),in:Capsule())
                 }
@@ -124,7 +124,7 @@ private struct Heading: View {
 }
 
 private extension View {
-    func panel(_ padding:CGFloat=24)->some View {
+    func panel(_ padding:CGFloat=22)->some View {
         self.padding(padding).frame(maxWidth:.infinity,alignment:.leading)
             .background(board,in:RoundedRectangle(cornerRadius:16))
             .overlay(RoundedRectangle(cornerRadius:16).stroke(line,lineWidth:1))
@@ -132,7 +132,7 @@ private extension View {
     }
     func pane()->some View {
         ScrollView {
-            self.frame(maxWidth:642,alignment:.leading).padding(.horizontal,46).padding(.vertical,34)
+            self.frame(maxWidth:656,alignment:.leading).padding(.horizontal,42).padding(.vertical,32)
                 .frame(maxWidth:.infinity,alignment:.center)
         }
     }
@@ -141,21 +141,73 @@ private extension View {
 struct PrimaryButton: ButtonStyle {
     func makeBody(configuration:Configuration)->some View {
         configuration.label.foregroundColor(.white).font(.system(size:15,weight:.semibold))
-            .frame(maxWidth:.infinity).frame(height:46)
+            .frame(maxWidth:.infinity).frame(height:44)
             .background(LinearGradient(colors:[blue,Color(red:0.24,green:0.33,blue:0.88)],startPoint:.leading,endPoint:.trailing),in:RoundedRectangle(cornerRadius:10))
             .contentShape(Rectangle()).opacity(configuration.isPressed ? 0.77 : 1)
     }
 }
+
 private struct ConnectionForm: View {
     @ObservedObject var model: Model
     @FocusState private var focus: Int?
     @State private var editingPubKey: String?
     @State private var editingAddress = ""
+    @State private var approveInput = true
+    @State private var approveTrust = true
 
     var body: some View {
-        VStack(alignment:.leading,spacing:20) {
-            Heading(title:"连接工作站",subtitle:"已信任的设备可直接免码直连；首次连接新设备只需核验一次控制码。",network:true)
+        VStack(alignment:.leading,spacing:18) {
+            Heading(title:"帧桥互控工作台",subtitle:"本机可生成控制码供对方控制，也可一键免码直连已信任设备（双端界面完全对等）。",network:true)
 
+            // Active incoming control banner (single-direction exclusivity)
+            if !model.host.activePeer.isEmpty {
+                HStack(spacing: 12) {
+                    Image(systemName: "antenna.radiowaves.left.and.right").foregroundStyle(.red).font(.system(size: 18))
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("正在被远程控制：\(model.host.activePeer)").font(.system(size: 14, weight: .semibold))
+                        Text("单向独占中，若要反向控制对方，请先断开当前共享。").font(.system(size: 12)).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button("断开共享") { model.host.stopActiveSession("本机主动停止共享") }
+                        .buttonStyle(.borderedProminent).tint(.red)
+                }.panel(16)
+            }
+
+            // Incoming untrusted approval card
+            if let req = model.host.pendingApproval {
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack {
+                        Image(systemName: "person.badge.shield.checkmark").foregroundStyle(highlight).font(.system(size: 17))
+                        Text("收到来自 \(req.peerName) (\(req.peerIP)) 的控制请求").font(.system(size: 15, weight: .semibold))
+                    }
+                    Text("请核对对方屏幕上的 4 组确认码，完全一致后再批准：").font(.system(size: 12)).foregroundStyle(.secondary)
+                    Text(req.digits)
+                        .font(.system(size: 24, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(highlight)
+                        .padding(.horizontal, 16).padding(.vertical, 10)
+                        .background(blue.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
+                    HStack(spacing: 18) {
+                        Toggle("允许键盘与鼠标", isOn: $approveInput).toggleStyle(.checkbox)
+                        if req.requestTrust {
+                            Toggle("双向信任此设备（下次免码直连）", isOn: $approveTrust).toggleStyle(.checkbox)
+                        }
+                    }.font(.system(size: 13))
+                    HStack(spacing: 12) {
+                        Button("拒绝") { req.resolve(false, false, false, false) }
+                            .controlSize(.large)
+                        Spacer()
+                        Button("核对一致，开始共享") {
+                            req.resolve(approveInput, false, req.requestTrust && approveTrust, true)
+                        }
+                        .buttonStyle(.borderedProminent).controlSize(.large)
+                    }
+                }.panel(18)
+            }
+
+            // Local device (be controlled) card
+            localHostCard
+
+            // Trusted devices quick-connect card
             if !model.trustStore.devices.isEmpty {
                 VStack(alignment:.leading,spacing:12) {
                     HStack {
@@ -168,44 +220,118 @@ private struct ConnectionForm: View {
                     ForEach(model.trustStore.devices) { device in
                         trustedRow(device)
                     }
-                }.panel(20)
+                }.panel(18)
             }
 
-            VStack(alignment:.leading,spacing:14) {
+            // Pair new device card
+            VStack(alignment:.leading,spacing:13) {
                 HStack(spacing:9) {
-                    Image(systemName:"desktopcomputer").foregroundStyle(highlight).font(.system(size:17,weight:.medium))
-                    Text(model.trustStore.devices.isEmpty ? "连接 Windows 主机" : "配对新设备（输入控制码）").font(.system(size:16,weight:.semibold))
+                    Image(systemName:"desktopcomputer").foregroundStyle(highlight).font(.system(size:16,weight:.medium))
+                    Text("连接新设备（输入对方控制码）").font(.system(size:16,weight:.semibold))
                     Spacer()
                     Button {model.pasted();focus = nil} label:{Label("粘贴完整邀请",systemImage:"doc.on.clipboard")}
                         .buttonStyle(.plain).foregroundStyle(highlight)
                 }
                 Divider()
-                input("主机地址","例如 192.168.1.10",binding:$model.address,id:1)
-                    .onChange(of:model.address){_,s in model.splitInvite(s)}
-                input("配对控制码","输入工作站上的 20 位控制码",binding:$model.code,id:2)
-                Toggle("首次核验后双向信任此设备（下次免输控制码）", isOn: $model.requestMutualTrust)
+                HStack(spacing: 12) {
+                    input("对方地址","例如 192.168.1.10",binding:$model.address,id:1)
+                        .onChange(of:model.address){_,s in model.splitInvite(s)}
+                    input("20 位控制码","输入对方控制码",binding:$model.code,id:2)
+                }
+                Toggle("首次核验后双向信任此设备（下次免输控制码，并允许互控）", isOn: $model.requestMutualTrust)
                     .toggleStyle(.checkbox)
                     .font(.system(size:13))
-                    .padding(.top, 2)
                 Button(action:connect) {
                     HStack{Text("发起连接");Image(systemName:"arrow.right")}
-                }.buttonStyle(PrimaryButton()).padding(.top,3)
+                }.buttonStyle(PrimaryButton()).disabled(model.host.isBusy)
                 HStack(spacing:6) {
                     Image(systemName:model.problem ? "exclamationmark.circle":"lock.shield")
-                    Text(model.notification.isEmpty ? "基于设备公钥加密核验；双端确认后永久记住该设备，可随时撤销。" : model.notification)
+                    Text(model.notification.isEmpty ? "基于设备公钥加密核验；双端确认后永久记住，可随时撤销。" : model.notification)
                         .lineLimit(2)
                 }.font(.system(size:12)).foregroundStyle(model.problem ? Color.red:Color.secondary)
                     .frame(maxWidth:.infinity,alignment:.center)
-            }.panel()
-            VStack(alignment:.leading,spacing:12){
-                Text("本次连接设置").font(.system(size:14,weight:.semibold))
-                HStack(spacing:18) {
-                    shortcut("slider.horizontal.3","画面与声音",model.options.preset.rawValue + " · \(model.options.quality.FPS) fps",.quality)
-                    Divider().frame(height:38)
-                    shortcut("keyboard","键鼠方案",mappings[model.options.mode],.keys)
-                }.panel(17)
-            }
+            }.panel(20)
         }.pane()
+    }
+
+    private var localHostCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 10) {
+                Image(systemName: "laptopcomputer.and.arrow.down").foregroundStyle(highlight).font(.system(size: 16, weight: .medium))
+                Text("允许控制本机（生成控制码）").font(.system(size: 16, weight: .semibold))
+                Spacer()
+                Toggle("允许被连", isOn: Binding(
+                    get: { model.host.allowIncoming },
+                    set: { model.host.allowIncoming = $0 }
+                )).toggleStyle(.switch).controlSize(.small)
+            }
+            Divider()
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("本机地址").font(.caption).foregroundStyle(.secondary)
+                    if model.localAddresses.isEmpty {
+                        Text("未检测到局域网 IP").font(.system(size: 13)).foregroundStyle(.red)
+                    } else {
+                        Picker("", selection: Binding(
+                            get: { model.selectedLocalIP },
+                            set: { model.selectLocalIP($0) }
+                        )) {
+                            ForEach(model.localAddresses, id: \.self) { ip in
+                                Text(ip).tag(ip)
+                            }
+                        }.labelsHidden().frame(maxWidth: 180)
+                    }
+                }
+                Spacer()
+                if model.host.invitePin.isEmpty {
+                    Button("生成本机控制码") { model.host.openInvite() }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(!model.host.listening || !model.host.allowIncoming)
+                } else {
+                    HStack(spacing: 8) {
+                        Button("复制完整邀请") { model.copyLocalInvite() }
+                            .buttonStyle(.borderedProminent)
+                        Button("关闭") { model.host.closeInvite() }
+                    }
+                }
+            }
+            if !model.host.invitePin.isEmpty {
+                HStack {
+                    Text(model.host.invitePin)
+                        .font(.system(size: 20, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(highlight)
+                    Spacer()
+                    Text("5 分钟有效 · 首次信任后免码").font(.caption).foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 14).padding(.vertical, 10)
+                .background(blue.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
+            }
+            // macOS permission hints for being controlled
+            HStack(spacing: 14) {
+                permBadge("屏幕录制", granted: MacPermissions.hasScreenRecording) {
+                    MacPermissions.requestScreenRecording()
+                    MacPermissions.openScreenRecordingSettings()
+                }
+                permBadge("辅助功能（键鼠）", granted: MacPermissions.hasAccessibility) {
+                    MacPermissions.openAccessibilitySettings()
+                }
+                Spacer()
+                Text(model.host.statusNote).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
+            }
+        }.panel(18)
+    }
+
+    private func permBadge(_ title: String, granted: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                Image(systemName: granted ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                    .foregroundStyle(granted ? Color.green : Color.orange)
+                Text(granted ? "\(title)已授权" : "授权\(title)")
+                    .font(.system(size: 11, weight: .medium))
+            }
+            .padding(.horizontal, 9).padding(.vertical, 4)
+            .background((granted ? Color.green : Color.orange).opacity(0.11), in: Capsule())
+        }.buttonStyle(.plain)
     }
 
     @ViewBuilder
@@ -241,7 +367,7 @@ private struct ConnectionForm: View {
                 }.buttonStyle(.plain).font(.system(size: 12)).foregroundStyle(.red.opacity(0.85))
                 Button("直连") {
                     model.connectTrusted(device)
-                }.buttonStyle(.borderedProminent).controlSize(.small)
+                }.buttonStyle(.borderedProminent).controlSize(.small).disabled(model.host.isBusy)
             }
             if editingPubKey == device.pubKey {
                 HStack(spacing: 8) {
@@ -257,7 +383,7 @@ private struct ConnectionForm: View {
                 }
             }
         }
-        .padding(.vertical, 6)
+        .padding(.vertical, 5)
     }
 
     private func connect(){
@@ -266,12 +392,12 @@ private struct ConnectionForm: View {
         if model.session == nil {focus = model.address.isEmpty ? 1:2}
     }
     private func input(_ label:String,_ hint:String,binding:Binding<String>,id:Int)->some View {
-        VStack(alignment:.leading,spacing:7){
-            Text(label).font(.system(size:13,weight:.medium))
-            HStack(spacing:10) {
-                Image(systemName:id==1 ? "network":"key").frame(width:18).foregroundStyle(.secondary)
+        VStack(alignment:.leading,spacing:6){
+            Text(label).font(.system(size:12,weight:.medium))
+            HStack(spacing:8) {
+                Image(systemName:id==1 ? "network":"key").frame(width:16).foregroundStyle(.secondary)
                 TextField(hint,text:binding)
-                    .textFieldStyle(.plain).font(.system(size:14,design:.monospaced))
+                    .textFieldStyle(.plain).font(.system(size:13,design:.monospaced))
                     .focused($focus,equals:id)
                     .onSubmit {
                         if id==1 && model.code.isEmpty {focus=2} else {connect()}
@@ -280,24 +406,10 @@ private struct ConnectionForm: View {
                 if !binding.wrappedValue.isEmpty{
                     Button {binding.wrappedValue=""} label:{Image(systemName:"xmark.circle.fill")}.buttonStyle(.plain).foregroundStyle(.secondary)
                 }
-            }.padding(.horizontal,12).frame(height:44)
+            }.padding(.horizontal,10).frame(height:40)
                 .background(base.opacity(0.55),in:RoundedRectangle(cornerRadius:9))
                 .overlay(RoundedRectangle(cornerRadius:9).stroke(focus==id ? blue:line,lineWidth:focus==id ? 1.6:1))
         }
-    }
-    private func shortcut(_ symbol:String,_ title:String,_ value:String,_ page:Page)->some View{
-        Button{model.page=page}label:{
-            HStack(spacing:11){
-                Image(systemName:symbol).font(.system(size:17)).foregroundStyle(highlight)
-                    .frame(width:38,height:38).background(highlight.opacity(0.11),in:RoundedRectangle(cornerRadius:10))
-                VStack(alignment:.leading,spacing:3) {
-                    Text(title).font(.system(size:12)).foregroundStyle(.secondary)
-                    Text(value).font(.system(size:14,weight:.medium))
-                }
-                Spacer()
-                Image(systemName:"chevron.right").foregroundStyle(.secondary)
-            }.contentShape(Rectangle())
-        }.buttonStyle(.plain)
     }
 }
 
@@ -305,7 +417,7 @@ private struct PictureSettings: View {
     @Binding var options: Options
     var body: some View {
         VStack(alignment:.leading,spacing:20){
-            Heading(title:"画面与声音",subtitle:"设置下次连接的目标值。工作站保持当前桌面布局，按比例缩放传输画面。")
+            Heading(title:"画面与声音",subtitle:"设置下次连接的目标值。连接 Windows 时自动归拢多屏并适配本机屏幕分辨率。")
             VStack(alignment:.leading,spacing:16){
                 Text("画质预设").font(.headline)
                 Picker("画质预设",selection:$options.preset){
@@ -330,8 +442,8 @@ private struct PictureSettings: View {
                     .font(.caption).foregroundStyle(.secondary)
             }.panel()
             VStack(alignment:.leading,spacing:13){
-                Toggle("接收 Windows 系统声音",isOn:$options.audio).toggleStyle(.switch)
-                Text("需要工作站同时允许。不会采集 Mac 麦克风。").foregroundStyle(.secondary)
+                Toggle("接收对方系统声音",isOn:$options.audio).toggleStyle(.switch)
+                Text("需要对方同时允许。不会采集麦克风。").foregroundStyle(.secondary)
             }.panel()
             HStack{
                 Label("H.264  ·  SDR",systemImage:"video")
@@ -354,7 +466,7 @@ private struct KeySettings: View{
         VStack(alignment:.leading,spacing:20){
             Heading(title:"键盘与鼠标",subtitle:"只在获得授权且会话处于前台时转发。切出窗口会释放已按下的按键。")
             VStack(alignment:.leading,spacing:17) {
-                Text("键位方案").font(.headline)
+                Text("Mac 控制 Windows 时的键位方案").font(.headline)
                 Picker("键位方案",selection:$options.mode){
                     ForEach(mappings.indices,id:\.self){i in Text(mappings[i]).tag(i)}
                 }.labelsHidden().pickerStyle(.segmented)
@@ -364,7 +476,7 @@ private struct KeySettings: View{
                 } else {
                     Text(options.mode == 1 ? "⌘ → Win      ⌥ → Alt      ⌃ → Ctrl" : "⌘ → Ctrl      ⌥ → Alt      ⌃ → Ctrl")
                         .font(.system(size:15,weight:.medium,design:.rounded))
-                    Text(options.mode == 2 ? "Option 配合左、中、右键操作 Maya 视口。没有中键时可尝试 Fn + 左键，具体取决于系统是否转发 Fn。" : "⌘Q、⌘W、⌘H、⌘M 和 ⌘Tab 保留给 Mac。")
+                    Text(options.mode == 2 ? "Option 配合左、中、右键操作 Maya 视口。没有中键时可尝试 Fn + 左键。" : "⌘Q、⌘W、⌘H、⌘M 和 ⌘Tab 保留给 Mac。")
                         .foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
                 }
                 Divider()
@@ -374,9 +486,17 @@ private struct KeySettings: View{
                     Text(String(format:"%.1f×",options.sensitivity)).monospacedDigit()
                 }
             }.panel()
+            VStack(alignment:.leading,spacing:12) {
+                Text("Windows 控制本机 Mac 时的键位").font(.headline)
+                Toggle("将 Windows 的 Ctrl 映射为 Mac 的 ⌘ Command（推荐）", isOn: $options.winCtrlAsCommand)
+                    .toggleStyle(.switch)
+                Text(options.winCtrlAsCommand ? "Windows 键盘按 Ctrl+C / V / Z 直接执行 Mac 的 ⌘C / V / Z，Win 键对应 ⌃Control。"
+                     : "Windows 的 Win 键映射为 ⌘ Command，Ctrl 映射为 ⌃ Control。")
+                    .font(.caption).foregroundStyle(.secondary)
+            }.panel()
             VStack(alignment:.leading,spacing:10){
-                Label("Control + Option + Return",systemImage:"lock.open").font(.headline)
-                Text("启用相对鼠标后，按此组合键释放指针。使用中文输入法时，在会话工具栏开启“文字输入”。").foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                Label("Control + Option + F 切换沉浸全屏  ·  Control + Option + Return 释放相对鼠标",systemImage:"keyboard").font(.headline)
+                Text("全屏状态下将鼠标停在屏幕顶部正中约 0.35 秒即可滑出工具栏，不影响左右标签页操作。").foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
             }.panel()
         }.pane()
     }
@@ -385,15 +505,13 @@ private struct KeySettings: View{
 private struct Instructions: View {
     var body: some View {
         VStack(alignment:.leading,spacing:20){
-            Heading(title:"连接指南",subtitle:"首次通过控制码完成双向信任后，后续在首页点击已信任设备即可免码直连。")
+            Heading(title:"连接指南",subtitle:"Mac 与 Windows 界面完全对等，任一端都可生成控制码或一键免码直连已信任设备。")
             VStack(spacing:19) {
-                step(1,"打开工作站端 FrameDesk-Host.exe","启动后自动就绪。首次配对新设备时点击“生成配对控制码”，有效期 5 分钟。")
-                step(2,"输入控制码并开启双向信任","在 Mac 粘贴完整邀请或输入地址与 20 位控制码，保持勾选“首次核验后双向信任此设备”。")
-                step(3,"在工作站核对确认码并批准","确认两屏字符一致，勾选键鼠、声音及“双向信任此设备”后批准，双端自动记住对方公钥。")
-                step(4,"免码直连与默认控鼠","之后打开软件直接点“直连”即可免码进入并立即可控；随时可在两端一键撤销设备信任，Windows 急停键为 Ctrl + Alt + F10。")
+                step(1,"首次双向信任","在被控端点击“生成本机控制码”，在另一端粘贴完整邀请或输入地址与 20 位控制码并保持勾选“双向信任”，核对确认码批准后双端永久记住对方公钥。")
+                step(2,"免码直连与双向互控","之后在任一端首页点击“已信任设备 → 直连”即可免码控制对方。正在控制时保持单向独占，需反向控制时点一下“断开”再由另一端直连即可。")
+                step(3,"沉浸全屏、多屏归拢与隐私息屏","连接 Windows 后自动归拢多屏、适配本机屏幕分辨率并默认开启零驱动隐私黑幕；进入沉浸全屏后顶栏自动隐藏，鼠标停顶部正中 0.35 秒即可呼出。")
+                step(4,"安全撤销与急停","随时可在两端撤销信任；Windows 本机按 Ctrl + Alt + F10 立即恢复亮屏并断开，Mac 被控端在首页点“断开共享”立即终止。")
             }.panel()
-            Text("身份校验基于设备 Ed25519 公钥，不依赖 IP 地址。若工作站更换局域网 IP，在已信任设备旁点“改地址”即可继续免码直连。")
-                .font(.system(size:13)).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
         }.pane()
     }
     private func step(_ i:Int,_ title:String,_ detail:String)->some View{

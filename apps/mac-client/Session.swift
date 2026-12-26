@@ -31,6 +31,13 @@ final class Session: NSObject, ObservableObject {
     @Published private(set) var size = CGSize.zero
     @Published private(set) var reason = ""
     @Published private(set) var peerName = ""
+    @Published private(set) var privacyActive = false
+    @Published private(set) var privacyNote = ""
+    @Published private(set) var exactAspect = true
+    @Published private(set) var coalescedDisplays = 1
+    @Published var fillMode = true {
+        didSet { surface.fillMode = fillMode }
+    }
     var onStage: ((Stage) -> Void)?
     let target: ConnectTarget
     let store: TrustStore
@@ -155,9 +162,15 @@ final class Session: NSObject, ObservableObject {
         }
         digits = stride(from:0,to:16,by:4).map { String(hash.dropFirst($0).prefix(4)) }.joined(separator:" ")
         change(.approving,timeout:65)
+        let screen = NSScreen.main ?? NSScreen.screens.first
+        let scale = screen?.backingScaleFactor ?? 2.0
+        let safeTop = screen?.safeAreaInsets.top ?? 0
+        let targetW = Int(((screen?.frame.width ?? 1440) * scale).rounded())
+        let targetH = Int((((screen?.frame.height ?? 900) - safeTop) * scale).rounded())
         let connection = Pairing(target: target, store: store)
         pairing = connection
-        connection.connect(sdp: local.sdp, sdpFingerprint: hash, quality: quality, audio: audio) { [weak self] result in
+        connection.connect(sdp: local.sdp, sdpFingerprint: hash, quality: quality, audio: audio,
+                           screenWidth: targetW, screenHeight: targetH, privacy: true) { [weak self] result in
             guard let self, let pc = self.pc else { return }
             self.pairing = nil
             switch result {
@@ -171,6 +184,11 @@ final class Session: NSObject, ObservableObject {
                 }
                 self.canControl = answer.Input
                 self.canHear = answer.Audio && self.audio
+                self.privacyActive = answer.PrivacyActive ?? false
+                self.privacyNote = answer.PrivacyNote ?? ""
+                self.exactAspect = answer.ExactAspect ?? true
+                self.coalescedDisplays = answer.CoalescedDisplays ?? 1
+                self.surface.fillMode = self.fillMode
                 self.change(.connecting,timeout:20)
                 pc.setRemoteDescription(RTCSessionDescription(type:.answer,sdp:answer.SDP)) { [weak self] err in
                     DispatchQueue.main.async {
@@ -244,6 +262,10 @@ final class Session: NSObject, ObservableObject {
         surface.input.relative = on
         locked = surface.input.relative
         send(["type":"cursor", "show":locked])
+    }
+    func setPrivacy(_ on: Bool) {
+        guard stage == .live else { return }
+        send(["type":"privacy", "enabled":on])
     }
     func finish(_ message: String = "") {
         guard stage != .ended else {return}
@@ -388,6 +410,11 @@ extension Session: RTCPeerConnectionDelegate, RTCDataChannelDelegate {
                         if self?.changedAt == started {self?.qualityNote = ""}
                     }
                 }
+            case "privacy":
+                if let enabled = msg["enabled"] as? Bool { self.privacyActive = enabled }
+                self.privacyNote = text
+            case "display":
+                if let exact = msg["exactAspect"] as? Bool { self.exactAspect = exact }
             case "audioError": self.audioNote = text;self.canHear = false
             case "error": self.finish(text)
             default:break

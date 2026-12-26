@@ -6,10 +6,12 @@ import (
 	"errors"
 	"net"
 	"net/netip"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"framedesk/internal/display"
 	"github.com/pion/ice/v4"
 	"github.com/pion/rtcp"
 	"github.com/pion/rtp"
@@ -31,12 +33,13 @@ type session struct {
 	audio      *webrtc.TrackLocalStaticSample
 	ready      chan *webrtc.DataChannel
 	packets    chan []byte
-	opened     atomic.Bool
-	keyframe   atomic.Bool
-	drawCursor atomic.Bool
-	allowInput bool
-	q          Quality
-	resize     chan Quality
+	opened        atomic.Bool
+	keyframe      atomic.Bool
+	drawCursor    atomic.Bool
+	privacyActive atomic.Bool
+	allowInput    bool
+	q             Quality
+	resize        chan Quality
 }
 
 // One ordered reliable channel. The bounded queue fails closed rather than
@@ -67,7 +70,7 @@ func (s *session) accept(ch *webrtc.DataChannel) {
 	})
 }
 
-func (h *Host) negotiate(ctx context.Context, cancel context.CancelCauseFunc, req offer, remote netip.Addr, input, audio, trusted bool, peerLabel string) (ans answer, run func() string, err error) {
+func (h *Host) negotiate(ctx context.Context, cancel context.CancelCauseFunc, req offer, remote netip.Addr, input, audio, trusted bool, peerLabel string, adapt display.AdaptResult) (ans answer, run func() string, err error) {
 	var cfg webrtc.SettingEngine
 	cfg.SetNetworkTypes([]webrtc.NetworkType{webrtc.NetworkTypeUDP4})
 	cfg.SetIncludeLoopbackCandidate(h.addr.IsLoopback())
@@ -98,6 +101,7 @@ func (h *Host) negotiate(ctx context.Context, cancel context.CancelCauseFunc, re
 		resize:     make(chan Quality, 1),
 	}
 	s.drawCursor.Store(true)
+	s.privacyActive.Store(adapt.PrivacyActive)
 	pc.OnConnectionStateChange(func(state webrtc.PeerConnectionState) {
 		switch state {
 		case webrtc.PeerConnectionStateClosed, webrtc.PeerConnectionStateFailed, webrtc.PeerConnectionStateDisconnected:
@@ -142,13 +146,18 @@ func (h *Host) negotiate(ctx context.Context, cancel context.CancelCauseFunc, re
 		return ans, nil, ctx.Err()
 	}
 	return answer{
-		SDP:        pc.LocalDescription().SDP,
-		Input:      input,
-		Audio:      audio,
-		Trusted:    trusted,
-		DeviceID:   h.store.DeviceID(),
-		DeviceName: h.store.DeviceName(),
-		DevicePub:  h.store.PublicKeyHex(),
+		SDP:               pc.LocalDescription().SDP,
+		Input:             input,
+		Audio:             audio,
+		Trusted:           trusted,
+		DeviceID:          h.store.DeviceID(),
+		DeviceName:        h.store.DeviceName(),
+		DevicePub:         h.store.PublicKeyHex(),
+		ExactAspect:       adapt.ExactAspect,
+		CoalescedDisplays: adapt.CoalescedDisplays,
+		HasVirtualDisplay: adapt.HasVirtualDisplay,
+		PrivacyActive:     adapt.PrivacyActive,
+		PrivacyNote:       adapt.PrivacyNote,
 	}, s.run, nil
 }
 func (s *session) attach(track webrtc.TrackLocal) error {
@@ -290,15 +299,23 @@ func (s *session) sendFrames(notify func(string, string)) error {
 		}
 		return nil
 	}
+	reopens := 0
 	for s.ctx.Err() == nil {
 		s.keyframe.Store(true)
 		err := s.stream.Video(s.ctx, current, &s.keyframe, &s.drawCursor, frame, func(info string) { notify("media", info) })
 		if err == restart {
+			reopens = 0
 			continue
 		}
 		if switching && !restoring && s.ctx.Err() == nil {
 			current = previous
 			restoring = true
+			continue
+		}
+		// Automatically reopen capture when Windows changes desktop mode/resolution (DXGI_ERROR_ACCESS_LOST).
+		if err != nil && s.ctx.Err() == nil && reopens < 3 && strings.Contains(err.Error(), "Desktop changed") {
+			reopens++
+			time.Sleep(150 * time.Millisecond)
 			continue
 		}
 		return err
@@ -333,6 +350,9 @@ func (s *session) control(ch *webrtc.DataChannel) error {
 			Seq     uint64
 			Quality Quality
 			Show    *bool
+			Enabled *bool
+			Width   int
+			Height  int
 		}
 		if json.Unmarshal(b, &data) != nil {
 			return errors.New("控制消息格式错误")
@@ -343,6 +363,27 @@ func (s *session) control(ch *webrtc.DataChannel) error {
 			pong, _ := json.Marshal(map[string]any{"type": "pong", "seq": data.Seq})
 			if ch.BufferedAmount() > 65536 || ch.SendText(string(pong)) != nil {
 				return errors.New("控制通道阻塞")
+			}
+		case "privacy":
+			if data.Enabled == nil {
+				return errors.New("控制消息格式错误")
+			}
+			activePrivacy, note := false, ""
+			if s.disp != nil {
+				activePrivacy, note = s.disp.SetPrivacy(*data.Enabled)
+			}
+			s.privacyActive.Store(activePrivacy)
+			if ch != nil {
+				reply, _ := json.Marshal(map[string]any{"type": "privacy", "enabled": activePrivacy, "message": note})
+				_ = ch.SendText(string(reply))
+			}
+		case "display":
+			if data.Width >= 320 && data.Height >= 180 && s.disp != nil {
+				adapt := s.disp.Prepare(data.Width, data.Height, s.privacyActive.Load())
+				if ch != nil {
+					reply, _ := json.Marshal(map[string]any{"type": "display", "exactAspect": adapt.ExactAspect, "width": adapt.Width, "height": adapt.Height})
+					_ = ch.SendText(string(reply))
+				}
 			}
 		case "activate":
 			active = s.allowInput

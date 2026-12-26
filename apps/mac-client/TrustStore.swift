@@ -1,5 +1,8 @@
 import Foundation
 import CryptoKit
+import Security
+import Network
+import Darwin
 
 struct TrustedDevice: Codable, Identifiable, Equatable {
     var id: String { pubKey }
@@ -126,6 +129,12 @@ final class TrustStore: ObservableObject {
         if devices.count != before { save() }
     }
 
+    func signHostChallenge(nonce: String, certHash: String) -> String {
+        let payload = "framedesk-host-v2|\(nonce.lowercased())|\(certHash.lowercased())"
+        guard let sig = try? privateKey.signature(for: Data(payload.utf8)) else { return "" }
+        return Self.hexEncode(sig)
+    }
+
     func signClientPair(nonce: String, certHash: String, sdpFingerprint: String) -> String {
         let payload = "framedesk-client-v2|\(nonce.lowercased())|\(certHash.lowercased())|\(sdpFingerprint.uppercased())"
         guard let sig = try? privateKey.signature(for: Data(payload.utf8)) else { return "" }
@@ -140,6 +149,88 @@ final class TrustStore: ObservableObject {
         }
         let payload = "framedesk-host-v2|\(nonce.lowercased())|\(certHash.lowercased())"
         return pub.isValidSignature(sigData, for: Data(payload.utf8))
+    }
+
+    static func verifyClientPair(pubHex: String, nonce: String, certHash: String, sdpFingerprint: String, sigHex: String) -> Bool {
+        guard let pubData = hexDecode(pubHex), pubData.count == 32,
+              let sigData = hexDecode(sigHex), sigData.count == 64,
+              let pub = try? Curve25519.Signing.PublicKey(rawRepresentation: pubData) else {
+            return false
+        }
+        let payload = "framedesk-client-v2|\(nonce.lowercased())|\(certHash.lowercased())|\(sdpFingerprint.uppercased())"
+        return pub.isValidSignature(sigData, for: Data(payload.utf8))
+    }
+
+    func loadOrCreateTLSIdentity() -> (secIdentity: sec_identity_t, certHash: String)? {
+        let dir = fileURL.deletingLastPathComponent()
+        let p12URL = dir.appendingPathComponent("host-tls.p12")
+        let pass = "framedesk"
+        if !FileManager.default.fileExists(atPath: p12URL.path) {
+            let keyURL = dir.appendingPathComponent("host-tls-key.tmp")
+            let certURL = dir.appendingPathComponent("host-tls-cert.tmp")
+            defer {
+                try? FileManager.default.removeItem(at: keyURL)
+                try? FileManager.default.removeItem(at: certURL)
+            }
+            let req = Process()
+            req.executableURL = URL(fileURLWithPath: "/usr/bin/openssl")
+            req.arguments = ["req", "-x509", "-newkey", "rsa:2048",
+                             "-keyout", keyURL.path, "-out", certURL.path,
+                             "-days", "3650", "-nodes", "-subj", "/CN=FrameDesk Device"]
+            req.standardOutput = Pipe(); req.standardError = Pipe()
+            try? req.run(); req.waitUntilExit()
+            guard req.terminationStatus == 0 else { return nil }
+            let pkcs = Process()
+            pkcs.executableURL = URL(fileURLWithPath: "/usr/bin/openssl")
+            pkcs.arguments = ["pkcs12", "-export", "-out", p12URL.path,
+                              "-inkey", keyURL.path, "-in", certURL.path,
+                              "-passout", "pass:\(pass)"]
+            pkcs.standardOutput = Pipe(); pkcs.standardError = Pipe()
+            try? pkcs.run(); pkcs.waitUntilExit()
+            guard pkcs.terminationStatus == 0 else { return nil }
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: p12URL.path)
+        }
+        guard let data = try? Data(contentsOf: p12URL) else { return nil }
+        var items: CFArray?
+        let status = SecPKCS12Import(data as CFData, [kSecImportExportPassphrase as String: pass] as CFDictionary, &items)
+        guard status == errSecSuccess,
+              let arr = items as? [[String: Any]],
+              let rawId = arr.first?[kSecImportItemIdentity as String] else {
+            return nil
+        }
+        let secId = rawId as! SecIdentity
+        var certRef: SecCertificate?
+        guard SecIdentityCopyCertificate(secId, &certRef) == errSecSuccess,
+              let cert = certRef,
+              let nwId = sec_identity_create(secId) else {
+            return nil
+        }
+        let hash = SHA256.hash(data: SecCertificateCopyData(cert) as Data).map { String(format: "%02x", $0) }.joined()
+        return (nwId, hash)
+    }
+
+    static func localIPv4Addresses() -> [String] {
+        var result: [String] = []
+        var ifaddr: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&ifaddr) == 0, let first = ifaddr else { return result }
+        defer { freeifaddrs(ifaddr) }
+        var ptr: UnsafeMutablePointer<ifaddrs>? = first
+        while let cur = ptr {
+            let flags = Int32(cur.pointee.ifa_flags)
+            if (flags & IFF_UP) != 0 && (flags & IFF_LOOPBACK) == 0 && (flags & IFF_POINTOPOINT) == 0,
+               let addr = cur.pointee.ifa_addr, addr.pointee.sa_family == UInt8(AF_INET) {
+                var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+                if getnameinfo(addr, socklen_t(addr.pointee.sa_len), &host, socklen_t(host.count), nil, 0, NI_NUMERICHOST) == 0 {
+                    let ip = String(cString: host)
+                    let parts = ip.split(separator: ".").compactMap { UInt8($0) }
+                    if parts.count == 4 && (parts[0] == 10 || (parts[0] == 192 && parts[1] == 168) || (parts[0] == 172 && (16...31).contains(parts[1]))) {
+                        if !result.contains(ip) { result.append(ip) }
+                    }
+                }
+            }
+            ptr = cur.pointee.ifa_next
+        }
+        return result
     }
 
     static func fingerprint(_ pubHex: String) -> String {

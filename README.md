@@ -1,16 +1,16 @@
 # 帧桥 FrameDesk · Mac 远程控制 Windows 动画工作站
 
-**0.1.0 局域网测试版（alpha.2）**　已构建 Apple Silicon Mac 主控端和 Windows x64 被控端。支持首次控制码核验后的**一次双向信任与免码直连**、进入画面**默认接管键鼠**、**本机单光标零延迟主导**以及翻转坐标修复。当前限同一可信子网、已解锁桌面和单主屏。无账号、会员或会话时长限制。
+**0.1.0 局域网测试版（alpha.3）**　Mac 与 Windows 已升级为**完全对等的一体化双向互控工作台**（支持 Mac 控 Windows 及 Windows 控 Mac）。包含鼠标单击/双击修复、多屏“超级屏”自动归拢与窗口位置恢复、零黑边全屏分辨率自适应、Windows 零驱动隐私黑幕、顶部正中 `0.35s` 防误触自动隐藏顶栏，以及首次核验后的**一次双向信任与免码直连**。无账号、会员或会话时长限制。
 
 [连接与排障手册](docs/alpha.md) · [测试结果与未测项](validation/alpha.md) · [Mac 深色首页](validation/mac-home.png) · [浅色首页](validation/mac-home-light.png)
 
 ## 开始使用
 
-[下载 Windows x64 测试包](https://github.com/mayangyyy0506-blip/FrameDesk/releases/download/v0.1.0-alpha.2/FrameDesk-Windows-x64.zip) · [下载 Mac Apple Silicon 测试包](https://github.com/mayangyyy0506-blip/FrameDesk/releases/download/v0.1.0-alpha.2/FrameDesk-Mac-arm64.zip) · [发行说明与校验值](https://github.com/mayangyyy0506-blip/FrameDesk/releases/tag/v0.1.0-alpha.2)
+[下载 Windows x64 测试包](https://github.com/mayangyyy0506-blip/FrameDesk/releases/download/v0.1.0-alpha.3/FrameDesk-Windows-x64.zip) · [下载 Mac Apple Silicon 测试包](https://github.com/mayangyyy0506-blip/FrameDesk/releases/download/v0.1.0-alpha.3/FrameDesk-Mac-arm64.zip) · [发行说明与校验值](https://github.com/mayangyyy0506-blip/FrameDesk/releases/tag/v0.1.0-alpha.3)
 
-1. 在 Windows 工作站解压 `FrameDesk-Windows-x64.zip`，运行 `FrameDesk-Host.exe`。启动后自动进入就绪态；首次配对新设备时点击“生成配对控制码”。
-2. 在 Mac 解压并打开 `FrameDesk.app`，填入主机地址和 20 位控制码并保持勾选“首次核验后双向信任此设备”，点击“发起连接”。核对两端四组确认码一致后，在 Windows 勾选键鼠、声音及双向信任并批准。
-3. 进入画面后若已获键鼠许可即默认可直接操作（单枚本机指针零延迟跟手），随时可点击“暂停控制”或“断开”。之后重启软件无需再输控制码，在 Mac 首页“已信任设备”点“直连”即可进入，两端均可随时一键撤销信任。Windows 急停键为 Ctrl + Alt + F10。
+1. 在 Windows 运行 `FrameDesk-Host.exe`，在 Mac 运行 `FrameDesk.app`。两端界面完全对等，均可生成本机 20 位控制码并连接对方。
+2. 首次配对时在被控端点击“生成本机控制码”，在主控端输入地址与控制码（或点“粘贴完整邀请”）并保持勾选“双向信任此设备”，核对两端四组确认码一致后批准。
+3. 进入画面后自动进入沉浸式全屏（MacBook 自动避开刘海，顶栏自动隐藏，鼠标停顶部正中 `0.35s` 滑出）、默认开启键鼠与单枚本机指针；连接 Windows 时自动归拢多屏、适配分辨率并开启零驱动隐私黑幕，断开自动还原原多屏拓扑与窗口位置。Windows 急停键 `Ctrl + Alt + F10`，全屏切换 `Ctrl + Option + F`（Windows `Ctrl + Alt + F`）。
 
 Mac 应用使用本地临时签名，Windows 程序未做发行签名。源码仓库不包含编译产物。可在 Apple Silicon Mac 上运行 `./tools/build.sh` 重建，运行 `./tools/test.sh` 复测。详见[构建说明](docs/alpha.md#从源码构建)。
 

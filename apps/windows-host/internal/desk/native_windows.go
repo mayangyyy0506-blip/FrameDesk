@@ -110,6 +110,40 @@ func clip(hwnd uintptr, text string) bool {
 	return false
 }
 
+func readClip(hwnd uintptr) string {
+	ok, _, _ := user32.NewProc("OpenClipboard").Call(hwnd)
+	if ok == 0 {
+		return ""
+	}
+	defer user32.NewProc("CloseClipboard").Call()
+	h, _, _ := user32.NewProc("GetClipboardData").Call(13) // CF_UNICODETEXT
+	if h == 0 {
+		return ""
+	}
+	size, _, _ := kernel32.NewProc("GlobalSize").Call(h)
+	if size < 2 || size > 16384 {
+		return ""
+	}
+	ptr, _, _ := kernel32.NewProc("GlobalLock").Call(h)
+	if ptr == 0 {
+		return ""
+	}
+	defer kernel32.NewProc("GlobalUnlock").Call(h)
+	words := make([]uint16, size/2)
+	windows.NewLazySystemDLL("ntdll.dll").NewProc("RtlMoveMemory").Call(uintptr(unsafe.Pointer(&words[0])), ptr, uintptr(len(words)*2))
+	return windows.UTF16ToString(words)
+}
+
+func getControlText(hwnd uintptr) string {
+	n, _, _ := user32.NewProc("GetWindowTextLengthW").Call(hwnd)
+	if n == 0 || n > 2048 {
+		return ""
+	}
+	buf := make([]uint16, n+1)
+	user32.NewProc("GetWindowTextW").Call(hwnd, uintptr(unsafe.Pointer(&buf[0])), n+1)
+	return windows.UTF16ToString(buf)
+}
+
 func (w *window) rect(x, y, width, height int) rect {
 	return rect{int32(w.px(x)), int32(w.px(y)), int32(w.px(x + width)), int32(w.px(y + height))}
 }
@@ -157,6 +191,7 @@ func (w *window) platformInit() {
 	w.instance, _, _ = getModuleHandle.Call(0)
 	w.white = w.brush(0xffffff)
 	w.panel = w.brush(0xfcf7f3)
+	w.sidebarBg = w.brush(0x3a2417) // deep navy (COLORREF BGR: #17243a)
 	w.brand = w.brush(accent)
 	w.danger = w.brush(red)
 	w.body = w.font("Microsoft YaHei UI", 15, 400)

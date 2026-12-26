@@ -43,6 +43,7 @@ struct Options: Codable {
     var sensitivity = 1.0
     var commandCtrl = true
     var optionCtrl = false
+    var winCtrlAsCommand = true
     var quality: Quality { preset == .custom ? custom : preset.quality }
 }
 
@@ -54,25 +55,61 @@ final class Model: ObservableObject {
     @Published var notification = ""
     @Published var problem = false
     @Published var session: Session?
+    @Published var localAddresses: [String] = []
+    @Published var selectedLocalIP = ""
     @Published var options = Options() {
         didSet {
             if let bytes = try? JSONEncoder().encode(options) { UserDefaults.standard.set(bytes, forKey:"options") }
             if let session { apply(session.surface.input) }
+            host.ctrlAsCommand = options.winCtrlAsCommand
         }
     }
     @Published var recent = UserDefaults.standard.stringArray(forKey:"recent") ?? []
     let trustStore: TrustStore
-    private var trustObserver: AnyCancellable?
+    let host: MacHost
+    private var cancellables: Set<AnyCancellable> = []
 
-    init(trustStore: TrustStore = TrustStore()) {
+    init(trustStore: TrustStore = TrustStore(), startHost: Bool = true) {
         self.trustStore = trustStore
+        self.host = MacHost(store: trustStore)
         if let data = UserDefaults.standard.data(forKey:"options"),
            let v = try? JSONDecoder().decode(Options.self,from:data),
            mappings.indices.contains(v.mode), v.custom.valid { options = v }
-        trustObserver = trustStore.objectWillChange.sink { [weak self] _ in
-            self?.objectWillChange.send()
+        host.ctrlAsCommand = options.winCtrlAsCommand
+        host.externalBusy = { [weak self] in self?.session != nil }
+
+        trustStore.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }.store(in: &cancellables)
+        host.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }.store(in: &cancellables)
+
+        refreshLocalAddresses()
+        if startHost && ProcessInfo.processInfo.environment["FRAMEDESK_MODE"] == nil,
+           let first = localAddresses.first {
+            selectedLocalIP = first
+            host.startListening(ip: first)
         }
     }
+
+    func refreshLocalAddresses() {
+        localAddresses = TrustStore.localIPv4Addresses()
+        if selectedLocalIP.isEmpty || !localAddresses.contains(selectedLocalIP) {
+            selectedLocalIP = localAddresses.first ?? ""
+        }
+    }
+
+    func selectLocalIP(_ ip: String) {
+        selectedLocalIP = ip
+        if !ip.isEmpty && host.allowIncoming {
+            host.startListening(ip: ip)
+        }
+    }
+
+    func copyLocalInvite() {
+        guard !host.inviteString.isEmpty else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(host.inviteString, forType: .string)
+        show("已复制本机完整邀请，在对方设备粘贴后即可发起连接。")
+    }
+
     func apply(_ input: RemoteInput) {
         input.mode = options.mode
         input.sensitivity = options.sensitivity
@@ -88,7 +125,7 @@ final class Model: ObservableObject {
     func pasted() {
         guard let text = NSPasteboard.general.string(forType:.string),
               let invite = try? Invitation(address:text,code:"") else {
-            show("剪贴板中没有可用的完整邀请，请在工作站点击“复制完整邀请”。",error:true)
+            show("剪贴板中没有可用的完整邀请，请在对方设备点击“复制完整邀请”。",error:true)
             return
         }
         address = invite.endpoint
@@ -99,6 +136,10 @@ final class Model: ObservableObject {
 
     func start() {
         guard session == nil else {return}
+        if host.isBusy {
+            show("本机正在被远程控制，请先断开当前共享后再发起对外连接。", error: true)
+            return
+        }
         guard options.quality.valid else {show("请先在画面设置中检查自定义参数。",error:true);return}
         do {
             let invite = try Invitation(address:address,code:code)
@@ -110,6 +151,10 @@ final class Model: ObservableObject {
 
     func connectTrusted(_ device: TrustedDevice) {
         guard session == nil else {return}
+        if host.isBusy {
+            show("本机正在被远程控制，请先断开当前共享后再发起对外连接。", error: true)
+            return
+        }
         guard options.quality.valid else {show("请先在画面设置中检查自定义参数。",error:true);return}
         do {
             let ep = try EndpointAddress(device.endpoint)

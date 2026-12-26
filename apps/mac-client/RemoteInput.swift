@@ -106,10 +106,11 @@ struct RemoteKeys {
 
 struct PointerTransform {
     // Coordinates are measured in the view's flipped (top-left origin) space,
-    // which matches the aspect-fitted video presented by VideoPlane.
-    static func position(_ p: CGPoint, canvas: CGRect, frame: CGSize, dragging: Bool) -> CGPoint? {
+    // which matches the fitted or aspect-filled video presented by VideoPlane.
+    static func position(_ p: CGPoint, canvas: CGRect, frame: CGSize, dragging: Bool, fill: Bool = false) -> CGPoint? {
         guard frame.width > 0, frame.height > 0, canvas.width > 0, canvas.height > 0 else { return nil }
-        let fit = min(canvas.width / frame.width, canvas.height / frame.height)
+        let fit = fill ? max(canvas.width / frame.width, canvas.height / frame.height)
+                       : min(canvas.width / frame.width, canvas.height / frame.height)
         let w = frame.width * fit, h = frame.height * fit
         let u = (p.x - canvas.midX) / w + 0.5, v = (p.y - canvas.midY) / h + 0.5
         guard u.isFinite, v.isFinite, dragging || (u >= 0 && v >= 0 && u <= 1 && v <= 1) else { return nil }
@@ -140,6 +141,10 @@ struct PointerAccumulator {
 final class RemoteInput: NSView, NSTextInputClient {
     var send: (([String: Any]) -> Void)?
     var onUnlock: (() -> Void)?
+    var onTopCenterHover: ((Bool) -> Void)?
+    var onToggleFullscreen: (() -> Void)?
+    var fillMode = true
+    private var inTopCenter = false
     var videoSize: CGSize = .zero {
         didSet { if oldValue != .zero && videoSize != oldValue { releaseAll() } }
     }
@@ -180,6 +185,17 @@ final class RemoteInput: NSView, NSTextInputClient {
 
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { enabled }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { enabled }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+    }
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        wantsLayer = true
+    }
+
     private var active: Bool {
         enabled && videoSize.width > 0 && videoSize.height > 0 &&
         !isHiddenOrHasHiddenAncestor && NSApp.isActive &&
@@ -301,6 +317,10 @@ final class RemoteInput: NSView, NSTextInputClient {
             releaseAll()
             return true
         }
+        if mask.contains([.control, .option]) && event.keyCode == 3 { // Ctrl+Option+F
+            onToggleFullscreen?()
+            return true
+        }
         return false
     }
 
@@ -345,14 +365,28 @@ final class RemoteInput: NSView, NSTextInputClient {
 
     func mapPoint(windowPoint: CGPoint, dragging: Bool) -> CGPoint? {
         let p = convert(windowPoint, from: nil)
-        return PointerTransform.position(p, canvas: bounds, frame: videoSize, dragging: dragging)
+        return PointerTransform.position(p, canvas: bounds, frame: videoSize, dragging: dragging, fill: fillMode)
     }
 
     private func position(_ event: NSEvent, dragging: Bool) -> CGPoint? {
         mapPoint(windowPoint: event.locationInWindow, dragging: dragging)
     }
 
+    private func updateTopCenterHover(_ event: NSEvent) {
+        guard !locked else {
+            if inTopCenter { inTopCenter = false; onTopCenterHover?(false) }
+            return
+        }
+        let p = convert(event.locationInWindow, from: nil)
+        let inside = p.y >= 0 && p.y <= 14 && abs(p.x - bounds.midX) <= 84
+        if inside != inTopCenter {
+            inTopCenter = inside
+            onTopCenterHover?(inside)
+        }
+    }
+
     private func motion(_ event: NSEvent) {
+        updateTopCenterHover(event)
         if !active && enabled && NSApp.isActive && window?.isKeyWindow == true && !isHiddenOrHasHiddenAncestor {
             let p = convert(event.locationInWindow, from: nil)
             if bounds.contains(p) {
@@ -389,17 +423,26 @@ final class RemoteInput: NSView, NSTextInputClient {
     }
 
     private func mouseButton(_ event: NSEvent, down: Bool) {
-        if down && enabled { window?.makeFirstResponder(self) }
+        if down && enabled {
+            if window?.isKeyWindow == false { window?.makeKey() }
+            window?.makeFirstResponder(self)
+        }
         guard active else { return }
+        var clickPoint: CGPoint?
         if !locked {
             let point = position(event, dragging: !down && state.dragging)
             if down && point == nil { return }
+            clickPoint = point
             pending = point
         }
         flush()
         modifiers(event.modifierFlags)
-        if let packet = state.button(event.buttonNumber, down: down,
+        if var packet = state.button(event.buttonNumber, down: down,
                                      middle: mode == 2 && event.modifierFlags.contains(.function)) {
+            if let clickPoint {
+                packet["x"] = clickPoint.x
+                packet["y"] = clickPoint.y
+            }
             send?(packet)
         }
     }

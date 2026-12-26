@@ -18,6 +18,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"framedesk/internal/display"
 	"framedesk/internal/trust"
 )
 
@@ -38,26 +39,34 @@ type challengeResponse struct {
 }
 
 type offer struct {
-	Version    int
-	Mode       string // "invite" or "trusted"
-	Nonce      string
-	SDP        string
-	Quality    Quality
-	Audio      bool
-	DeviceName string
-	DevicePub  string
-	Signature  string
-	Trust      bool
+	Version      int
+	Mode         string // "invite" or "trusted"
+	Nonce        string
+	SDP          string
+	Quality      Quality
+	Audio        bool
+	DeviceName   string
+	DevicePub    string
+	Signature    string
+	Trust        bool
+	ScreenWidth  int
+	ScreenHeight int
+	Privacy      *bool
 }
 
 type answer struct {
-	SDP        string
-	Input      bool
-	Audio      bool
-	Trusted    bool
-	DeviceID   string
-	DeviceName string
-	DevicePub  string
+	SDP               string
+	Input             bool
+	Audio             bool
+	Trusted           bool
+	DeviceID          string
+	DeviceName        string
+	DevicePub         string
+	ExactAspect       bool
+	CoalescedDisplays int
+	HasVirtualDisplay bool
+	PrivacyActive     bool
+	PrivacyNote       string
 }
 
 type ApprovalRequest struct {
@@ -101,14 +110,24 @@ type Host struct {
 	ui       UI
 	input    Input
 	stream   Media
+	disp     display.Controller
+	extBusy  func() bool
 
-	mu           sync.Mutex
-	running      sync.WaitGroup
-	shutting     bool
-	inviteUntil  time.Time
-	nonces       map[string]time.Time
-	sessionBusy  bool
-	sessionStop  context.CancelCauseFunc
+	mu          sync.Mutex
+	running     sync.WaitGroup
+	shutting    bool
+	inviteUntil time.Time
+	nonces      map[string]time.Time
+	sessionBusy bool
+	sessionStop context.CancelCauseFunc
+}
+
+func (h *Host) SetDisplay(d display.Controller) { h.disp = d }
+func (h *Host) SetExternalBusy(fn func() bool)  { h.extBusy = fn }
+func (h *Host) Active() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.sessionBusy
 }
 
 func Addresses() []string {
@@ -393,7 +412,7 @@ func (h *Host) handlePair(w http.ResponseWriter, r *http.Request, remote netip.A
 	}
 
 	h.mu.Lock()
-	if h.sessionBusy {
+	if h.sessionBusy || (h.extBusy != nil && h.extBusy()) {
 		h.mu.Unlock()
 		writeJSONError(w, 409, "busy")
 		return
@@ -402,8 +421,12 @@ func (h *Host) handlePair(w http.ResponseWriter, r *http.Request, remote netip.A
 	h.mu.Unlock()
 
 	transferred := false
+	dispPrepared := false
 	defer func() {
 		if !transferred {
+			if dispPrepared && h.disp != nil {
+				h.disp.Restore()
+			}
 			h.mu.Lock()
 			h.sessionBusy = false
 			h.sessionStop = nil
@@ -474,7 +497,14 @@ func (h *Host) handlePair(w http.ResponseWriter, r *http.Request, remote netip.A
 	h.sessionStop = sessCancel
 	h.mu.Unlock()
 
-	a, run, err := h.negotiate(sessCtx, sessCancel, req, remote, allowInput, allowAudio, mutualGranted, peerLabel)
+	var adapt display.AdaptResult
+	if h.disp != nil && (req.ScreenWidth > 0 || req.Privacy == nil || *req.Privacy) {
+		wantPrivacy := req.Privacy == nil || *req.Privacy
+		adapt = h.disp.Prepare(req.ScreenWidth, req.ScreenHeight, wantPrivacy)
+		dispPrepared = true
+	}
+
+	a, run, err := h.negotiate(sessCtx, sessCancel, req, remote, allowInput, allowAudio, mutualGranted, peerLabel, adapt)
 	if err != nil {
 		sessCancel(err)
 		writeJSONError(w, 422, "negotiate")
@@ -489,6 +519,9 @@ func (h *Host) handlePair(w http.ResponseWriter, r *http.Request, remote netip.A
 	go func() {
 		defer h.running.Done()
 		reason := run()
+		if dispPrepared && h.disp != nil {
+			h.disp.Restore()
+		}
 		h.mu.Lock()
 		h.sessionBusy = false
 		h.sessionStop = nil

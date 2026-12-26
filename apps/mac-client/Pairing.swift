@@ -138,6 +138,9 @@ struct PairRequest: Encodable {
     let DevicePub: String
     let Signature: String
     let Trust: Bool
+    let ScreenWidth: Int
+    let ScreenHeight: Int
+    let Privacy: Bool
 }
 
 struct Answer: Decodable {
@@ -148,6 +151,11 @@ struct Answer: Decodable {
     let DeviceID: String
     let DeviceName: String
     let DevicePub: String
+    let ExactAspect: Bool?
+    let CoalescedDisplays: Int?
+    let HasVirtualDisplay: Bool?
+    let PrivacyActive: Bool?
+    let PrivacyNote: String?
 }
 
 // Performs the two-step TLS 1.3 handshake:
@@ -164,6 +172,9 @@ final class Pairing: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     private var sdpFingerprint = ""
     private var quality = Quality()
     private var audio = true
+    private var screenWidth = 0
+    private var screenHeight = 0
+    private var privacy = true
 
     private var step = 0 // 1 = challenge, 2 = pair
     private var certHash = ""
@@ -175,11 +186,15 @@ final class Pairing: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     }
 
     func connect(sdp: String, sdpFingerprint: String, quality: Quality, audio: Bool,
+                 screenWidth: Int = 0, screenHeight: Int = 0, privacy: Bool = true,
                  completion: @escaping (Result<Answer, PairError>) -> Void) {
         self.sdp = sdp
         self.sdpFingerprint = sdpFingerprint
         self.quality = quality
         self.audio = audio
+        self.screenWidth = screenWidth
+        self.screenHeight = screenHeight
+        self.privacy = privacy
         self.onFinish = completion
 
         let config = URLSessionConfiguration.ephemeral
@@ -220,7 +235,10 @@ final class Pairing: NSObject, URLSessionDataDelegate, @unchecked Sendable {
             DeviceName: store.deviceName,
             DevicePub: store.publicKeyHex,
             Signature: sig,
-            Trust: target.requestTrust
+            Trust: target.requestTrust,
+            ScreenWidth: screenWidth,
+            ScreenHeight: screenHeight,
+            Privacy: privacy
         )
         var req = URLRequest(url: target.url("/pair"))
         req.httpMethod = "POST"

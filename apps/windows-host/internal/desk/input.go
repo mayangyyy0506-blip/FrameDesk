@@ -74,7 +74,7 @@ var errBlocked = errors.New("Windows 未接受输入，已停止控制。请检�
 
 type emitter func([]nativeEvent) int
 
-func (i *Input) transition(c control, down bool, send emitter, localDown func(control) bool) error {
+func (i *Input) transition(c control, down bool, moveTo *nativeEvent, send emitter, localDown func(control) bool) error {
 	n := -1
 	for j, v := range i.held {
 		if c == v {
@@ -83,11 +83,17 @@ func (i *Input) transition(c control, down bool, send emitter, localDown func(co
 		}
 	}
 	// Drop orphan key-ups and redundant button-downs. Repeated key-downs
-	// are intentional auto-repeat. Do not steal keys already held locally.
-	if !down && n < 0 || down && n >= 0 && !c.key || down && n < 0 && localDown(c) {
+	// are intentional auto-repeat. Only skip locally held keyboard keys;
+	// never swallow remote mouse button clicks based on GetAsyncKeyState.
+	if !down && n < 0 || down && n >= 0 && !c.key || (c.key && down && n < 0 && localDown != nil && localDown(c)) {
 		return nil
 	}
-	if send([]nativeEvent{c.event(down)}) != 1 {
+	var batch []nativeEvent
+	if moveTo != nil {
+		batch = append(batch, *moveTo)
+	}
+	batch = append(batch, c.event(down))
+	if send(batch) != len(batch) {
 		return errBlocked
 	}
 	if down && n < 0 {
@@ -132,12 +138,20 @@ func (i *Input) apply(raw []byte, send emitter, localDown func(control) bool) er
 			}
 			c.code |= 0x100
 		}
-		return i.transition(c, *m.Down, send, localDown)
+		return i.transition(c, *m.Down, nil, send, localDown)
 	case "button":
 		if m.Button == nil || *m.Button < 0 || *m.Button > 4 || m.Down == nil {
 			return errInput
 		}
-		return i.transition(control{code: uint16(*m.Button)}, *m.Down, send, localDown)
+		var moveTo *nativeEvent
+		if m.X != nil && m.Y != nil {
+			if *m.X < 0 || *m.X > 1 || *m.Y < 0 || *m.Y > 1 {
+				return errInput
+			}
+			mv := mouse(0x8001, int(math.Round(*m.X*65535)), int(math.Round(*m.Y*65535)), 0)
+			moveTo = &mv
+		}
+		return i.transition(control{code: uint16(*m.Button)}, *m.Down, moveTo, send, localDown)
 	case "move":
 		if m.X == nil || m.Y == nil || *m.X < 0 || *m.X > 1 || *m.Y < 0 || *m.Y > 1 {
 			return errInput

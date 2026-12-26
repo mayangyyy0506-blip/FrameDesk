@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"runtime"
+	"strings"
 	"time"
 	"unsafe"
 
@@ -19,8 +20,9 @@ const (
 	red       = 0x3541c0
 	ink       = 0x42291b
 	muted     = 0x806854
-	width     = 580
-	height    = 536
+	width     = 900
+	height    = 620
+	sideW     = 212
 	idle      = 0
 	waiting   = 1
 	asking    = 2
@@ -41,35 +43,43 @@ const (
 	diagnose
 	cancelCheck
 	trustedList
+	connectTrustedBtn
 	revokeTrust
+	remoteAddrEdit
+	remotePinEdit
+	pasteInviteBtn
+	mutualTrustCheck
+	connectNewBtn
 )
 
 type Callbacks struct {
-	DeviceName  string
-	DeviceID    string
-	Addresses   []string
-	Bind        func(ip string) error
-	OpenInvite  func() (string, error)
-	CloseInvite func()
-	StopSession func()
-	Shutdown    func()
-	Check       func(context.Context) string
-	ListTrusted func() []trust.Peer
-	Revoke      func(pubKey string) error
+	DeviceName     string
+	DeviceID       string
+	Addresses      []string
+	Bind           func(ip string) error
+	OpenInvite     func() (string, error)
+	CloseInvite    func()
+	StopSession    func()
+	Shutdown       func()
+	Check          func(context.Context) string
+	ListTrusted    func() []trust.Peer
+	Revoke         func(pubKey string) error
+	ConnectInvite  func(addr, code string, requestTrust bool) error
+	ConnectTrusted func(peer trust.Peer) error
 }
 
 type window struct {
-	instance, hwnd, white, panel, brand, danger, body, small, title, code uintptr
-	resources                                                             []uintptr
-	items                                                                 map[int]uintptr
-	dpi, state                                                            int
-	cb                                                                    Callbacks
-	stopCheck                                                             context.CancelFunc
-	invite, caption, details, ip                                          string
-	inviteExpires                                                         time.Time
-	trusted                                                               []trust.Peer
-	current                                                               *request
-	closing, hotkey                                                       bool
+	instance, hwnd, white, panel, sidebarBg, brand, danger, body, small, title, code uintptr
+	resources                                                                        []uintptr
+	items                                                                            map[int]uintptr
+	dpi, state                                                                       int
+	cb                                                                               Callbacks
+	stopCheck                                                                        context.CancelFunc
+	invite, caption, details, ip                                                     string
+	inviteExpires                                                                    time.Time
+	trusted                                                                          []trust.Peer
+	current                                                                          *request
+	closing, hotkey                                                                  bool
 }
 
 func Run(cb Callbacks) error {
@@ -89,7 +99,7 @@ func Run(cb Callbacks) error {
 	const style = 0xca0000 | 0x02000000 // caption, system menu, minimize and clip children
 	bounds := w.rect(0, 0, width, height)
 	adjustRect.Call(uintptr(unsafe.Pointer(&bounds)), style, 0, 0)
-	hwnd, _, err := createWindow.Call(0, uintptr(unsafe.Pointer(wide("FrameDeskHost"))), uintptr(unsafe.Pointer(wide("帧桥  ·  FrameDesk    工作站"))), style,
+	hwnd, _, err := createWindow.Call(0, uintptr(unsafe.Pointer(wide("FrameDeskHost"))), uintptr(unsafe.Pointer(wide("帧桥  ·  FrameDesk"))), style,
 		0x80000000, 0, uintptr(bounds.right-bounds.left), uintptr(bounds.bottom-bounds.top), 0, 0, w.instance, 0)
 	if hwnd == 0 {
 		return err
@@ -135,35 +145,46 @@ func Run(cb Callbacks) error {
 }
 
 func (w *window) createControls() bool {
-	add := func(id int, label string, x, y, dx, dy int, extra uintptr) {
-		class := "BUTTON"
-		if id == address || id == trustedList {
-			class = "COMBOBOX"
-		}
+	add := func(id int, class, label string, x, y, dx, dy int, extra uintptr) {
 		h, _, _ := createWindow.Call(0, uintptr(unsafe.Pointer(wide(class))), uintptr(unsafe.Pointer(wide(label))),
 			0x40010000|extra, w.px(x), w.px(y), w.px(dx), w.px(dy), w.hwnd, uintptr(id), w.instance, 0)
 		w.items[id] = h
 		sendMessage.Call(h, 0x30, w.body, 0)
 	}
-	add(address, "", 52, 166, 476, 220, 0x200003)
+	rx := sideW + 36 // right pane inner left x = 248
+
+	// Card 1: Local Host (be controlled)
+	add(address, "COMBOBOX", "", rx+18, 134, 240, 220, 0x200003)
 	for _, addr := range w.cb.Addresses {
 		sendMessage.Call(w.items[address], 0x143, 0, uintptr(unsafe.Pointer(wide(addr))))
 	}
 	sendMessage.Call(w.items[address], 0x14e, 0, 0)
+	add(begin, "BUTTON", "生成本机控制码", rx+274, 130, 166, 36, 1)
+	add(diagnose, "BUTTON", "画面自检", rx+452, 130, 146, 36, 0)
+	add(copyCode, "BUTTON", "复制完整邀请", rx+18, 222, 168, 38, 1)
 
-	add(trustedList, "", 52, 330, 344, 220, 0x200003)
-	add(revokeTrust, "撤销信任", 408, 326, 120, 34, 0)
+	// Card 2: Trusted devices (code-free direct connect)
+	add(trustedList, "COMBOBOX", "", rx+18, 256, 354, 220, 0x200003)
+	add(connectTrustedBtn, "BUTTON", "免码直连", rx+384, 252, 110, 34, 1)
+	add(revokeTrust, "BUTTON", "撤销信任", rx+504, 252, 94, 34, 0)
 
-	add(begin, "生成配对控制码", 358, 452, 190, 44, 1)
-	add(copyCode, "复制完整邀请", 32, 452, 172, 44, 0)
-	add(shareInput, "允许键盘与鼠标", 52, 232, 220, 28, 3)
-	add(shareAudio, "共享系统声音", 292, 232, 220, 28, 3)
-	add(shareTrust, "双向信任此设备（下次免输控制码）", 52, 270, 460, 28, 3)
-	add(reject, "拒绝", 32, 452, 126, 44, 0)
-	add(accept, "核对一致，开始共享", 330, 452, 218, 44, 0)
-	add(finish, "停止共享", 358, 452, 190, 44, 0)
-	add(diagnose, "本机画面自检", 32, 452, 172, 44, 0)
-	add(cancelCheck, "停止自检", 358, 452, 190, 44, 0)
+	// Card 3: Pair new remote device (control Mac or another PC)
+	add(pasteInviteBtn, "BUTTON", "粘贴完整邀请", rx+462, 336, 136, 30, 0)
+	add(remoteAddrEdit, "EDIT", "", rx+18, 396, 260, 34, 0x00800080) // WS_BORDER | ES_AUTOHSCROLL
+	add(remotePinEdit, "EDIT", "", rx+294, 396, 304, 34, 0x00800080)
+	add(mutualTrustCheck, "BUTTON", "首次核验后双向信任此设备（下次免输控制码，并允许互控）", rx+18, 444, 560, 26, 3)
+	sendMessage.Call(w.items[mutualTrustCheck], 0xf1, 1, 0)
+	add(connectNewBtn, "BUTTON", "发起连接", rx+18, 480, 580, 42, 1)
+
+	// Approval / active session controls
+	add(shareInput, "BUTTON", "允许键盘与鼠标", rx+18, 252, 220, 28, 3)
+	add(shareAudio, "BUTTON", "共享系统声音", rx+260, 252, 210, 28, 3)
+	add(shareTrust, "BUTTON", "双向信任此设备（下次免输控制码）", rx+18, 290, 460, 28, 3)
+	add(reject, "BUTTON", "拒绝", rx+18, 468, 140, 42, 0)
+	add(accept, "BUTTON", "核对一致，开始共享", rx+378, 468, 220, 42, 1)
+	add(finish, "BUTTON", "停止共享", rx+408, 468, 190, 42, 0)
+	add(cancelCheck, "BUTTON", "停止自检", rx+408, 468, 190, 42, 0)
+
 	for _, h := range w.items {
 		if h == 0 {
 			return false
@@ -173,7 +194,7 @@ func (w *window) createControls() bool {
 }
 
 func (w *window) reloadTrusted() {
-	sendMessage.Call(w.items[trustedList], 0x14b, 0, 0) // CB_RESETCONTENT
+	sendMessage.Call(w.items[trustedList], 0x14b, 0, 0)
 	if w.cb.ListTrusted == nil {
 		w.trusted = nil
 	} else {
@@ -183,6 +204,7 @@ func (w *window) reloadTrusted() {
 		sendMessage.Call(w.items[trustedList], 0x143, 0, uintptr(unsafe.Pointer(wide("暂无已信任设备"))))
 		sendMessage.Call(w.items[trustedList], 0x14e, 0, 0)
 		enableWindow.Call(w.items[trustedList], 0)
+		enableWindow.Call(w.items[connectTrustedBtn], 0)
 		enableWindow.Call(w.items[revokeTrust], 0)
 	} else {
 		for _, p := range w.trusted {
@@ -194,6 +216,7 @@ func (w *window) reloadTrusted() {
 		}
 		sendMessage.Call(w.items[trustedList], 0x14e, 0, 0)
 		enableWindow.Call(w.items[trustedList], 1)
+		enableWindow.Call(w.items[connectTrustedBtn], 1)
 		enableWindow.Call(w.items[revokeTrust], 1)
 	}
 }
@@ -212,18 +235,18 @@ func (w *window) bindSelected() {
 		return
 	}
 	w.ip = ip
-	w.reset("已就绪：已信任设备可直接免码连接；新设备请点击“生成配对控制码”。")
+	w.reset("已就绪：两端均可生成控制码或一键免码直连已信任设备。")
 }
 
 func (w *window) refresh() { invalidate.Call(w.hwnd, 0, 0) }
 func (w *window) stage(state int) {
 	w.state = state
 	for id, h := range w.items {
-		visible := state == idle && (id == begin || id == address || id == diagnose || id == trustedList || id == revokeTrust) ||
+		visible := state == idle && (id == begin || id == address || id == diagnose || id == trustedList || id == connectTrustedBtn || id == revokeTrust || id == remoteAddrEdit || id == remotePinEdit || id == pasteInviteBtn || id == mutualTrustCheck || id == connectNewBtn) ||
 			state == checking && id == cancelCheck ||
-			state == waiting && id == copyCode ||
+			state == waiting && (id == copyCode || id == finish) ||
 			state == asking && (id == reject || id == accept || id == shareAudio || id == shareInput || id == shareTrust) ||
-			(state == waiting || state == streaming) && id == finish
+			state == streaming && id == finish
 		if visible {
 			showWindow.Call(h, 5)
 		} else {
@@ -233,7 +256,7 @@ func (w *window) stage(state int) {
 	if state == waiting {
 		setWindowText.Call(w.items[finish], uintptr(unsafe.Pointer(wide("关闭控制码"))))
 	} else if state == streaming {
-		setWindowText.Call(w.items[finish], uintptr(unsafe.Pointer(wide("断开当前连接"))))
+		setWindowText.Call(w.items[finish], uintptr(unsafe.Pointer(wide("断开当前共享"))))
 	}
 	w.refresh()
 }
@@ -273,7 +296,7 @@ func (w *window) cancel() {
 		if w.cb.CloseInvite != nil {
 			w.cb.CloseInvite()
 		}
-		w.reset("已关闭配对控制码。已信任设备仍可随时直连。")
+		w.reset("已关闭本机控制码。已信任设备仍可免码直连。")
 		return
 	}
 	if w.current != nil {
@@ -303,6 +326,41 @@ func (w *window) command(id int) {
 		go func() { defer cancel(); Ended(w.cb.Check(ctx)) }()
 	case w.state == checking && id == cancelCheck:
 		w.cancel()
+	case w.state == idle && id == pasteInviteBtn:
+		text := strings.TrimSpace(readClip(w.hwnd))
+		if addr, pin, ok := strings.Cut(text, "#"); ok && addr != "" && pin != "" {
+			setWindowText.Call(w.items[remoteAddrEdit], uintptr(unsafe.Pointer(wide(strings.TrimSpace(addr)))))
+			setWindowText.Call(w.items[remotePinEdit], uintptr(unsafe.Pointer(wide(strings.TrimSpace(pin)))))
+			w.caption = "已粘贴完整邀请，点击“发起连接”即可连接对方。"
+		} else {
+			w.caption = "剪贴板中没有可用的完整邀请，请在对方点击“复制完整邀请”。"
+		}
+		w.refresh()
+	case w.state == idle && id == connectTrustedBtn:
+		pos, _, _ := sendMessage.Call(w.items[trustedList], 0x147, 0, 0)
+		if pos >= uintptr(len(w.trusted)) || w.cb.ConnectTrusted == nil {
+			return
+		}
+		peer := w.trusted[pos]
+		if err := w.cb.ConnectTrusted(peer); err != nil {
+			w.caption = err.Error()
+		} else {
+			w.caption = "正在打开远程控制画面（免码直连 " + peer.Name + "）…"
+		}
+		w.refresh()
+	case w.state == idle && id == connectNewBtn:
+		if w.cb.ConnectInvite == nil {
+			return
+		}
+		addr := strings.TrimSpace(getControlText(w.items[remoteAddrEdit]))
+		pin := strings.TrimSpace(getControlText(w.items[remotePinEdit]))
+		v, _, _ := sendMessage.Call(w.items[mutualTrustCheck], 0xf0, 0, 0)
+		if err := w.cb.ConnectInvite(addr, pin, v == 1); err != nil {
+			w.caption = err.Error()
+		} else {
+			w.caption = "正在发起连接，请在对方设备核对确认码…"
+		}
+		w.refresh()
 	case w.state == idle && id == revokeTrust:
 		pos, _, _ := sendMessage.Call(w.items[trustedList], 0x147, 0, 0)
 		if pos >= uintptr(len(w.trusted)) || w.cb.Revoke == nil {
@@ -331,7 +389,7 @@ func (w *window) command(id int) {
 		setFocus.Call(w.items[copyCode])
 	case w.state == waiting && id == copyCode:
 		if clip(w.hwnd, w.invite) {
-			w.caption = "已复制完整邀请。在 Mac 上粘贴后发起连接。"
+			w.caption = "已复制完整邀请。在对方设备上粘贴即可连接。"
 		} else {
 			w.caption = "无法复制。请手动输入地址和下方控制码。"
 		}
@@ -435,64 +493,92 @@ func (w *window) paint(hwnd uintptr) {
 	dc, _, _ := beginPaint.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
 	defer endPaint.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
 	setBkMode.Call(dc, 1)
-	w.fill(dc, w.white, 0, 0, width, height)
-	w.fill(dc, w.brand, 32, 26, 6, 29)
-	w.label(dc, w.title, ink, 50, 18, 370, 46, "帧桥    FrameDesk")
-	w.label(dc, w.small, muted, 396, 25, 152, 28, "本机 ID "+w.cb.DeviceID)
-	sub := func(y int, msg string) { w.label(dc, w.body, ink, 52, y, 476, 30, msg) }
-	code := func(y int, msg string) { w.label(dc, w.code, accent, 52, y, 476, 44, msg) }
+
+	// Left dark sidebar (symmetric with Mac)
+	w.fill(dc, w.sidebarBg, 0, 0, sideW, height)
+	w.fill(dc, w.brand, 24, 34, 6, 28)
+	w.label(dc, w.title, 0xffffff, 40, 26, 150, 38, "帧桥")
+	w.label(dc, w.small, 0xd0c4b8, 40, 60, 150, 22, "FrameDesk")
+	w.fill(dc, w.brand, 18, 108, sideW-36, 38)
+	w.label(dc, w.body, 0xffffff, 32, 114, 150, 26, "连接设备 · 互控")
+	w.label(dc, w.small, 0xc8beb5, 24, 168, sideW-40, 24, fmt.Sprintf("已信任设备：%d 台", len(w.trusted)))
+	w.label(dc, w.small, 0xa89f96, 24, 198, sideW-40, 24, "局域网双向互控")
+	w.label(dc, w.small, 0xa89f96, 24, 224, sideW-40, 24, "多屏归拢 · 隐私黑幕")
+	w.label(dc, w.small, 0xa89f96, 24, 250, sideW-40, 24, "急停：Ctrl+Alt+F10")
+	w.label(dc, w.body, 0xffffff, 24, height-76, sideW-40, 24, w.cb.DeviceName)
+	w.label(dc, w.small, 0xb8afa6, 24, height-50, sideW-40, 22, "ID "+w.cb.DeviceID)
+
+	// Right light workspace
+	w.fill(dc, w.white, sideW, 0, width-sideW, height)
+	rx := sideW + 36
+	rw := width - rx - 36
+	sub := func(y int, msg string) { w.label(dc, w.body, ink, rx+18, y, rw-36, 28, msg) }
+	code := func(y int, msg string) { w.label(dc, w.code, accent, rx+18, y, rw-36, 44, msg) }
+
+	w.label(dc, w.title, ink, rx, 24, rw-150, 38, "帧桥互控工作台")
+	w.label(dc, w.small, muted, rx, 62, rw, 22, "本机可生成控制码供对方控制，也可直接连接对方设备（Mac ↔ Windows 双端对等）。")
 
 	switch w.state {
 	case idle:
-		w.fill(dc, w.panel, 32, 102, 516, 152)
-		w.fill(dc, w.panel, 32, 272, 516, 110)
-		w.label(dc, w.body, muted, 32, 64, 516, 28, w.cb.DeviceName+"  ·  已信任设备可免码直连")
-		sub(122, "本机局域网地址（持续等待已信任设备连接）")
-		w.label(dc, w.small, muted, 52, 212, 476, 28, "首次配对新设备请点击下方“生成配对控制码”，未信任设备默认拒绝。")
-		sub(288, fmt.Sprintf("已信任设备（%d 台）", len(w.trusted)))
+		// Card 1: Local Host
+		w.fill(dc, w.panel, rx, 94, rw, 102)
+		sub(102, "允许控制本机（本机地址 · 自动等待已信任设备直连）")
+		w.label(dc, w.small, muted, rx+18, 170, rw-36, 22, "连接本机时自动归拢多屏、适配分辨率并开启隐私黑幕，断开自动还原。")
+
+		// Card 2: Trusted Devices
+		w.fill(dc, w.panel, rx, 212, rw, 94)
+		sub(222, fmt.Sprintf("已信任设备（%d 台 · 免码直连）", len(w.trusted)))
+
+		// Card 3: Pair New Device
+		w.fill(dc, w.panel, rx, 322, rw, 214)
+		sub(334, "连接新设备（输入对方地址与 20 位控制码）")
+		w.label(dc, w.small, muted, rx+18, 372, 250, 20, "对方局域网地址（例如 192.168.1.20）")
+		w.label(dc, w.small, muted, rx+294, 372, 280, 20, "对方 20 位控制码")
+
 	case waiting:
-		w.fill(dc, w.panel, 32, 108, 516, 200)
-		w.label(dc, w.body, muted, 32, 65, 516, 28, "等待新设备输入配对控制码（已信任设备仍可直接连入）")
+		w.fill(dc, w.panel, rx, 104, rw, 210)
+		sub(118, "本机配对控制码（5 分钟有效 · 首次核验后永久免码）")
 		addr, pin := shortInvite(w.invite)
-		sub(126, "主机地址      "+addr)
-		code(166, pin)
-		sub(228, "在 Mac 中粘贴完整邀请，或手动输入地址和 20 位控制码。")
+		w.label(dc, w.body, ink, rx+18, 148, rw-36, 26, "主机地址      "+addr)
+		code(176, pin)
+
 	case asking:
-		w.fill(dc, w.panel, 32, 108, 516, 214)
+		w.fill(dc, w.panel, rx, 104, rw, 240)
 		if w.current != nil {
-			w.label(dc, w.body, ink, 32, 65, 516, 28, fmt.Sprintf("收到来自 %s (%s) 的配对请求", w.current.peerName, w.current.peer))
-			sub(118, "请核对 Mac 上的确认码，完全一致后再批准共享。")
-			code(154, w.current.digits)
-			w.label(dc, w.small, muted, 52, 198, 476, 24, "设备指纹 "+w.current.peerID+"  ·  勾选双向信任后，下次无需再输控制码。")
+			sub(116, fmt.Sprintf("收到来自 %s (%s) 的控制请求", w.current.peerName, w.current.peer))
+			w.label(dc, w.small, muted, rx+18, 146, rw-36, 22, "请核对对方屏幕上的 4 组确认码，完全一致后再批准：")
+			code(172, w.current.digits)
+			w.label(dc, w.small, muted, rx+18, 220, rw-36, 22, "设备指纹 "+w.current.peerID)
 			w.caption = "若非本人发起，请拒绝。45 秒后自动拒绝。"
 		}
+
 	case streaming:
-		w.fill(dc, w.panel, 32, 108, 516, 184)
-		w.label(dc, w.body, red, 32, 65, 516, 28, "正在共享此电脑的主屏幕")
-		sub(129, "当前会话")
-		w.label(dc, w.title, accent, 52, 165, 476, 40, w.caption)
-		sub(225, w.details)
+		w.fill(dc, w.panel, rx, 104, rw, 210)
+		w.label(dc, w.body, red, rx+18, 120, rw-36, 28, "正在共享此电脑的主屏幕（单向独占中）")
+		w.label(dc, w.title, accent, rx+18, 162, rw-36, 38, w.caption)
+		sub(214, w.details)
+		w.label(dc, w.small, muted, rx+18, 256, rw-36, 24, "若要反向控制对方，请先点下方“断开当前共享”。")
+
 	case stopping:
-		w.fill(dc, w.panel, 32, 108, 516, 174)
-		sub(174, "正在停止共享并释放键鼠…")
+		w.fill(dc, w.panel, rx, 104, rw, 174)
+		sub(174, "正在停止共享、恢复多屏布局并释放键鼠…")
+
 	case checking:
-		w.fill(dc, w.panel, 32, 108, 516, 174)
-		w.label(dc, w.body, muted, 32, 65, 516, 28, "本机画面自检")
-		sub(136, "正在测试主屏幕采集与 H.264 编码…")
-		sub(178, "目标 1080p · 60 fps · 20 Mbps")
-		sub(220, "请移动鼠标或拖动窗口，静止桌面会降低发送帧率。")
+		w.fill(dc, w.panel, rx, 104, rw, 190)
+		sub(124, "本机画面自检 · 正在测试主屏幕采集与 H.264 编码…")
+		w.label(dc, w.small, muted, rx+18, 164, rw-36, 24, "目标 1080p · 60 fps · 20 Mbps，请移动鼠标或拖动窗口。")
 	}
+
 	note := w.caption
 	if w.state == streaming {
-		note = "点击“断开当前连接”即可结束并返回就绪状态。"
 		if w.hotkey {
-			note = "按 Ctrl + Alt + F10 随时断开当前连接。"
+			note = "按 Ctrl + Alt + F10 随时立即亮屏并断开当前共享。"
 		} else {
-			note = "急停快捷键不可用，请使用“断开当前连接”按钮。"
+			note = "点击“断开当前共享”随时恢复亮屏并结束会话。"
 		}
 	}
 	if w.state != stopping {
-		w.label(dc, w.small, muted, 32, 398, 516, 38, note)
+		w.label(dc, w.small, muted, rx, height-54, rw, 34, note)
 	}
 }
 
@@ -505,7 +591,7 @@ func (w *window) proc(hwnd uintptr, id uint32, wp, lp uintptr) uintptr {
 	case 0x111:
 		code := wp >> 16
 		ctrlID := int(wp & 0xffff)
-		if ctrlID == address && code == 1 && w.state == idle { // CBN_SELCHANGE
+		if ctrlID == address && code == 1 && w.state == idle {
 			w.bindSelected()
 		} else if code == 0 && lp != 0 && lp == w.items[ctrlID] {
 			w.command(ctrlID)
