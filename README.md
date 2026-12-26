@@ -6,8 +6,10 @@
 
 ## 开始使用
 
-1. 解压工作区的 `dist/FrameDesk-Windows-x64.zip`，在工作站运行 `FrameDesk-Host.exe`。可先点“本机画面自检”，再选择与 Mac 同网段的地址并生成一次性邀请。
-2. 打开 `dist/FrameDesk.app`，填入主机地址和 20 位配对码，点击“发起连接”。只在两端四组确认码完全一致且申请由本人发起时，在 Windows 上批准。按需勾选键鼠及系统声音。
+[下载 Windows x64 测试包](https://github.com/mayangyyy0506-blip/FrameDesk/releases/download/v0.1.0-alpha.1/FrameDesk-Windows-x64.zip) · [下载 Mac Apple Silicon 测试包](https://github.com/mayangyyy0506-blip/FrameDesk/releases/download/v0.1.0-alpha.1/FrameDesk-Mac-arm64.zip) · [发行说明与校验值](https://github.com/mayangyyy0506-blip/FrameDesk/releases/tag/v0.1.0-alpha.1)
+
+1. 在 Windows 工作站解压 `FrameDesk-Windows-x64.zip`，运行 `FrameDesk-Host.exe`。可先点“本机画面自检”，再选择与 Mac 同网段的地址并生成一次性邀请。
+2. 在 Mac 解压并打开 `FrameDesk.app`，填入主机地址和 20 位配对码，点击“发起连接”。只在两端四组确认码完全一致且申请由本人发起时，在 Windows 上批准。按需勾选键鼠及系统声音。
 3. 画面出现后点击“接管键鼠”。相对鼠标用 Control + Option + Return 释放。任一端可断开，Windows 急停键为 Ctrl + Alt + F10，以主机提示为准。
 
 Mac 应用使用本地临时签名，Windows 程序未做发行签名。源码仓库不包含编译产物。可在 Apple Silicon Mac 上运行 `./tools/build.sh` 重建，运行 `./tools/test.sh` 复测。详见[构建说明](docs/alpha.md#从源码构建)。
