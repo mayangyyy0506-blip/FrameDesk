@@ -1,0 +1,91 @@
+go.tar.gz: OK
+llvm.tar.xz: OK
+rtc.zip: OK
+opus.tar.gz: OK
+all modules verified
+ok  	framedesk/internal/desk	1.262s
+ok  	framedesk/internal/link	5.460s
+PASS · LAN invitation, keyboard, 3D mouse, IME and Retina coordinates
+PASS · H.264 sample conversion
+Fixture 183
+Fixture 237
+Native test live
+=== RUN   TestNativePeer
+    native_test.go:101: peer certificate matches
+    native_test.go:111: connected 允许键鼠操作  ·  共享系统声音
+    native_test.go:134: end 主控端已断开 packets 2 releases 3 frames 105 silent audio samples 176
+--- PASS: TestNativePeer (3.94s)
+PASS
+ok  	framedesk/internal/link	4.303s
+preparing
+approving
+connecting
+live
+Stats 30.0 30.0 30.0 0.04 Mbps 1.0 ms H.264 test source Opus packets received 130
+ended
+Ended
+Native test wrong
+=== RUN   TestNativePeer
+    native_test.go:134: end 已停止共享 packets 0 releases 0 frames 0 silent audio samples 0
+--- PASS: TestNativePeer (0.44s)
+PASS
+ok  	framedesk/internal/link	0.781s
+preparing
+approving
+ended
+Ended 配对码与主机不符，请重新核对邀请
+Native test deny
+=== RUN   TestNativePeer
+    native_test.go:101: peer certificate matches
+    native_test.go:134: end 未授权或申请已取消 packets 0 releases 0 frames 0 silent audio samples 0
+--- PASS: TestNativePeer (0.45s)
+PASS
+ok  	framedesk/internal/link	0.773s
+preparing
+approving
+ended
+Ended 工作站未批准本次连接，或邀请已过期
+Native test watch
+=== RUN   TestNativePeer
+    native_test.go:101: peer certificate matches
+    native_test.go:111: connected 仅观看
+    native_test.go:134: end 主控端已断开 packets 0 releases 1 frames 41 silent audio samples 0
+--- PASS: TestNativePeer (1.81s)
+PASS
+ok  	framedesk/internal/link	2.145s
+preparing
+approving
+connecting
+live
+ended
+Ended
+Native test timeout
+=== RUN   TestNativePeer
+    native_test.go:101: peer certificate matches
+    native_test.go:111: connected 允许键鼠操作  ·  共享系统声音
+    native_test.go:134: end 心跳超时，已释放键鼠并断开 packets 1 releases 1 frames 59 silent audio samples 99
+--- PASS: TestNativePeer (2.44s)
+PASS
+ok  	framedesk/internal/link	2.778s
+preparing
+approving
+connecting
+live
+ended
+Ended 工作站已停止共享
+Native test switch
+=== RUN   TestNativePeer
+    native_test.go:101: peer certificate matches
+    native_test.go:111: connected 允许键鼠操作  ·  共享系统声音
+    native_test.go:134: end 主控端已断开 packets 2 releases 6 frames 106 silent audio samples 180
+--- PASS: TestNativePeer (4.05s)
+PASS
+ok  	framedesk/internal/link	4.387s
+preparing
+approving
+connecting
+live
+Frame size (960.0, 540.0)
+Rollback 新设置无法启动，已恢复之前的画质
+ended
+Ended

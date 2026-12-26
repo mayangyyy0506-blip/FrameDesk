@@ -1,21 +1,31 @@
-# Mac 远程控制 Windows 动画工作站
+# 帧桥 FrameDesk · Mac 远程控制 Windows 动画工作站
 
-**阶段 01 已完成，核心架构待确认。** 现有成果为竞品矩阵、架构与验收方案、可运行的 Mac 媒体探针和 Windows 只读配置脚本。目前没有可连接的远程桌面客户端或主机。未访问工作站、安装远程服务、开放端口或开发移动端。
+**0.1.0 局域网测试版**　已构建 Apple Silicon Mac 主控端和 Windows x64 被控端。Mac 已运行，本机 WebRTC 互通及异常路径已测试。尚未在实际 Windows 工作站上完成采集、输入、音频和延迟验收。当前限同一可信子网、已解锁桌面和单主屏，需逐次批准。无账号、会员或会话时长限制。
 
-## 建议采用的方案
+[连接与排障手册](docs/alpha.md) · [测试结果与未测项](validation/alpha.md) · [Mac 深色首页](validation/mac-home.png) · [浅色首页](validation/mac-home-light.png)
 
-先把 **Maya 的 Option + 三键、Blender 中键组合和时间轴逐帧定位** 做到可重复通过，再扩展分辨率与公网场景。首个验证环境为一台 Mac、一台已解锁 Windows 11 工作站、单屏、有线局域网。先用 1080p60 SDR 和 H.264 建立基线。产品不设会员、订阅、时长、画质或帧率付费限制。
+## 开始使用
 
-| 决策 | 推荐 | 需要实测才能确定 |
+1. 解压工作区的 `dist/FrameDesk-Windows-x64.zip`，在工作站运行 `FrameDesk-Host.exe`。可先点“本机画面自检”，再选择与 Mac 同网段的地址并生成一次性邀请。
+2. 打开 `dist/FrameDesk.app`，填入主机地址和 20 位配对码，点击“发起连接”。只在两端四组确认码完全一致且申请由本人发起时，在 Windows 上批准。按需勾选键鼠及系统声音。
+3. 画面出现后点击“接管键鼠”。相对鼠标用 Control + Option + Return 释放。任一端可断开，Windows 急停键为 Ctrl + Alt + F10，以主机提示为准。
+
+Mac 应用使用本地临时签名，Windows 程序未做发行签名。源码仓库不包含编译产物。可在 Apple Silicon Mac 上运行 `./tools/build.sh` 重建，运行 `./tools/test.sh` 复测。详见[构建说明](docs/alpha.md#从源码构建)。
+
+## 当前实现
+
+| 模块 | 测试版实现 | 还需验证 |
 |---|---|---|
-| Mac | SwiftUI 做设备与设置，AppKit 管窗口、焦点和键鼠，VideoToolbox 硬解，Metal 呈现 | 持续解码、颜色、输入精度、上屏时延及外接高刷 |
-| Windows | C++、D3D11、DXGI 采集，优先同卡转换与硬编，WASAPI 系统音频 | 按实际屏幕接线和 GPU，在 NVENC、AMF、Intel VPL 与系统编码器中选首个后端 |
-| 网络 | 原生 libwebrtc 接入自有采集与编解码。局域网直连优先，后续加入自管信令、ICE/STUN 与 TURN | 重点测额外排队和全帧 CPU 回读。若成为不可调瓶颈，再对照 QUIC 方案 |
-| 授权 | 双端确认设备与权限，首帧只读，Host 持续可见、可撤销和急停 | 撤权、断网、失焦、睡眠和切屏均不得残留按键或恢复更高权限 |
+| Mac | SwiftUI、AppKit、原生 WebRTC H.264 接收、Metal 显示、全屏、音量和性能面板 | 实际工作站分辨率、长时延迟、音画同步、色彩及外接高刷 |
+| Windows | Win32 授权与急停、DXGI 主屏采集、D3D11 转换、Media Foundation 优先硬编及软件回退、WASAPI 回环 | 显卡接线、真实驱动、软硬编码及 GPU 争用 |
+| 传输 | Mac libwebrtc 对接 Windows Go Pion，临时 TLS 配对，局域网 UDP 直连。支持会话内切换预设和失败回退 | 跨机器稳定性、实际吞吐、弱网自适应及高码率 |
+| 操作 | 四种键位方案、组合键、文字输入、鼠标侧键、中键、相对模式及焦点释放 | Maya 三键、Blender 旋转和时间轴定位等专业实测 |
 
-[三套架构对比、协议与授权](docs/architecture.md) · [开发路线、模块和成本](docs/roadmap.md) · [双机验收手册](docs/acceptance.md)
+[三套架构对比](docs/architecture.md) · [开发路线、模块和成本](docs/roadmap.md) · [双机验收手册](docs/acceptance.md)
 
-## 对标结果
+## 第一阶段调研快照
+
+竞品矩阵中的本项目状态记录在编码前，本轮交付进度见[测试版说明](docs/alpha.md)。
 
 [可筛选 Excel 功能矩阵](outputs/01a2b14d-848d-7ad2-bfdc-04fca34f0b67/UU-Feature-Matrix.xlsx) · [CSV 原表](research/uu-features.csv) · [官方证据、版本和三档价格](research/uu-evidence.md) · [用户反馈、网络条件与排障](research/uu-experience.md)
 
@@ -25,12 +35,12 @@
 - [HDR 说明](https://uuyc.163.com/docs/hdr.html)仅确认 Windows 控 Windows。[真彩说明](https://uuyc.163.com/docs/true-color-support.html)对 Mac 主控有系统或 GPU 条件。Maya、Blender 连续操作和真实延迟仍缺同设备实测。
 - [官网下载页](https://uuyc.163.com/download/)显示 Mac 4.53.0、Windows 4.52.3。本机为 Mac 4.51.0 (642)。未取得两端完整逐版变更记录，已区分公开说明、用户个例和实际测量。
 
-## 已经验证的部分
+## 前期硬件调研及探针
 
 这台 M4 Mac 具有 16 GiB 统一内存，当前内屏 60 Hz。逻辑桌面 1470 × 956 pt，绘图缓冲 2940 × 1912 px，物理面板 2560 × 1664 px。必须用实际绘制区域换算指针位置。24 帧源片在这里正常也会交替保持 2、3 个刷新周期。
 
-**本地三轮通过**。H.264 和 HEVC 分别完成 1080p、4K 单帧硬件解码，Metal 读取亮度与色度纹理的抽样值一致。AV1 仅查询了能力。未测持续 4K60、实际上屏、Windows 硬编或端到端操作延迟。当前 Mac 有 Swift 和 Clang，完整 Xcode 与离线 Metal 编译工具待配。
+**本地三轮通过**。H.264 和 HEVC 分别完成 1080p、4K 单帧硬件解码，Metal 读取亮度与色度纹理的抽样值一致。AV1 仅查询了能力。该单帧探针未测持续 4K60、实际上屏、Windows 硬编或端到端操作延迟。后续已用测试码流验证 Mac 上屏。当前 Mac 有 Swift 和 Clang，完整 Xcode 与离线 Metal 编译工具待配。
 
 [Mac 实测与复现命令](docs/mac-client.md) · [原始记录](validation/mac-media-2026-12-26.txt) · [Windows 配置清单](docs/windows-host.md) · [Windows 只读脚本](tools/windows-inventory.ps1) · [试验记录模板](validation/run-template.md)
 
-Windows 端尚未取得 GPU、驱动、屏幕拓扑和网络配置。脚本只向本地控制台打印必要字段，已做 PowerShell 解析和模拟输入检查，未在真实 Windows 上运行。方案确认后的第一项工作是从一块实际屏幕获取连续测试帧，在同一显卡编码，传到 Mac 验证持续显示与操作延迟。
+Windows 端尚未取得 GPU、驱动、屏幕拓扑和网络配置。脚本只向本地控制台打印必要字段，已做 PowerShell 解析和模拟输入检查，未在真实 Windows 上运行。真机验收从工作站本机画面自检开始，再连接 Mac 验证连续显示和实际操作时延。

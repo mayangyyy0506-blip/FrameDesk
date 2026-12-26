@@ -1,5 +1,7 @@
 # Windows 工作站准备与验证
 
+> 这是前期调研与验收准备记录。0.1.0 构建、连接、实现及限制见[测试版手册](alpha.md)。
+
 **当前状态**　还没有目标工作站的配置或实测数据。建议第一轮选择仍在维护的 Windows 11 x64、已登录的普通桌面、单屏 SDR 和有线局域网。先确认显示器接在哪块 GPU 上，再决定先接入哪个编码器。Windows 10 单列兼容测试，Home / Pro 常规支持已于 2025 年 10 月 14 日结束，另查 ESU 或 LTSC 的实际更新状态。[微软生命周期](https://learn.microsoft.com/en-us/lifecycle/products/windows-10-home-and-pro)
 
 ## 1. 只读盘点
