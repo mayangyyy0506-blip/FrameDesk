@@ -42,6 +42,31 @@ func (t Target) Endpoint() string {
 	return fmt.Sprintf("%s:%d", t.Host, t.Port)
 }
 
+// NativeQuality computes a crisp native-resolution quality matching the local
+// monitor (capped at 4K 60fps) so remote screens are never unnecessarily shrunk to 1080p.
+func NativeQuality(screenW, screenH int) link.Quality {
+	w, h := screenW, screenH
+	if w < 640 || h < 360 {
+		w, h = 1920, 1080
+	}
+	if w > 3840 || h > 2160 {
+		scale := math.Min(3840.0/float64(w), 2160.0/float64(h))
+		w = int(math.Round(float64(w)*scale)) &^ 1
+		h = int(math.Round(float64(h)*scale)) &^ 1
+	}
+	w &^= 1
+	h &^= 1
+	pixels := w * h
+	kbps := 22000
+	switch {
+	case pixels >= 3840*2000:
+		kbps = 48000
+	case pixels >= 2500*1300:
+		kbps = 36000
+	}
+	return link.Quality{Width: w, Height: h, FPS: 60, Kbps: kbps}
+}
+
 func ParseEndpoint(raw string, allowLoopback bool) (host string, port int, err error) {
 	s := strings.TrimSpace(raw)
 	if idx := strings.IndexByte(s, '#'); idx >= 0 {
@@ -117,41 +142,52 @@ func PointerPosition(px, py, canvasW, canvasH, frameW, frameH float64, dragging,
 }
 
 type HandshakeResult struct {
-	SDP         string
-	Input       bool
-	Audio       bool
-	Trusted     bool
-	DeviceID    string
-	DeviceName  string
-	DevicePub   string
-	ExactAspect bool
-	Privacy     bool
+	SDP               string
+	Input             bool
+	Audio             bool
+	Trusted           bool
+	DeviceID          string
+	DeviceName        string
+	DevicePub         string
+	ExactAspect       bool
+	CoalescedDisplays int
+	PrivacyActive     bool
+	PrivacyNote       string
 }
 
 type SessionCallbacks struct {
-	OnDigits func(digits string)
-	OnLive   func(peerName string, canControl bool)
-	OnFrame  func(annexB []byte)
-	OnEnded  func(reason string)
+	OnDigits     func(digits string)
+	OnLive       func(peerName string, canControl bool)
+	OnFrame      func(annexB []byte)
+	OnAudioOpus  func(opus []byte)
+	OnAudioPCM   func(pcm []byte)
+	OnMetaChange func()
+	OnNotice     func(text string)
+	OnEnded      func(reason string)
 }
 
 type Session struct {
-	ctx        context.Context
-	cancel     context.CancelCauseFunc
-	target     Target
-	store      *trust.Store
-	quality    link.Quality
-	screenW    int
-	screenH    int
-	cb         SessionCallbacks
-	pc         *webrtc.PeerConnection
-	dc         *webrtc.DataChannel
-	mu         sync.Mutex
-	canControl bool
-	controlling atomic.Bool
-	liveFired  atomic.Bool
-	ended      atomic.Bool
-	lastPong   atomic.Int64
+	ctx           context.Context
+	cancel        context.CancelCauseFunc
+	target        Target
+	store         *trust.Store
+	quality       link.Quality
+	screenW       int
+	screenH       int
+	cb            SessionCallbacks
+	pc            *webrtc.PeerConnection
+	dc            *webrtc.DataChannel
+	mu            sync.Mutex
+	peerName      string
+	canControl    bool
+	canHear       bool
+	privacyActive bool
+	exactAspect   bool
+	mediaInfo     string
+	controlling   atomic.Bool
+	liveFired     atomic.Bool
+	ended         atomic.Bool
+	lastPong      atomic.Int64
 }
 
 func Start(parent context.Context, target Target, store *trust.Store, quality link.Quality, screenW, screenH int, cb SessionCallbacks) (*Session, error) {
@@ -160,14 +196,15 @@ func Start(parent context.Context, target Target, store *trust.Store, quality li
 	}
 	ctx, cancel := context.WithCancelCause(parent)
 	s := &Session{
-		ctx:     ctx,
-		cancel:  cancel,
-		target:  target,
-		store:   store,
-		quality: quality,
-		screenW: screenW,
-		screenH: screenH,
-		cb:      cb,
+		ctx:         ctx,
+		cancel:      cancel,
+		target:      target,
+		store:       store,
+		quality:     quality,
+		screenW:     screenW,
+		screenH:     screenH,
+		cb:          cb,
+		exactAspect: true,
 	}
 	go s.run()
 	return s, nil
@@ -183,6 +220,45 @@ func (s *Session) Close(reason string) {
 
 func (s *Session) Controlling() bool { return s.controlling.Load() }
 
+func (s *Session) CanControl() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.canControl
+}
+
+func (s *Session) CanHear() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.canHear
+}
+
+func (s *Session) PrivacyActive() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.privacyActive
+}
+
+func (s *Session) Quality() link.Quality {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.quality
+}
+
+func (s *Session) PeerName() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.peerName != "" {
+		return s.peerName
+	}
+	return s.target.Endpoint()
+}
+
+func (s *Session) MediaInfo() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.mediaInfo
+}
+
 func (s *Session) SetControl(on bool) {
 	s.mu.Lock()
 	can := s.canControl
@@ -190,6 +266,9 @@ func (s *Session) SetControl(on bool) {
 	if !on {
 		s.controlling.Store(false)
 		_ = s.SendJSON(map[string]any{"type": "pause"})
+		if s.cb.OnMetaChange != nil {
+			s.cb.OnMetaChange()
+		}
 		return
 	}
 	if !can {
@@ -197,6 +276,39 @@ func (s *Session) SetControl(on bool) {
 	}
 	s.controlling.Store(true)
 	_ = s.SendJSON(map[string]any{"type": "activate"})
+	if s.cb.OnMetaChange != nil {
+		s.cb.OnMetaChange()
+	}
+}
+
+// SetQuality changes remote encoding quality without ever disabling user mouse/keyboard control.
+func (s *Session) SetQuality(q link.Quality) {
+	s.mu.Lock()
+	s.quality = q
+	s.mu.Unlock()
+	_ = s.SendJSON(map[string]any{
+		"type": "quality",
+		"quality": map[string]int{
+			"Width":  q.Width,
+			"Height": q.Height,
+			"FPS":    q.FPS,
+			"Kbps":   q.Kbps,
+		},
+	})
+	if s.cb.OnMetaChange != nil {
+		s.cb.OnMetaChange()
+	}
+}
+
+func (s *Session) SetPrivacy(on bool) {
+	_ = s.SendJSON(map[string]any{"type": "privacy", "enabled": on})
+}
+
+func (s *Session) SetRelativeCursor(locked bool) {
+	if !s.controlling.Load() {
+		return
+	}
+	_ = s.SendJSON(map[string]any{"type": "cursor", "show": locked})
 }
 
 func (s *Session) SendMove(x, y float64) {
@@ -204,6 +316,13 @@ func (s *Session) SendMove(x, y float64) {
 		return
 	}
 	_ = s.SendJSON(map[string]any{"type": "move", "x": x, "y": y})
+}
+
+func (s *Session) SendRelative(dx, dy int) {
+	if !s.controlling.Load() || (dx == 0 && dy == 0) {
+		return
+	}
+	_ = s.SendJSON(map[string]any{"type": "relative", "dx": dx, "dy": dy})
 }
 
 func (s *Session) SendButton(button int, down bool, x, y float64, hasPos bool) {
@@ -230,6 +349,20 @@ func (s *Session) SendKey(scan int, extended, down bool) {
 		return
 	}
 	_ = s.SendJSON(map[string]any{"type": "key", "scan": scan, "extended": extended, "down": down})
+}
+
+func (s *Session) SendKeyChord(codes ...int) {
+	if !s.controlling.Load() {
+		return
+	}
+	s.SendRelease()
+	for _, c := range codes {
+		s.SendKey(c&0xff, c&0x100 != 0, true)
+	}
+	for i := len(codes) - 1; i >= 0; i-- {
+		c := codes[i]
+		s.SendKey(c&0xff, c&0x100 != 0, false)
+	}
 }
 
 func (s *Session) SendRelease() {
@@ -285,6 +418,15 @@ func (s *Session) run() {
 		},
 		PayloadType: 96,
 	}, webrtc.RTPCodecTypeVideo)
+	_ = me.RegisterCodec(webrtc.RTPCodecParameters{
+		RTPCodecCapability: webrtc.RTPCodecCapability{
+			MimeType:    webrtc.MimeTypeOpus,
+			ClockRate:   48000,
+			Channels:    2,
+			SDPFmtpLine: "minptime=10;useinbandfec=1;stereo=1",
+		},
+		PayloadType: 111,
+	}, webrtc.RTPCodecTypeAudio)
 	api := webrtc.NewAPI(webrtc.WithSettingEngine(cfg), webrtc.WithMediaEngine(&me))
 	pc, err := api.NewPeerConnection(webrtc.Configuration{})
 	if err != nil {
@@ -299,6 +441,10 @@ func (s *Session) run() {
 		s.finish("无法创建视频接收通道")
 		return
 	}
+	if _, err := pc.AddTransceiverFromKind(webrtc.RTPCodecTypeAudio, webrtc.RTPTransceiverInit{Direction: webrtc.RTPTransceiverDirectionRecvonly}); err != nil {
+		s.finish("无法创建音频接收通道")
+		return
+	}
 	ordered := true
 	dc, err := pc.CreateDataChannel("framedesk.v1", &webrtc.DataChannelInit{Ordered: &ordered})
 	if err != nil {
@@ -309,6 +455,18 @@ func (s *Session) run() {
 	s.dc = dc
 	s.mu.Unlock()
 
+	// Accept optional unordered audio DataChannel (used by MacHost ScreenCaptureKit audio).
+	pc.OnDataChannel(func(remoteDC *webrtc.DataChannel) {
+		if remoteDC.Label() != "framedesk.audio.v1" {
+			return
+		}
+		remoteDC.OnMessage(func(m webrtc.DataChannelMessage) {
+			if !m.IsString && len(m.Data) > 4 && s.cb.OnAudioPCM != nil {
+				s.cb.OnAudioPCM(m.Data)
+			}
+		})
+	})
+
 	dc.OnOpen(func() {
 		s.lastPong.Store(time.Now().UnixNano())
 		s.maybeGoLive()
@@ -318,8 +476,10 @@ func (s *Session) run() {
 	})
 	dc.OnMessage(func(m webrtc.DataChannelMessage) {
 		var msg struct {
-			Type    string `json:"type"`
-			Message string `json:"message"`
+			Type        string `json:"type"`
+			Message     string `json:"message"`
+			Enabled     *bool  `json:"enabled"`
+			ExactAspect *bool  `json:"exactAspect"`
 		}
 		if json.Unmarshal(m.Data, &msg) != nil {
 			return
@@ -327,6 +487,49 @@ func (s *Session) run() {
 		switch msg.Type {
 		case "pong":
 			s.lastPong.Store(time.Now().UnixNano())
+		case "media":
+			s.mu.Lock()
+			s.mediaInfo = msg.Message
+			s.mu.Unlock()
+			if s.cb.OnMetaChange != nil {
+				s.cb.OnMetaChange()
+			}
+		case "privacy":
+			if msg.Enabled != nil {
+				s.mu.Lock()
+				s.privacyActive = *msg.Enabled
+				s.mu.Unlock()
+				if s.cb.OnMetaChange != nil {
+					s.cb.OnMetaChange()
+				}
+			}
+			if msg.Message != "" && s.cb.OnNotice != nil {
+				s.cb.OnNotice(msg.Message)
+			}
+		case "display":
+			if msg.ExactAspect != nil {
+				s.mu.Lock()
+				s.exactAspect = *msg.ExactAspect
+				s.mu.Unlock()
+				if s.cb.OnMetaChange != nil {
+					s.cb.OnMetaChange()
+				}
+			}
+		case "quality":
+			if msg.Message == "restored" && s.cb.OnNotice != nil {
+				s.cb.OnNotice("目标画质无法启动，已自动恢复原画质")
+			}
+		case "inputNotice":
+			if msg.Message != "" && s.cb.OnNotice != nil {
+				s.cb.OnNotice(msg.Message)
+			}
+		case "audioError":
+			s.mu.Lock()
+			s.canHear = false
+			s.mu.Unlock()
+			if s.cb.OnMetaChange != nil {
+				s.cb.OnMetaChange()
+			}
 		case "error":
 			if msg.Message != "" {
 				s.finish(msg.Message)
@@ -344,10 +547,12 @@ func (s *Session) run() {
 	})
 
 	pc.OnTrack(func(track *webrtc.TrackRemote, _ *webrtc.RTPReceiver) {
-		if track.Kind() != webrtc.RTPCodecTypeVideo {
-			return
+		switch track.Kind() {
+		case webrtc.RTPCodecTypeVideo:
+			go s.readVideo(track)
+		case webrtc.RTPCodecTypeAudio:
+			go s.readAudio(track)
 		}
-		go s.readVideo(track)
 	})
 
 	offer, err := pc.CreateOffer(nil)
@@ -380,24 +585,26 @@ func (s *Session) run() {
 		s.cb.OnDigits(digits)
 	}
 
-	ans, err := Handshake(s.ctx, s.target, s.store, localSDP, fullFP, s.quality, false, s.screenW, s.screenH)
+	ans, err := Handshake(s.ctx, s.target, s.store, localSDP, fullFP, s.quality, true, s.screenW, s.screenH)
 	if err != nil {
 		s.finish(err.Error())
 		return
 	}
 	s.mu.Lock()
 	s.canControl = ans.Input
+	s.canHear = ans.Audio
+	s.privacyActive = ans.PrivacyActive
+	s.exactAspect = ans.ExactAspect
+	if ans.DeviceName != "" {
+		s.peerName = ans.DeviceName
+		if s.target.TrustedPeer == nil {
+			s.target.TrustedPeer = &trust.Peer{Name: ans.DeviceName, PubKey: ans.DevicePub}
+		}
+	}
 	s.mu.Unlock()
 	if err := pc.SetRemoteDescription(webrtc.SessionDescription{Type: webrtc.SDPTypeAnswer, SDP: ans.SDP}); err != nil {
 		s.finish("无法识别对方的媒体参数")
 		return
-	}
-	if ans.DeviceName != "" {
-		s.mu.Lock()
-		if s.target.TrustedPeer == nil {
-			s.target.TrustedPeer = &trust.Peer{Name: ans.DeviceName, PubKey: ans.DevicePub}
-		}
-		s.mu.Unlock()
 	}
 
 	// Heartbeat loop
@@ -424,9 +631,9 @@ func (s *Session) maybeGoLive() {
 	}
 	s.mu.Lock()
 	can := s.canControl
-	name := s.target.Endpoint()
-	if s.target.TrustedPeer != nil && s.target.TrustedPeer.Name != "" {
-		name = s.target.TrustedPeer.Name
+	name := s.peerName
+	if name == "" {
+		name = s.target.Endpoint()
 	}
 	s.mu.Unlock()
 	if can {
@@ -434,6 +641,18 @@ func (s *Session) maybeGoLive() {
 	}
 	if s.cb.OnLive != nil {
 		s.cb.OnLive(name, can)
+	}
+}
+
+func (s *Session) readAudio(track *webrtc.TrackRemote) {
+	for s.ctx.Err() == nil {
+		pkt, _, err := track.ReadRTP()
+		if err != nil {
+			return
+		}
+		if len(pkt.Payload) > 0 && s.cb.OnAudioOpus != nil {
+			s.cb.OnAudioOpus(pkt.Payload)
+		}
 	}
 }
 

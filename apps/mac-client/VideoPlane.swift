@@ -37,7 +37,7 @@ final class VideoPlane: MTKView {
     private var latest: RTCVideoFrame?
     private var lastTimestamp: Int32?
     private var inFlight = 0
-    var fillMode = true {
+    var fillMode = false {
         didSet { if oldValue != fillMode { needsDisplay = true } }
     }
     var presented: ((CGSize, Double)->Void)?
@@ -112,7 +112,7 @@ final class Surface: NSView {
     let input = RemoteInput(frame:.zero)
     let video: VideoPlane
     let sink: FrameSink
-    var fillMode: Bool = true {
+    var fillMode: Bool = false {
         didSet {
             video.fillMode = fillMode
             input.fillMode = fillMode

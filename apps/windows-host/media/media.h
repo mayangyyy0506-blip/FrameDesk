@@ -20,6 +20,11 @@ void *audio_open(char *error, int cap);
 int audio_read(void *handle, short *dest, int frames);
 void audio_close(void *handle);
 
+// Low-latency WASAPI 48 kHz stereo 16-bit PCM renderer for Windows viewer mode.
+void *audio_out_open(char *error, int cap);
+void audio_out_write(void *handle, const short *pcm, int frames, float volume);
+void audio_out_close(void *handle);
+
 // Hardware/software H.264 decoder + D3D11 SwapChain presenter for Windows viewer mode.
 void *viewer_open(unsigned long long hwnd, char *error, int cap);
 void viewer_resize(void *handle, int width, int height);

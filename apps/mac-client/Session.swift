@@ -35,7 +35,7 @@ final class Session: NSObject, ObservableObject {
     @Published private(set) var privacyNote = ""
     @Published private(set) var exactAspect = true
     @Published private(set) var coalescedDisplays = 1
-    @Published var fillMode = true {
+    @Published var fillMode = false {
         didSet { surface.fillMode = fillMode }
     }
     var onStage: ((Stage) -> Void)?
@@ -77,6 +77,7 @@ final class Session: NSObject, ObservableObject {
         factory = RTCPeerConnectionFactory(encoderFactory: RTCVideoEncoderFactoryH264(),
                                             decoderFactory: RTCVideoDecoderFactoryH264())
         super.init()
+        self.surface.fillMode = self.fillMode
         surface.input.send = { [weak self] packet in self?.send(packet) }
         surface.input.onUnlock = { [weak self] in
             guard let self else { return }
@@ -249,7 +250,7 @@ final class Session: NSObject, ObservableObject {
     }
     func adjust(_ target: Quality) {
         guard stage == .live, !switching, target.valid, target != quality else {return}
-        if controlling {setControl(false)}
+        // Never cancel mouse/keyboard control when changing video resolution or quality!
         qualityNote = ""
         switching = true
         changedAt = CACurrentMediaTime()
@@ -303,9 +304,8 @@ final class Session: NSObject, ObservableObject {
         if switching && now-changedAt > 20 {
             finish("切换画质超时，请降低目标后重新连接");return
         }
-        if stage == .live && !switching && now-lastFrame > 3 && surface.window?.occlusionState.contains(.visible)==true {
-            if controlling {setControl(false)}
-            if now-lastFrame > 10 {finish("画面已中断，已释放控制");return}
+        if stage == .live && !switching && now-lastFrame > 15 && surface.window?.occlusionState.contains(.visible)==true {
+            finish("画面已中断，已释放控制");return
         }
         tick += 1
         if tick%4 == 0 {
@@ -415,6 +415,15 @@ extension Session: RTCPeerConnectionDelegate, RTCDataChannelDelegate {
                 self.privacyNote = text
             case "display":
                 if let exact = msg["exactAspect"] as? Bool { self.exactAspect = exact }
+            case "inputNotice":
+                if !text.isEmpty {
+                    self.qualityNote = text
+                    let started = CACurrentMediaTime()
+                    self.changedAt = started
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in
+                        if self?.changedAt == started { self?.qualityNote = "" }
+                    }
+                }
             case "audioError": self.audioNote = text;self.canHear = false
             case "error": self.finish(text)
             default:break

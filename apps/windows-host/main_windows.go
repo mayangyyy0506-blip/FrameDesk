@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"errors"
+	"os"
 	"sync"
 	"sync/atomic"
 
@@ -18,6 +19,13 @@ import (
 )
 
 func main() {
+	startMinimized := false
+	for _, arg := range os.Args[1:] {
+		if arg == "--minimized" {
+			startMinimized = true
+		}
+	}
+
 	stateDir, _ := trust.DefaultDir()
 	disp := display.NewController(stateDir)
 	disp.RecoverPending()
@@ -120,7 +128,8 @@ func main() {
 		}
 		go func() {
 			defer clientBusy.Store(false)
-			reason := client.RunViewerWindow(context.Background(), target, store, link.Quality{Width: 1920, Height: 1080, FPS: 60, Kbps: 20000})
+			// Pass zero Quality so RunViewerWindow auto-picks the monitor's native crisp resolution!
+			reason := client.RunViewerWindow(context.Background(), target, store, link.Quality{})
 			desk.TrustedChanged()
 			desk.Ended(reason)
 		}()
@@ -154,6 +163,7 @@ func main() {
 		DeviceName:     store.DeviceName(),
 		DeviceID:       store.DeviceID(),
 		Addresses:      link.Addresses(),
+		StartMinimized: startMinimized,
 		Bind:           bind,
 		OpenInvite:     openInvite,
 		CloseInvite:    closeInvite,

@@ -56,6 +56,8 @@ func TestReleaseRetries(t *testing.T) {
 
 func TestCoordinatesAndText(t *testing.T) {
 	var got []nativeEvent
+	var batches []int
+	var cursorCalls int
 	var i Input
 	for _, msg := range []string{
 		`{"type":"move","x":0.5,"y":1}`,
@@ -64,7 +66,11 @@ func TestCoordinatesAndText(t *testing.T) {
 		`{"type":"wheel","dx":-120,"dy":240}`,
 		`{"type":"text","text":"帧🎬"}`,
 	} {
-		if err := i.apply([]byte(msg), func(es []nativeEvent) int { got = append(got, es...); return len(es) }, func(control) bool { return true }); err != nil {
+		if err := i.applyWithCursor([]byte(msg), func(es []nativeEvent) int {
+			batches = append(batches, len(es))
+			got = append(got, es...)
+			return len(es)
+		}, func(control) bool { return true }, func(x, y float64) { cursorCalls++ }); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -77,8 +83,10 @@ func TestCoordinatesAndText(t *testing.T) {
 	for _, c := range []uint16{'帧', 0xd83c, 0xdfac} {
 		want = append(want, keyboard(c, 4), keyboard(c, 6))
 	}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatal(got)
+	// Verify move and button down/up are dispatched in separate SendInput calls (game compatibility).
+	wantBatches := []int{1, 1, 1, 1, 1, 2, 6}
+	if !reflect.DeepEqual(got, want) || !reflect.DeepEqual(batches, wantBatches) || cursorCalls != 3 {
+		t.Fatal(got, batches, cursorCalls)
 	}
 }
 

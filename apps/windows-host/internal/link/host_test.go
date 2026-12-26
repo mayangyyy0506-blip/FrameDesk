@@ -179,10 +179,12 @@ func TestActivation(t *testing.T) {
 		{true, []string{`{"type":"activate"}`, `{"type":"key","scan":17,"down":true}`, `{"type":"pause"}`, `{"type":"key","scan":17,"down":true}`}, 1, true},
 		{true, []string{`{"type":"activate"}`, `{"type":"cursor","show":true}`, `{"type":"cursor","show":false}`, `{"type":"bye"}`}, 0, false},
 		{true, []string{`{"type":"activate"}`, `{"type":"cursor","show":true}`, `{"type":"bye"}`}, 0, true},
+		// Quality change MUST NOT cancel active mouse/keyboard control or re-show remote cursor.
+		{true, []string{`{"type":"activate"}`, `{"type":"quality","quality":{"Width":1920,"Height":1080,"FPS":60,"Kbps":20000}}`, `{"type":"key","scan":17,"down":true}`, `{"type":"bye"}`}, 1, false},
 	} {
 		p := &loopProbe{}
 		ctx, cancel := context.WithCancelCause(context.Background())
-		s := session{Host: &Host{input: p}, ctx: ctx, cancel: cancel, allowInput: tc.grant, packets: make(chan []byte, 8)}
+		s := session{Host: &Host{input: p}, ctx: ctx, cancel: cancel, allowInput: tc.grant, packets: make(chan []byte, 8), resize: make(chan Quality, 1)}
 		s.drawCursor.Store(true)
 		for _, cmd := range tc.commands {
 			s.packets <- []byte(cmd)

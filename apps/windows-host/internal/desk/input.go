@@ -70,9 +70,11 @@ func (c control) event(down bool) nativeEvent {
 }
 
 var errInput = errors.New("无效的键鼠指令")
-var errBlocked = errors.New("Windows 未接受输入，已停止控制。请检查窗口权限与桌面状态")
+var ErrBlocked = errors.New("当前窗口权限受限，Windows 暂未接受输入（请确认以管理员身份运行璐线）")
+var errBlocked = ErrBlocked
 
 type emitter func([]nativeEvent) int
+type cursorSetter func(x, y float64)
 
 func (i *Input) transition(c control, down bool, moveTo *nativeEvent, send emitter, localDown func(control) bool) error {
 	n := -1
@@ -92,15 +94,19 @@ func (i *Input) transition(c control, down bool, moveTo *nativeEvent, send emitt
 	if c.key && down && n < 0 && localDown != nil && localDown(c) {
 		return nil
 	}
-	var batch []nativeEvent
 	if !c.key && down && n >= 0 {
-		batch = append(batch, c.event(false))
+		if send([]nativeEvent{c.event(false)}) != 1 {
+			return errBlocked
+		}
 	}
+	// Send cursor positioning separately from mouse button events so games using
+	// DirectInput / RawInput / Unity / Unreal / CEF register hover + click cleanly.
 	if moveTo != nil {
-		batch = append(batch, *moveTo)
+		if send([]nativeEvent{*moveTo}) != 1 {
+			return errBlocked
+		}
 	}
-	batch = append(batch, c.event(down))
-	if send(batch) != len(batch) {
+	if send([]nativeEvent{c.event(down)}) != 1 {
 		return errBlocked
 	}
 	if down && n < 0 {
@@ -127,6 +133,10 @@ func (i *Input) release(send emitter) error {
 }
 
 func (i *Input) apply(raw []byte, send emitter, localDown func(control) bool) error {
+	return i.applyWithCursor(raw, send, localDown, nil)
+}
+
+func (i *Input) applyWithCursor(raw []byte, send emitter, localDown func(control) bool, setPos cursorSetter) error {
 	var m message
 	if len(raw) == 0 || len(raw) > 8192 || !utf8.Valid(raw) || json.Unmarshal(raw, &m) != nil {
 		return errInput
@@ -155,6 +165,9 @@ func (i *Input) apply(raw []byte, send emitter, localDown func(control) bool) er
 			if *m.X < 0 || *m.X > 1 || *m.Y < 0 || *m.Y > 1 {
 				return errInput
 			}
+			if setPos != nil {
+				setPos(*m.X, *m.Y)
+			}
 			mv := mouse(0x8001, int(math.Round(*m.X*65535)), int(math.Round(*m.Y*65535)), 0)
 			moveTo = &mv
 		}
@@ -162,6 +175,9 @@ func (i *Input) apply(raw []byte, send emitter, localDown func(control) bool) er
 	case "move":
 		if m.X == nil || m.Y == nil || *m.X < 0 || *m.X > 1 || *m.Y < 0 || *m.Y > 1 {
 			return errInput
+		}
+		if setPos != nil {
+			setPos(*m.X, *m.Y)
 		}
 		// MOUSEEVENTF_ABSOLUTE without VIRTUALDESK addresses the primary monitor.
 		events = append(events, mouse(0x8001, int(math.Round(*m.X*65535)), int(math.Round(*m.Y*65535)), 0))

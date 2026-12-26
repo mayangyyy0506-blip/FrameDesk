@@ -46,8 +46,6 @@ var (
 	endPaintW          = user32.NewProc("EndPaint")
 	fillRectW          = user32.NewProc("FillRect")
 	drawTextW          = user32.NewProc("DrawTextW")
-	setWindowTextW     = user32.NewProc("SetWindowTextW")
-	sendMessageW       = user32.NewProc("SendMessageW")
 	loadCursorW        = user32.NewProc("LoadCursorW")
 	getAsyncKeyStateW  = user32.NewProc("GetAsyncKeyState")
 	createSolidBrushW  = gdi32.NewProc("CreateSolidBrush")
@@ -62,10 +60,8 @@ const (
 	wmViewerStatus = 0x8010
 	wmViewerLive   = 0x8011
 	wmViewerEnd    = 0x8012
-	btnPause       = 301
-	btnFill        = 302
-	btnFull        = 303
-	btnDisconnect  = 304
+	wmViewerMeta   = 0x8013
+	wmViewerNotice = 0x8014
 )
 
 type vRect struct{ left, top, right, bottom int32 }
@@ -103,68 +99,112 @@ func vWide(s string) *uint16 {
 	return p
 }
 
-// RunViewerWindow opens a native Win32 D3D11/MediaFoundation viewer window for
-// controlling a remote Mac (or Windows) peer with immersive fullscreen and an
-// auto-hiding top-center toolbar. Blocks until the session ends.
-func RunViewerWindow(parent context.Context, target Target, store *trust.Store, quality link.Quality) string {
+// RunViewerWindow opens a native Win32 D3D11/MediaFoundation + WASAPI viewer window
+// for controlling a remote Mac or Windows peer. Uses a pure video canvas paired with
+// an edge-docking floating orb menu (zero D3D11 overdraw, 4ms coalesced mouse, full audio).
+func RunViewerWindow(parent context.Context, target Target, store *trust.Store, requestedQuality link.Quality) string {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 
 	inst, _, _ := getModuleHandleW.Call(0)
 	cursor, _, _ := loadCursorW.Call(0, 32512)
-	bgBrush, _, _ := createSolidBrushW.Call(0x000000)
-	barBrush, _, _ := createSolidBrushW.Call(0x2b1f18)
-	pillBrush, _, _ := createSolidBrushW.Call(0x707070)
-	font, _, _ := createFontW.Call(uintptr(^uint32(15)+1), 0, 0, 0, 500, 0, 0, 0, 1, 0, 0, 5, 0, uintptr(unsafe.Pointer(vWide("Microsoft YaHei UI"))))
+	bgBrush, _, _ := createSolidBrushW.Call(0x160f0b)
+	redBrush, _, _ := createSolidBrushW.Call(0x2626dc)
+	titleFont, _, _ := createFontW.Call(uintptr(^uint32(22)+1), 0, 0, 0, 600, 0, 0, 0, 1, 0, 0, 5, 0, uintptr(unsafe.Pointer(vWide("Microsoft YaHei UI"))))
+	codeFont, _, _ := createFontW.Call(uintptr(^uint32(30)+1), 0, 0, 0, 700, 0, 0, 0, 1, 0, 0, 5, 0, uintptr(unsafe.Pointer(vWide("Consolas"))))
+	bodyFont, _, _ := createFontW.Call(uintptr(^uint32(15)+1), 0, 0, 0, 500, 0, 0, 0, 1, 0, 0, 5, 0, uintptr(unsafe.Pointer(vWide("Microsoft YaHei UI"))))
 	defer func() {
 		deleteObjectW.Call(bgBrush)
-		deleteObjectW.Call(barBrush)
-		deleteObjectW.Call(pillBrush)
-		deleteObjectW.Call(font)
+		deleteObjectW.Call(redBrush)
+		deleteObjectW.Call(titleFont)
+		deleteObjectW.Call(codeFont)
+		deleteObjectW.Call(bodyFont)
 	}()
 
 	var (
 		hwnd         uintptr
 		statusMu     sync.Mutex
 		statusText   = "正在连接对方设备…"
+		digitsText   = ""
+		noticeText   = ""
+		noticeUntil  time.Time
 		endReason    = "已断开连接"
 		live         atomic.Bool
-		fillMode     atomic.Bool
+		fillMode     atomic.Bool // default false = crisp 1:1 aspect-fit (zero stretching, zero cropping)
 		fullScreen   bool
 		savedStyle   uintptr
 		savedRect    vRect
-		barVisible   bool
-		hoverSince   time.Time
-		leaveSince   time.Time
 		frameW       atomic.Int32
 		frameH       atomic.Int32
-		dragging     bool
+		heldButtons  = map[int]bool{}
+		relativeLock bool
+		centerX      int32
+		centerY      int32
+		ignoreWarp   bool
+		pendingMove  bool
+		pendingU     float64
+		pendingV     float64
+		lastMoveSent time.Time
+		cancelBtnR   vRect
 		sess         *Session
 		viewer       *media.Viewer
 		viewerMu     sync.Mutex
-		buttons      = map[int]uintptr{}
+		audioPlayer  *media.AudioPlayer
+		orb          *floatingOrb
+		nativeQ      link.Quality
 	)
-	fillMode.Store(true)
+	fillMode.Store(false)
 
-	updateBar := func() {
-		show := barVisible || !fullScreen
-		var r vRect
-		getClientRectW.Call(hwnd, uintptr(unsafe.Pointer(&r)))
-		w := int(r.right - r.left)
-		if show && live.Load() {
-			setWindowPosW.Call(buttons[btnPause], 0, 16, 8, 96, 30, 0x0044)
-			setWindowPosW.Call(buttons[btnFill], 0, 122, 8, 92, 30, 0x0044)
-			setWindowPosW.Call(buttons[btnFull], 0, uintptr(max(224, w-218)), 8, 100, 30, 0x0044)
-			setWindowPosW.Call(buttons[btnDisconnect], 0, uintptr(max(330, w-108)), 8, 92, 30, 0x0044)
-			for _, h := range buttons {
-				showWindowW.Call(h, 5)
-			}
-		} else {
-			for _, h := range buttons {
-				showWindowW.Call(h, 0)
+	anyButtonHeld := func() bool {
+		for _, down := range heldButtons {
+			if down {
+				return true
 			}
 		}
-		invalidateRectW.Call(hwnd, 0, 0)
+		return false
+	}
+
+	releaseRelative := func() {
+		if !relativeLock {
+			return
+		}
+		relativeLock = false
+		clipCursorW.Call(0)
+		showCursorW.Call(1)
+		if sess != nil {
+			sess.SetRelativeCursor(false)
+		}
+		if orb != nil {
+			orb.refresh()
+		}
+	}
+
+	engageRelative := func() {
+		if sess == nil || !sess.Controlling() || relativeLock {
+			return
+		}
+		var wr vRect
+		getWindowRectW.Call(hwnd, uintptr(unsafe.Pointer(&wr)))
+		centerX = (wr.left + wr.right) / 2
+		centerY = (wr.top + wr.bottom) / 2
+		clipCursorW.Call(uintptr(unsafe.Pointer(&wr)))
+		showCursorW.Call(0)
+		ignoreWarp = true
+		setCursorPosW.Call(uintptr(centerX), uintptr(centerY))
+		relativeLock = true
+		sess.SetRelativeCursor(true)
+		if orb != nil {
+			orb.refresh()
+		}
+	}
+
+	flushPendingMove := func() {
+		if !pendingMove || sess == nil || !live.Load() {
+			return
+		}
+		pendingMove = false
+		lastMoveSent = time.Now()
+		sess.SendMove(pendingU, pendingV)
 	}
 
 	toggleFullscreen := func(enable bool) {
@@ -172,20 +212,18 @@ func RunViewerWindow(parent context.Context, target Target, store *trust.Store, 
 			return
 		}
 		if enable {
-			savedStyle, _, _ = getWindowLongPtrW.Call(hwnd, ^uintptr(15)) // GWL_STYLE = -16
+			savedStyle, _, _ = getWindowLongPtrW.Call(hwnd, ^uintptr(15))
 			getWindowRectW.Call(hwnd, uintptr(unsafe.Pointer(&savedRect)))
-			mon, _, _ := monitorFromWindowW.Call(hwnd, 2) // MONITOR_DEFAULTTONEAREST
+			mon, _, _ := monitorFromWindowW.Call(hwnd, 2)
 			var mi vMonitorInfo
 			mi.cbSize = uint32(unsafe.Sizeof(mi))
 			getMonitorInfoW.Call(mon, uintptr(unsafe.Pointer(&mi)))
-			setWindowLongPtrW.Call(hwnd, ^uintptr(15), 0x80000000|0x10000000) // WS_POPUP | WS_VISIBLE
+			setWindowLongPtrW.Call(hwnd, ^uintptr(15), 0x80000000|0x10000000)
 			setWindowPosW.Call(hwnd, 0,
 				uintptr(mi.monitor.left), uintptr(mi.monitor.top),
 				uintptr(mi.monitor.right-mi.monitor.left), uintptr(mi.monitor.bottom-mi.monitor.top),
 				0x0020|0x0040)
 			fullScreen = true
-			barVisible = false
-			setWindowTextW.Call(buttons[btnFull], uintptr(unsafe.Pointer(vWide("退出全屏"))))
 		} else {
 			setWindowLongPtrW.Call(hwnd, ^uintptr(15), savedStyle)
 			setWindowPosW.Call(hwnd, 0,
@@ -193,10 +231,10 @@ func RunViewerWindow(parent context.Context, target Target, store *trust.Store, 
 				uintptr(savedRect.right-savedRect.left), uintptr(savedRect.bottom-savedRect.top),
 				0x0020|0x0040)
 			fullScreen = false
-			barVisible = true
-			setWindowTextW.Call(buttons[btnFull], uintptr(unsafe.Pointer(vWide("进入全屏"))))
 		}
-		updateBar()
+		if orb != nil {
+			orb.reposition()
+		}
 	}
 
 	mapCoords := func(lp uintptr) (u, v float64, ok bool) {
@@ -208,10 +246,10 @@ func RunViewerWindow(parent context.Context, target Target, store *trust.Store, 
 		ch := float64(r.bottom - r.top)
 		fw := float64(frameW.Load())
 		fh := float64(frameH.Load())
-		return PointerPosition(px, py, cw, ch, fw, fh, dragging, fillMode.Load())
+		return PointerPosition(px, py, cw, ch, fw, fh, anyButtonHeld(), fillMode.Load())
 	}
 
-	className := vWide("FrameDeskViewerWnd")
+	className := vWide("LuXianViewerWnd")
 	proc := syscall.NewCallback(func(h uintptr, id uint32, wp, lp uintptr) uintptr {
 		switch id {
 		case 0x0005: // WM_SIZE
@@ -222,77 +260,134 @@ func RunViewerWindow(parent context.Context, target Target, store *trust.Store, 
 				viewer.Resize(w, ht)
 			}
 			viewerMu.Unlock()
-			updateBar()
+			if orb != nil {
+				orb.reposition()
+			}
+			if !live.Load() {
+				invalidateRectW.Call(h, 0, 0)
+			}
+		case 0x0003: // WM_MOVE
+			if orb != nil {
+				orb.reposition()
+			}
 		case wmViewerStatus:
 			invalidateRectW.Call(h, 0, 0)
 		case wmViewerLive:
 			live.Store(true)
 			toggleFullscreen(true)
+			if orb != nil {
+				orb.show(true)
+			}
+			setFocusW.Call(h)
+		case wmViewerMeta:
+			if orb != nil {
+				orb.refresh()
+			}
+		case wmViewerNotice:
+			invalidateRectW.Call(h, 0, 0)
 		case wmViewerEnd:
+			releaseRelative()
+			if orb != nil {
+				orb.show(false)
+			}
 			destroyWindowW.Call(h)
-		case 0x0113: // WM_TIMER
-			if fullScreen && live.Load() {
-				if !barVisible && !hoverSince.IsZero() && time.Since(hoverSince) >= 350*time.Millisecond {
-					barVisible = true
-					hoverSince = time.Time{}
-					updateBar()
-				}
-				if barVisible && !leaveSince.IsZero() && time.Since(leaveSince) >= 600*time.Millisecond {
-					barVisible = false
-					leaveSince = time.Time{}
-					updateBar()
-				}
+		case 0x0113: // WM_TIMER (4ms flush + orb tick)
+			if pendingMove && time.Since(lastMoveSent) >= 4*time.Millisecond {
+				flushPendingMove()
+			}
+			if live.Load() && orb != nil {
+				orb.tick()
 			}
 		case 0x0200: // WM_MOUSEMOVE
-			if live.Load() {
-				px := int(int16(lp & 0xffff))
-				py := int(int16((lp >> 16) & 0xffff))
-				var r vRect
-				getClientRectW.Call(h, uintptr(unsafe.Pointer(&r)))
-				mid := int(r.right-r.left) / 2
-				if fullScreen {
-					if py <= 14 && px >= mid-90 && px <= mid+90 {
-						leaveSince = time.Time{}
-						if !barVisible && hoverSince.IsZero() {
-							hoverSince = time.Now()
-						}
-					} else {
-						hoverSince = time.Time{}
-						if barVisible && py > 48 && leaveSince.IsZero() {
-							leaveSince = time.Now()
-						}
-					}
+			if !live.Load() || sess == nil {
+				return 0
+			}
+			if relativeLock {
+				if ignoreWarp {
+					ignoreWarp = false
+					return 0
 				}
-				if sess != nil && !(barVisible && py <= 46) {
-					if u, v, ok := mapCoords(lp); ok {
-						sess.SendMove(u, v)
-					}
+				var pt vPoint
+				getCursorPosW.Call(uintptr(unsafe.Pointer(&pt)))
+				dx := int(pt.x - centerX)
+				dy := int(pt.y - centerY)
+				if dx != 0 || dy != 0 {
+					sess.SendRelative(dx, dy)
+					ignoreWarp = true
+					setCursorPosW.Call(uintptr(centerX), uintptr(centerY))
+				}
+				return 0
+			}
+			if u, v, ok := mapCoords(lp); ok {
+				pendingU = u
+				pendingV = v
+				pendingMove = true
+				if time.Since(lastMoveSent) >= 4*time.Millisecond {
+					flushPendingMove()
 				}
 			}
-		case 0x0201, 0x0202, 0x0204, 0x0205, 0x0207, 0x0208: // L/R/M down/up
-			if live.Load() && sess != nil {
-				down := id == 0x0201 || id == 0x0204 || id == 0x0207
-				btn := 0
-				if id == 0x0204 || id == 0x0205 {
-					btn = 1
-				} else if id == 0x0207 || id == 0x0208 {
-					btn = 2
+		case 0x0201, 0x0202, 0x0204, 0x0205, 0x0207, 0x0208, 0x020B, 0x020C: // L/R/M/X down/up
+			if !live.Load() {
+				if id == 0x0201 {
+					px := int32(int16(lp & 0xffff))
+					py := int32(int16((lp >> 16) & 0xffff))
+					if px >= cancelBtnR.left && px <= cancelBtnR.right && py >= cancelBtnR.top && py <= cancelBtnR.bottom {
+						if sess != nil {
+							sess.Close("已取消连接")
+						}
+						destroyWindowW.Call(h)
+					}
 				}
-				if down {
-					dragging = true
+				return 0
+			}
+			if orb != nil && orb.expanded {
+				orb.collapse()
+			}
+			if sess == nil {
+				return 0
+			}
+			down := id == 0x0201 || id == 0x0204 || id == 0x0207 || id == 0x020B
+			btn := 0
+			switch id {
+			case 0x0204, 0x0205:
+				btn = 1
+			case 0x0207, 0x0208:
+				btn = 2
+			case 0x020B, 0x020C:
+				xb := (wp >> 16) & 0xffff
+				if xb == 2 {
+					btn = 4
 				} else {
-					dragging = false
+					btn = 3
 				}
+			}
+			flushPendingMove()
+			if down {
+				if !anyButtonHeld() {
+					setCaptureW.Call(h)
+				}
+				heldButtons[btn] = true
+			} else {
+				delete(heldButtons, btn)
+				if !anyButtonHeld() {
+					releaseCaptureW.Call()
+				}
+			}
+			if relativeLock {
+				sess.SendButton(btn, down, 0, 0, false)
+			} else {
 				u, v, ok := mapCoords(lp)
 				sess.SendButton(btn, down, u, v, ok)
 			}
 		case 0x020A: // WM_MOUSEWHEEL
 			if live.Load() && sess != nil {
+				flushPendingMove()
 				delta := int(int16((wp >> 16) & 0xffff))
 				sess.SendWheel(0, delta)
 			}
 		case 0x020E: // WM_MOUSEHWHEEL
 			if live.Load() && sess != nil {
+				flushPendingMove()
 				delta := int(int16((wp >> 16) & 0xffff))
 				sess.SendWheel(delta, 0)
 			}
@@ -300,12 +395,15 @@ func RunViewerWindow(parent context.Context, target Target, store *trust.Store, 
 			down := id == 0x0100 || id == 0x0104
 			scan := int((lp >> 16) & 0xff)
 			ext := (lp>>24)&1 != 0
-			// Ctrl + Alt + F toggles immersive fullscreen locally.
-			if down && wp == 'F' {
-				ctrl, _, _ := getAsyncKeyStateW.Call(0x11)
-				alt, _, _ := getAsyncKeyStateW.Call(0x12)
-				if ctrl&0x8000 != 0 && alt&0x8000 != 0 {
+			ctrl, _, _ := getAsyncKeyStateW.Call(0x11)
+			alt, _, _ := getAsyncKeyStateW.Call(0x12)
+			if down && ctrl&0x8000 != 0 && alt&0x8000 != 0 {
+				if wp == 'F' {
 					toggleFullscreen(!fullScreen)
+					return 0
+				}
+				if wp == 0x0D { // Ctrl+Alt+Enter releases relative mouse lock
+					releaseRelative()
 					return 0
 				}
 			}
@@ -313,39 +411,23 @@ func RunViewerWindow(parent context.Context, target Target, store *trust.Store, 
 				sess.SendKey(scan, ext, down)
 			}
 			return 0
+		case 0x0215: // WM_CAPTURECHANGED
+			if anyButtonHeld() {
+				for k := range heldButtons {
+					delete(heldButtons, k)
+				}
+				if sess != nil {
+					sess.SendRelease()
+				}
+			}
 		case 0x0008: // WM_KILLFOCUS
-			dragging = false
+			releaseRelative()
+			for k := range heldButtons {
+				delete(heldButtons, k)
+			}
+			releaseCaptureW.Call()
 			if sess != nil {
 				sess.SendRelease()
-			}
-		case 0x0111: // WM_COMMAND
-			ctrlID := int(wp & 0xffff)
-			switch ctrlID {
-			case btnPause:
-				if sess != nil {
-					next := !sess.Controlling()
-					sess.SetControl(next)
-					if next {
-						setWindowTextW.Call(buttons[btnPause], uintptr(unsafe.Pointer(vWide("暂停控制"))))
-					} else {
-						setWindowTextW.Call(buttons[btnPause], uintptr(unsafe.Pointer(vWide("接管键鼠"))))
-					}
-				}
-			case btnFill:
-				next := !fillMode.Load()
-				fillMode.Store(next)
-				if next {
-					setWindowTextW.Call(buttons[btnFill], uintptr(unsafe.Pointer(vWide("铺满无黑边"))))
-				} else {
-					setWindowTextW.Call(buttons[btnFill], uintptr(unsafe.Pointer(vWide("完整比例"))))
-				}
-			case btnFull:
-				toggleFullscreen(!fullScreen)
-			case btnDisconnect:
-				if sess != nil {
-					sess.Close("已断开连接")
-				}
-				destroyWindowW.Call(h)
 			}
 		case 0x000F: // WM_PAINT
 			var ps vPaint
@@ -355,24 +437,48 @@ func RunViewerWindow(parent context.Context, target Target, store *trust.Store, 
 			if !live.Load() {
 				fillRectW.Call(dc, uintptr(unsafe.Pointer(&cr)), bgBrush)
 				setBkModeW.Call(dc, 1)
-				setTextColorW.Call(dc, 0xffffff)
-				prev, _, _ := selectObjectW.Call(dc, font)
+				cx := (cr.left + cr.right) / 2
+				cy := (cr.top + cr.bottom) / 2
 				statusMu.Lock()
 				txt := statusText
+				dig := digitsText
 				statusMu.Unlock()
-				drawTextW.Call(dc, uintptr(unsafe.Pointer(vWide(txt))), ^uintptr(0), uintptr(unsafe.Pointer(&cr)), 0x25) // DT_CENTER|DT_VCENTER|DT_SINGLELINE
+
+				prev, _, _ := selectObjectW.Call(dc, titleFont)
+				setTextColorW.Call(dc, 0xffffff)
+				tr := vRect{cr.left + 40, cy - 110, cr.right - 40, cy - 60}
+				drawTextW.Call(dc, uintptr(unsafe.Pointer(vWide(txt))), ^uintptr(0), uintptr(unsafe.Pointer(&tr)), 0x25)
 				selectObjectW.Call(dc, prev)
-			} else if fullScreen && !barVisible {
-				mid := (cr.right - cr.left) / 2
-				pill := vRect{mid - 30, 4, mid + 30, 8}
-				fillRectW.Call(dc, uintptr(unsafe.Pointer(&pill)), pillBrush)
-			} else if barVisible || !fullScreen {
-				barRect := vRect{0, 0, cr.right, 46}
-				fillRectW.Call(dc, uintptr(unsafe.Pointer(&barRect)), barBrush)
+
+				if dig != "" {
+					prev, _, _ = selectObjectW.Call(dc, codeFont)
+					setTextColorW.Call(dc, 0xffaa60)
+					dr := vRect{cr.left + 40, cy - 48, cr.right - 40, cy + 8}
+					drawTextW.Call(dc, uintptr(unsafe.Pointer(vWide(dig))), ^uintptr(0), uintptr(unsafe.Pointer(&dr)), 0x25)
+					selectObjectW.Call(dc, prev)
+				}
+
+				// Big Red "取消连接" Button
+				cancelBtnR = vRect{cx - 110, cy + 44, cx + 110, cy + 92}
+				pen, _, _ := createPenW.Call(0, 1, 0x2626dc)
+				op, _, _ := selectObjectW.Call(dc, pen)
+				ob, _, _ := selectObjectW.Call(dc, redBrush)
+				roundRectW.Call(dc, uintptr(cancelBtnR.left), uintptr(cancelBtnR.top), uintptr(cancelBtnR.right), uintptr(cancelBtnR.bottom), 12, 12)
+				selectObjectW.Call(dc, op)
+				selectObjectW.Call(dc, ob)
+				deleteObjectW.Call(pen)
+				prev, _, _ = selectObjectW.Call(dc, bodyFont)
+				setTextColorW.Call(dc, 0xffffff)
+				drawTextW.Call(dc, uintptr(unsafe.Pointer(vWide("取消连接"))), ^uintptr(0), uintptr(unsafe.Pointer(&cancelBtnR)), 0x25)
+				selectObjectW.Call(dc, prev)
 			}
 			endPaintW.Call(h, uintptr(unsafe.Pointer(&ps)))
 			return 0
 		case 0x0010: // WM_CLOSE
+			releaseRelative()
+			if orb != nil {
+				orb.show(false)
+			}
 			if sess != nil {
 				sess.Close("已断开连接")
 			}
@@ -396,23 +502,12 @@ func RunViewerWindow(parent context.Context, target Target, store *trust.Store, 
 	registerClassW.Call(uintptr(unsafe.Pointer(&wc)))
 
 	title := fmt.Sprintf("璐线 · 远程控制 %s", target.Endpoint())
-	const style = 0x00CF0000 | 0x02000000 // WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN
+	const style = 0x00CF0000 | 0x02000000
 	hwnd, _, _ = createWindowExW.Call(0, uintptr(unsafe.Pointer(className)), uintptr(unsafe.Pointer(vWide(title))),
 		style, 0x80000000, 0x80000000, 1280, 800, 0, 0, inst, 0)
 	if hwnd == 0 {
 		return "无法创建远程画面窗口"
 	}
-
-	addBtn := func(id int, label string) {
-		b, _, _ := createWindowExW.Call(0, uintptr(unsafe.Pointer(vWide("BUTTON"))), uintptr(unsafe.Pointer(vWide(label))),
-			0x40000000, 0, 0, 96, 30, hwnd, uintptr(id), inst, 0)
-		sendMessageW.Call(b, 0x30, font, 0)
-		buttons[id] = b
-	}
-	addBtn(btnPause, "暂停控制")
-	addBtn(btnFill, "铺满无黑边")
-	addBtn(btnFull, "退出全屏")
-	addBtn(btnDisconnect, "断开连接")
 
 	v, err := media.OpenViewer(hwnd)
 	if err != nil {
@@ -429,24 +524,121 @@ func RunViewerWindow(parent context.Context, target Target, store *trust.Store, 
 		viewerMu.Unlock()
 	}()
 
-	// Measure current monitor size to send to remote host for resolution adaptation.
+	if ap, apErr := media.OpenAudioPlayer(); apErr == nil {
+		audioPlayer = ap
+		defer audioPlayer.Close()
+	}
+
+	// Read local monitor's native physical resolution for crisp zero-blur adaptation.
 	mon, _, _ := monitorFromWindowW.Call(hwnd, 2)
 	var mi vMonitorInfo
 	mi.cbSize = uint32(unsafe.Sizeof(mi))
 	getMonitorInfoW.Call(mon, uintptr(unsafe.Pointer(&mi)))
 	sw := int(mi.monitor.right - mi.monitor.left)
 	sh := int(mi.monitor.bottom - mi.monitor.top)
+	nativeQ = NativeQuality(sw, sh)
+	initQ := requestedQuality
+	if initQ.Width == 0 || initQ.Height == 0 {
+		initQ = nativeQ
+	}
 
-	setTimerW.Call(hwnd, 1, 80, 0)
+	orb = newFloatingOrb(inst, hwnd, orbActions{
+		getState: func() orbState {
+			st := orbState{
+				fillMode:   fillMode.Load(),
+				fullScreen: fullScreen,
+				relative:   relativeLock,
+				nativeQ:    nativeQ,
+				volume:     1.0,
+			}
+			if sess != nil {
+				st.controlling = sess.Controlling()
+				st.canControl = sess.CanControl()
+				st.privacy = sess.PrivacyActive()
+				st.canHear = sess.CanHear()
+				st.quality = sess.Quality()
+				st.peerName = sess.PeerName()
+			}
+			if audioPlayer != nil {
+				st.muted = audioPlayer.Muted()
+				st.volume = audioPlayer.Volume()
+			}
+			return st
+		},
+		onDisconnect: func() {
+			if sess != nil {
+				sess.Close("已断开连接")
+			}
+			destroyWindowW.Call(hwnd)
+		},
+		onToggleInput: func() {
+			if sess == nil {
+				return
+			}
+			next := !sess.Controlling()
+			if !next {
+				releaseRelative()
+			}
+			sess.SetControl(next)
+		},
+		onToggleRel: func() {
+			if relativeLock {
+				releaseRelative()
+			} else {
+				engageRelative()
+			}
+		},
+		onToggleMute: func() {
+			if audioPlayer != nil {
+				audioPlayer.SetMuted(!audioPlayer.Muted())
+			}
+		},
+		onSetVolume: func(val float32) {
+			if audioPlayer != nil {
+				audioPlayer.SetMuted(val <= 0.01)
+				audioPlayer.SetVolume(val)
+			}
+		},
+		onSetQuality: func(q link.Quality) {
+			if sess != nil {
+				sess.SetQuality(q)
+			}
+		},
+		onToggleFill: func() {
+			fillMode.Store(!fillMode.Load())
+		},
+		onTogglePriv: func() {
+			if sess != nil {
+				sess.SetPrivacy(!sess.PrivacyActive())
+			}
+		},
+		onToggleFull: func() {
+			toggleFullscreen(!fullScreen)
+		},
+		onShortcut: func(codes ...int) {
+			if sess != nil {
+				sess.SendKeyChord(codes...)
+			}
+		},
+		onFocusCanvas: func() {
+			setForegroundWndW.Call(hwnd)
+			setFocusW.Call(hwnd)
+		},
+	})
+	defer orb.close()
+
+	setTimerW.Call(hwnd, 1, 16, 0)
 	showWindowW.Call(hwnd, 5)
 
-	sess, err = Start(parent, target, store, quality, sw, sh, SessionCallbacks{
+	sess, err = Start(parent, target, store, initQ, sw, sh, SessionCallbacks{
 		OnDigits: func(digits string) {
 			statusMu.Lock()
 			if target.IsTrusted() {
 				statusText = "正在通过设备公钥免码直连…"
+				digitsText = ""
 			} else {
-				statusText = "请在对方设备核对确认码并批准：  " + digits
+				statusText = "请在对方设备核对以下确认码并批准"
+				digitsText = digits
 			}
 			statusMu.Unlock()
 			postMessageW.Call(hwnd, wmViewerStatus, 0, 0)
@@ -465,6 +657,28 @@ func RunViewerWindow(parent context.Context, target Target, store *trust.Store, 
 				frameW.Store(int32(w))
 				frameH.Store(int32(h))
 			}
+		},
+		OnAudioOpus: func(opus []byte) {
+			if audioPlayer != nil {
+				audioPlayer.PlayOpus(opus)
+			}
+		},
+		OnAudioPCM: func(pcm []byte) {
+			if audioPlayer != nil {
+				audioPlayer.PlayPCM16(pcm)
+			}
+		},
+		OnMetaChange: func() {
+			postMessageW.Call(hwnd, wmViewerMeta, 0, 0)
+		},
+		OnNotice: func(text string) {
+			statusMu.Lock()
+			noticeText = text
+			noticeUntil = time.Now().Add(4 * time.Second)
+			statusMu.Unlock()
+			_ = noticeText
+			_ = noticeUntil
+			postMessageW.Call(hwnd, wmViewerNotice, 0, 0)
 		},
 		OnEnded: func(reason string) {
 			statusMu.Lock()
@@ -487,6 +701,7 @@ func RunViewerWindow(parent context.Context, target Target, store *trust.Store, 
 		translateMessageW.Call(uintptr(unsafe.Pointer(&m)))
 		dispatchMessageW.Call(uintptr(unsafe.Pointer(&m)))
 	}
+	releaseRelative()
 	sess.Close("已断开连接")
 	runtime.KeepAlive(proc)
 	statusMu.Lock()

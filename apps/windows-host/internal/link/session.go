@@ -65,6 +65,10 @@ func (s *session) accept(ch *webrtc.DataChannel) {
 		case <-s.ctx.Done():
 		case s.packets <- m.Data:
 		default:
+			// Never disconnect over a high-polling-rate mouse move burst; drop stale moves only.
+			if strings.Contains(string(m.Data), `"type":"move"`) || strings.Contains(string(m.Data), `"type": "move"`) {
+				return
+			}
 			s.cancel(errors.New("输入队列已满，已断开"))
 		}
 	})
@@ -97,7 +101,7 @@ func (h *Host) negotiate(ctx context.Context, cancel context.CancelCauseFunc, re
 		q:          req.Quality,
 		allowInput: input,
 		ready:      make(chan *webrtc.DataChannel, 1),
-		packets:    make(chan []byte, 96),
+		packets:    make(chan []byte, 512),
 		resize:     make(chan Quality, 1),
 	}
 	s.drawCursor.Store(true)
@@ -405,8 +409,8 @@ func (s *session) control(ch *webrtc.DataChannel) error {
 			if !data.Quality.valid() {
 				return errors.New("画质参数无效")
 			}
-			active = false
-			s.drawCursor.Store(true)
+			// Keep user's mouse/keyboard control state intact across resolution/quality changes!
+			// Only release any currently held keys/buttons so nothing sticks during encoder restart.
 			s.input.Release()
 			select {
 			case s.resize <- data.Quality:
@@ -426,6 +430,13 @@ func (s *session) control(ch *webrtc.DataChannel) error {
 				return errors.New("未授权的键鼠消息，已断开")
 			}
 			if err := s.input.Apply(b); err != nil {
+				if strings.Contains(err.Error(), "Windows 暂未接受输入") || strings.Contains(err.Error(), "Windows 未接受输入") {
+					if ch != nil {
+						note, _ := json.Marshal(map[string]any{"type": "inputNotice", "message": err.Error()})
+						_ = ch.SendText(string(note))
+					}
+					continue
+				}
 				return err
 			}
 		}

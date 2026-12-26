@@ -37,7 +37,8 @@ struct Viewer {
     ComPtr<IMFActivate> activation;
 
     UINT canvasW{}, canvasH{};
-    UINT frameW{}, frameH{};
+    UINT codedW{}, codedH{};
+    UINT visX{}, visY{}, visW{}, visH{};
     UINT stride{};
     bool running{};
     char error[192]{};
@@ -125,8 +126,31 @@ struct Viewer {
                 UINT32 w{}, h{};
                 if (SUCCEEDED(MFGetAttributeSize(candidate.Get(), MF_MT_FRAME_SIZE, &w, &h)) && w >= 64 && h >= 64) {
                     UINT32 st = w;
-                    candidate->GetUINT32(MF_MT_DEFAULT_STRIDE, &st);
-                    ensureProcessor(w, h, st ? st : w);
+                    if (SUCCEEDED(candidate->GetUINT32(MF_MT_DEFAULT_STRIDE, &st))) {
+                        int32_t signedSt = static_cast<int32_t>(st);
+                        st = UINT32(signedSt < 0 ? -signedSt : signedSt);
+                    }
+                    if (st < w) st = w;
+
+                    // Honor H.264 crop aperture (e.g., 1920x1080 inside 1920x1088 macroblocks)
+                    // so output never stretches vertically or reveals bottom green padding.
+                    UINT ax = 0, ay = 0, aw = w, ah = h;
+                    MFVideoArea area{};
+                    UINT32 areaSize = 0;
+                    if (SUCCEEDED(candidate->GetBlob(MF_MT_MINIMUM_DISPLAY_APERTURE, reinterpret_cast<UINT8 *>(&area), sizeof(area), &areaSize)) &&
+                        areaSize == sizeof(area) && area.Area.cx >= 64 && area.Area.cy >= 64) {
+                        ax = UINT(std::max<INT16>(0, area.OffsetX.value));
+                        ay = UINT(std::max<INT16>(0, area.OffsetY.value));
+                        aw = std::min<UINT>(w - ax, UINT(area.Area.cx));
+                        ah = std::min<UINT>(h - ay, UINT(area.Area.cy));
+                    } else if (SUCCEEDED(candidate->GetBlob(MF_MT_GEOMETRIC_APERTURE, reinterpret_cast<UINT8 *>(&area), sizeof(area), &areaSize)) &&
+                               areaSize == sizeof(area) && area.Area.cx >= 64 && area.Area.cy >= 64) {
+                        ax = UINT(std::max<INT16>(0, area.OffsetX.value));
+                        ay = UINT(std::max<INT16>(0, area.OffsetY.value));
+                        aw = std::min<UINT>(w - ax, UINT(area.Area.cx));
+                        ah = std::min<UINT>(h - ay, UINT(area.Area.cy));
+                    }
+                    ensureProcessor(w, h, ax, ay, aw, ah, st);
                 }
                 return;
             }
@@ -134,13 +158,19 @@ struct Viewer {
         throw Failure("H.264 decoder does not expose NV12 output");
     }
 
-    void ensureProcessor(UINT w, UINT h, UINT rowStride) {
-        if (w == frameW && h == frameH && nv12Tex && vp) {
+    void ensureProcessor(UINT w, UINT h, UINT ax, UINT ay, UINT aw, UINT ah, UINT rowStride) {
+        if (w == codedW && h == codedH && aw == visW && ah == visH && nv12Tex && vp) {
+            visX = ax;
+            visY = ay;
             stride = rowStride;
             return;
         }
-        frameW = w;
-        frameH = h;
+        codedW = w;
+        codedH = h;
+        visX = ax;
+        visY = ay;
+        visW = aw;
+        visH = ah;
         stride = rowStride;
         nv12Tex.Reset();
         inView.Reset();
@@ -169,6 +199,16 @@ struct Viewer {
         D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC iv{};
         iv.ViewDimension = D3D11_VPIV_DIMENSION_TEXTURE2D;
         check(video->CreateVideoProcessorInputView(nv12Tex.Get(), vpEnum.Get(), &iv, &inView), "Viewer VP input");
+
+        // Disable automatic sharpening/denoising filters that soften crisp desktop text.
+        vctx->VideoProcessorSetStreamAutoProcessingMode(vp.Get(), 0, FALSE);
+        D3D11_VIDEO_PROCESSOR_COLOR_SPACE inCS{}, outCS{};
+        inCS.Nominal_Range = 1;  // video range NV12
+        inCS.YCbCr_Matrix = 1;   // BT.709
+        outCS.Nominal_Range = 2; // full range RGB
+        outCS.YCbCr_Matrix = 1;
+        vctx->VideoProcessorSetStreamColorSpace(vp.Get(), 0, &inCS);
+        vctx->VideoProcessorSetOutputColorSpace(vp.Get(), &outCS);
     }
 
     void resize(int w, int h) {
@@ -180,16 +220,16 @@ struct Viewer {
         context->OMSetRenderTargets(0, nullptr, nullptr);
         context->Flush();
         swapChain->ResizeBuffers(0, canvasW, canvasH, DXGI_FORMAT_B8G8R8A8_UNORM, 0);
-        if (frameW > 0 && frameH > 0) {
-            UINT fw = frameW, fh = frameH, st = stride;
-            frameW = 0; // force VP recreate for new output size
-            ensureProcessor(fw, fh, st);
+        if (codedW > 0 && codedH > 0) {
+            UINT cw = codedW, ch = codedH, ax = visX, ay = visY, aw = visW, ah = visH, st = stride;
+            codedW = 0; // force VP recreate for new output size
+            ensureProcessor(cw, ch, ax, ay, aw, ah, st);
         }
     }
 
     void presentNV12(const BYTE *data, DWORD len, bool fillMode) {
-        if (!nv12Tex || !vp || frameW == 0 || frameH == 0) return;
-        const UINT need = stride * (frameH + frameH / 2);
+        if (!nv12Tex || !vp || codedW == 0 || codedH == 0 || visW == 0 || visH == 0) return;
+        const UINT need = stride * (codedH + codedH / 2);
         if (len < need) return;
         context->UpdateSubresource(nv12Tex.Get(), 0, nullptr, data, stride, 0);
 
@@ -200,28 +240,28 @@ struct Viewer {
         ComPtr<ID3D11VideoProcessorOutputView> outView;
         check(video->CreateVideoProcessorOutputView(back.Get(), vpEnum.Get(), &ov, &outView), "Viewer VP output");
 
-        // Clear backbuffer to black (visible only when fillMode == false and aspect differs).
         D3D11_VIDEO_COLOR bg{};
         bg.RGBA = {0.f, 0.f, 0.f, 1.f};
         vctx->VideoProcessorSetOutputBackgroundColor(vp.Get(), FALSE, &bg);
 
-        double sx = double(canvasW) / double(frameW);
-        double sy = double(canvasH) / double(frameH);
-        RECT srcRect{0, 0, LONG(frameW), LONG(frameH)};
+        double sx = double(canvasW) / double(visW);
+        double sy = double(canvasH) / double(visH);
+        RECT srcRect{LONG(visX), LONG(visY), LONG(visX + visW), LONG(visY + visH)};
         RECT dstRect{0, 0, LONG(canvasW), LONG(canvasH)};
         if (fillMode) {
             double scale = std::max(sx, sy);
-            double visW = double(canvasW) / scale;
-            double visH = double(canvasH) / scale;
-            LONG cx = LONG(std::round((double(frameW) - visW) * 0.5));
-            LONG cy = LONG(std::round((double(frameH) - visH) * 0.5));
-            srcRect = {std::max<LONG>(0, cx), std::max<LONG>(0, cy),
-                       std::min<LONG>(LONG(frameW), cx + LONG(std::round(visW))),
-                       std::min<LONG>(LONG(frameH), cy + LONG(std::round(visH)))};
+            double cropW = double(canvasW) / scale;
+            double cropH = double(canvasH) / scale;
+            LONG cx = LONG(visX) + LONG(std::round((double(visW) - cropW) * 0.5));
+            LONG cy = LONG(visY) + LONG(std::round((double(visH) - cropH) * 0.5));
+            srcRect = {std::max<LONG>(LONG(visX), cx), std::max<LONG>(LONG(visY), cy),
+                       std::min<LONG>(LONG(visX + visW), cx + LONG(std::round(cropW))),
+                       std::min<LONG>(LONG(visY + visH), cy + LONG(std::round(cropH)))};
         } else {
+            // Crisp aspect-fit: zero stretching, zero cropping!
             double scale = std::min(sx, sy);
-            LONG dw = LONG(std::round(double(frameW) * scale));
-            LONG dh = LONG(std::round(double(frameH) * scale));
+            LONG dw = LONG(std::round(double(visW) * scale));
+            LONG dh = LONG(std::round(double(visH) * scale));
             LONG ox = (LONG(canvasW) - dw) / 2;
             LONG oy = (LONG(canvasH) - dh) / 2;
             dstRect = {ox, oy, ox + dw, oy + dh};
@@ -261,7 +301,7 @@ struct Viewer {
             if (!(info.dwFlags & (MFT_OUTPUT_STREAM_PROVIDES_SAMPLES | MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES))) {
                 check(MFCreateSample(&outSample), "Create output sample");
                 ComPtr<IMFMediaBuffer> outBuf;
-                DWORD sz = std::max<DWORD>(info.cbSize, std::max<DWORD>(frameW * frameH * 3 / 2, 1920 * 1080 * 3 / 2));
+                DWORD sz = std::max<DWORD>(info.cbSize, std::max<DWORD>(codedW * codedH * 3 / 2, 3840 * 2160 * 3 / 2));
                 check(MFCreateMemoryBuffer(sz, &outBuf), "Create output buffer");
                 check(outSample->AddBuffer(outBuf.Get()), "Add output buffer");
                 out.pSample = outSample.Get();
@@ -287,8 +327,8 @@ struct Viewer {
             contig->Unlock();
             presented++;
         }
-        if (outW) *outW = int(frameW);
-        if (outH) *outH = int(frameH);
+        if (outW) *outW = int(visW);
+        if (outH) *outH = int(visH);
         return presented;
     }
 };

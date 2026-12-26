@@ -33,6 +33,7 @@ final class TrustStore: ObservableObject {
 
     private let privateKey: Curve25519.Signing.PrivateKey
     private let fileURL: URL
+    var stateDirectory: URL { fileURL.deletingLastPathComponent() }
 
     init(directory: URL? = nil) {
         let dir: URL

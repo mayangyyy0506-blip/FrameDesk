@@ -13,30 +13,45 @@ enum Page: String, CaseIterable {
     }
 }
 enum Preset: String, CaseIterable, Codable {
-    case fast = "极速", normal = "均衡", clear = "高清", design = "专业设计", animate = "动画制作", custom = "自定义"
+    case native = "原生高清", fast = "极速", normal = "1080p", clear = "2K 高清", design = "4K 超清", animate = "高码率", custom = "自定义"
     var quality: Quality {
         switch self {
+        case .native:
+            let screen = NSScreen.main ?? NSScreen.screens.first
+            let scale = screen?.backingScaleFactor ?? 2.0
+            let safeTop = screen?.safeAreaInsets.top ?? 0
+            var w = Int(((screen?.frame.width ?? 1920) * scale).rounded()) & ~1
+            var h = Int((((screen?.frame.height ?? 1080) - safeTop) * scale).rounded()) & ~1
+            if w > 3840 || h > 2160 {
+                let s = min(3840.0 / Double(w), 2160.0 / Double(h))
+                w = Int((Double(w) * s).rounded()) & ~1
+                h = Int((Double(h) * s).rounded()) & ~1
+            }
+            w = max(1280, w); h = max(720, h)
+            let kbps = (w * h >= 3840 * 2000) ? 48000 : ((w * h >= 2500 * 1300) ? 36000 : 24000)
+            return Quality(Width: w, Height: h, FPS: 60, Kbps: kbps)
         case .fast: return Quality(Width:1280,Height:720,FPS:60,Kbps:8000)
         case .normal,.custom: return Quality()
         case .clear: return Quality(Width:2560,Height:1440,FPS:60,Kbps:36000)
-        case .design: return Quality(Width:3840,Height:2160,FPS:30,Kbps:52000)
+        case .design: return Quality(Width:3840,Height:2160,FPS:60,Kbps:48000)
         case .animate: return Quality(Width:1920,Height:1080,FPS:60,Kbps:32000)
         }
     }
     var detail: String {
         switch self {
+        case .native:return "按本机显示器物理像素自动适配，画面点对点锐利清晰、绝不模糊拉伸。"
         case .fast:return "优先降低传输负载，适合带宽有限的网络。"
         case .normal:return "兼顾文字清晰度与响应速度，适合日常操作。"
-        case .clear:return "保留更多纹理和界面细节，需要更高带宽。"
-        case .design:return "优先保留空间分辨率，适合检查曲线和静态细节。"
-        case .animate:return "为连续旋转和时间轴操作增加码率，使用 60 fps 目标。"
+        case .clear:return "保留更多纹理和界面细节，适合 2K 显示器。"
+        case .design:return "最高 4K 60fps 空间分辨率，细节零损失。"
+        case .animate:return "为高动态游戏和连续拖拽增加码率，使用 60 fps 目标。"
         case .custom:return "分别指定传输尺寸上限、帧率与目标码率。"
         }
     }
 }
 let mappings = ["Mac 习惯","Windows 键位","专业 3D","自定义"]
 struct Options: Codable {
-    var preset = Preset.normal
+    var preset = Preset.native
     var custom = Quality()
     var audio = true
     var mode = 2

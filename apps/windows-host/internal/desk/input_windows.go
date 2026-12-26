@@ -3,21 +3,41 @@
 package desk
 
 import (
+	"math"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
 
 var (
-	user32    = windows.NewLazySystemDLL("user32.dll")
-	sendInput = user32.NewProc("SendInput")
-	mapKey    = user32.NewProc("MapVirtualKeyW")
-	keyState  = user32.NewProc("GetAsyncKeyState")
+	user32           = windows.NewLazySystemDLL("user32.dll")
+	sendInput        = user32.NewProc("SendInput")
+	mapKey           = user32.NewProc("MapVirtualKeyW")
+	keyState         = user32.NewProc("GetAsyncKeyState")
+	setCursorPos     = user32.NewProc("SetCursorPos")
+	getSystemMetrics = user32.NewProc("GetSystemMetrics")
 )
 
 func send(events []nativeEvent) int {
 	n, _, _ := sendInput.Call(uintptr(len(events)), uintptr(unsafe.Pointer(&events[0])), unsafe.Sizeof(events[0]))
 	return int(n)
+}
+
+func setCursorNormalized(x, y float64) {
+	sw, _, _ := getSystemMetrics.Call(0) // SM_CXSCREEN
+	sh, _, _ := getSystemMetrics.Call(1) // SM_CYSCREEN
+	if sw == 0 || sh == 0 {
+		return
+	}
+	px := int(math.Round(x * float64(sw-1)))
+	py := int(math.Round(y * float64(sh-1)))
+	if px < 0 {
+		px = 0
+	}
+	if py < 0 {
+		py = 0
+	}
+	setCursorPos.Call(uintptr(px), uintptr(py))
 }
 
 func localDown(c control) bool {
@@ -38,9 +58,19 @@ func localDown(c control) bool {
 	return state&0x8000 != 0
 }
 
+// IsElevated reports whether the current Windows process runs with Administrator privileges.
+func IsElevated() bool {
+	var token windows.Token
+	if err := windows.OpenProcessToken(windows.CurrentProcess(), windows.TOKEN_QUERY, &token); err != nil {
+		return false
+	}
+	defer token.Close()
+	return token.IsElevated()
+}
+
 // Apply must only be called by the authorized session's input loop.
 func (i *Input) Apply(msg []byte) error {
-	return i.apply(msg, send, localDown)
+	return i.applyWithCursor(msg, send, localDown, setCursorNormalized)
 }
 
 func (i *Input) Release() {

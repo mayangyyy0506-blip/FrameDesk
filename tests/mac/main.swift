@@ -195,13 +195,14 @@ connection.onStage = { stage in
         if mode == "switch" {
             let new = Preset.fast.quality
             connection.adjust(new)
-            guard !connection.controlling && connection.switching else { exit(15) }
+            // Control MUST remain active across quality/resolution changes!
+            guard connection.controlling && connection.switching else { exit(15) }
             DispatchQueue.main.asyncAfter(deadline:.now()+1.7){
-                guard !connection.switching,connection.quality==new,connection.size==CGSize(width:960,height:540) else { exit(16) }
+                guard !connection.switching,connection.quality==new,connection.size==CGSize(width:960,height:540),connection.controlling else { exit(16) }
                 print("Frame size",connection.size)
                 connection.adjust(Preset.design.quality)
                 DispatchQueue.main.asyncAfter(deadline:.now()+1.7){
-                    success = !connection.switching && connection.quality==new && !connection.qualityNote.isEmpty && !connection.controlling
+                    success = !connection.switching && connection.quality==new && !connection.qualityNote.isEmpty && connection.controlling
                     print("Rollback",connection.qualityNote)
                     connection.finish()
                 }

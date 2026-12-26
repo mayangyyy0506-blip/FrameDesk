@@ -24,11 +24,15 @@ private struct IncomingOffer: Decodable {
     let DevicePub: String
     let Signature: String
     let Trust: Bool
+    let ScreenWidth: Int?
+    let ScreenHeight: Int?
+    let Privacy: Bool?
 }
 
 /// Mac Controlled Host: listens on TLS 1.3 port 47988 with the exact same v2
 /// Ed25519 challenge-response + WebRTC protocol as Windows Host, allowing
-/// Windows (or another Mac) to view and control this Mac bidirectionally.
+/// Windows (or another Mac) to view and control this Mac with crisp native
+/// resolution adaptation, ScreenCaptureKit system audio, and zero-capture privacy curtain.
 final class MacHost: NSObject, ObservableObject {
     @Published private(set) var listening = false
     @Published private(set) var listeningIP = ""
@@ -55,6 +59,7 @@ final class MacHost: NSObject, ObservableObject {
     var onReadyPort: ((UInt16) -> Void)?
 
     private let store: TrustStore
+    private let displayManager: MacDisplayManager
     private let netQueue = DispatchQueue(label: "framedesk.machost.net")
     private var listener: NWListener?
     private var certHash = ""
@@ -67,6 +72,7 @@ final class MacHost: NSObject, ObservableObject {
     )
     private var pc: RTCPeerConnection?
     private var dc: RTCDataChannel?
+    private var audioDC: RTCDataChannel?
     private var capture: MacCapture?
     private var injector = MacInputInjector()
     private var allowInput = false
@@ -77,7 +83,12 @@ final class MacHost: NSObject, ObservableObject {
 
     init(store: TrustStore) {
         self.store = store
+        self.displayManager = MacDisplayManager(stateDir: store.stateDirectory)
         super.init()
+        self.displayManager.recoverPending()
+        self.displayManager.onEmergencyBreakout = { [weak self] in
+            self?.stopActiveSession("Mac 本机按下急停热键（Control+Option+F10），已恢复亮屏并断开")
+        }
     }
 
     var isBusy: Bool { pc != nil || pendingApproval != nil }
@@ -179,6 +190,9 @@ final class MacHost: NSObject, ObservableObject {
             self.injector.releaseAll()
             self.capture?.stop()
             self.capture = nil
+            self.displayManager.restore()
+            self.audioDC?.close()
+            self.audioDC = nil
             self.dc?.delegate = nil
             self.dc?.close()
             self.dc = nil
@@ -349,7 +363,7 @@ final class MacHost: NSObject, ObservableObject {
             let peerName = offer.DeviceName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? ip : offer.DeviceName
             if let trusted = self.store.device(pubKey: offer.DevicePub) {
                 self.store.touch(pubKey: offer.DevicePub, name: peerName, endpoint: ip)
-                self.negotiateWebRTC(conn: conn, offer: offer, peerLabel: "已信任 · \(peerName)", allowInput: true, allowAudio: false, mutualGranted: trusted.mutual)
+                self.negotiateWebRTC(conn: conn, offer: offer, peerLabel: "已信任 · \(peerName)", allowInput: true, allowAudio: offer.Audio, mutualGranted: trusted.mutual)
                 return
             }
             if offer.Mode == "trusted" {
@@ -402,11 +416,37 @@ final class MacHost: NSObject, ObservableObject {
         self.inputActive = false
         self.activePeer = peerLabel
 
+        // Adapt Mac display resolution to match remote controller + enable zero-capture privacy curtain.
+        var adapt = MacDisplayAdaptResult(width: offer.Quality.Width, height: offer.Quality.Height, exactAspect: true, privacyActive: false, privacyNote: "")
+        if !headlessTestMode {
+            let wantPrivacy = offer.Privacy ?? true
+            adapt = displayManager.prepare(
+                targetWidth: offer.ScreenWidth ?? offer.Quality.Width,
+                targetHeight: offer.ScreenHeight ?? offer.Quality.Height,
+                privacy: wantPrivacy
+            )
+        }
+
         let videoSource = factory.videoSource()
         let videoTrack = factory.videoTrack(with: videoSource, trackId: "screen")
         peer.add(videoTrack, streamIds: ["framedesk"])
 
-        let cap = MacCapture(videoSource: videoSource, quality: offer.Quality)
+        // Create unordered unreliable audio DataChannel for Mac system sound -> Windows WASAPI player.
+        if allowAudio && !headlessTestMode {
+            let adcCfg = RTCDataChannelConfiguration()
+            adcCfg.isOrdered = false
+            adcCfg.maxRetransmits = 0
+            self.audioDC = peer.dataChannel(forLabel: "framedesk.audio.v1", configuration: adcCfg)
+        }
+
+        let cap = MacCapture(videoSource: videoSource, quality: offer.Quality, captureAudio: allowAudio && !headlessTestMode)
+        cap.excludedWindowNumbers = { [weak self] in
+            self?.displayManager.curtainWindowNumbers ?? []
+        }
+        cap.onAudioPCM = { [weak self] data in
+            guard let self, let adc = self.audioDC, adc.readyState == .open, adc.bufferedAmount < 32768 else { return }
+            adc.sendData(RTCDataBuffer(data: data, isBinary: true))
+        }
         cap.onInfo = { [weak self] info in
             DispatchQueue.main.async { self?.sendControl(["type": "media", "message": info]) }
         }
@@ -437,14 +477,15 @@ final class MacHost: NSObject, ObservableObject {
                         self?.stopActiveSession("本地媒体配置失败")
                         return
                     }
-                    self.waitICEAndReply(peer: peer, conn: conn, allowInput: allowInput, allowAudio: allowAudio, mutualGranted: mutualGranted)
+                    self.waitICEAndReply(peer: peer, conn: conn, allowInput: allowInput, allowAudio: allowAudio, mutualGranted: mutualGranted, adapt: adapt)
                 }
             }
         }
     }
 
     private func waitICEAndReply(peer: RTCPeerConnection, conn: NWConnection,
-                                 allowInput: Bool, allowAudio: Bool, mutualGranted: Bool, attempts: Int = 50) {
+                                 allowInput: Bool, allowAudio: Bool, mutualGranted: Bool,
+                                 adapt: MacDisplayAdaptResult, attempts: Int = 50) {
         if peer.iceGatheringState == .complete || attempts <= 0 {
             guard let sdp = peer.localDescription?.sdp else {
                 sendJSONError(conn, status: 422, code: "negotiate")
@@ -454,14 +495,15 @@ final class MacHost: NSObject, ObservableObject {
             let reply: [String: Any] = [
                 "SDP": sdp,
                 "Input": allowInput,
-                "Audio": false,
+                "Audio": allowAudio,
                 "Trusted": mutualGranted,
                 "DeviceID": store.deviceID,
                 "DeviceName": store.deviceName,
                 "DevicePub": store.publicKeyHex,
-                "ExactAspect": true,
+                "ExactAspect": adapt.exactAspect,
                 "CoalescedDisplays": 1,
-                "PrivacyActive": false
+                "PrivacyActive": adapt.privacyActive,
+                "PrivacyNote": adapt.privacyNote
             ]
             let data = (try? JSONSerialization.data(withJSONObject: reply)) ?? Data()
             sendHTTP(conn, status: 200, body: data)
@@ -481,7 +523,7 @@ final class MacHost: NSObject, ObservableObject {
             return
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
-            self?.waitICEAndReply(peer: peer, conn: conn, allowInput: allowInput, allowAudio: allowAudio, mutualGranted: mutualGranted, attempts: attempts - 1)
+            self?.waitICEAndReply(peer: peer, conn: conn, allowInput: allowInput, allowAudio: allowAudio, mutualGranted: mutualGranted, adapt: adapt, attempts: attempts - 1)
         }
     }
 
@@ -544,16 +586,18 @@ extension MacHost: RTCPeerConnectionDelegate, RTCDataChannelDelegate {
                 if let qDict = msg["quality"] as? [String: Any],
                    let data = try? JSONSerialization.data(withJSONObject: qDict),
                    let q = try? JSONDecoder().decode(Quality.self, from: data), q.valid {
-                    self.inputActive = false
+                    // Never cancel user's mouse/keyboard control on quality change!
                     self.injector.releaseAll()
-                    self.capture?.setShowCursor(true)
                     self.capture?.updateQuality(q) { ok in
                         self.sendControl(["type": "quality", "message": ok ? "ok" : "restored"])
                     }
                 }
             case "privacy":
-                // Per user decision Q12: Mac controlled side stays lit without a black overlay.
-                self.sendControl(["type": "privacy", "enabled": false, "message": "Mac 被控端按设置不启用黑幕遮罩"])
+                if let enabled = msg["enabled"] as? Bool {
+                    let (active, note) = self.displayManager.setPrivacy(enabled)
+                    self.capture?.refreshExclusions()
+                    self.sendControl(["type": "privacy", "enabled": active, "message": note])
+                }
             case "bye":
                 self.stopActiveSession("主控端已断开")
             default:

@@ -140,10 +140,19 @@ private extension View {
 
 struct PrimaryButton: ButtonStyle {
     func makeBody(configuration:Configuration)->some View {
-        configuration.label.foregroundColor(.white).font(.system(size:15,weight:.semibold))
-            .frame(maxWidth:.infinity).frame(height:44)
-            .background(LinearGradient(colors:[blue,Color(red:0.24,green:0.33,blue:0.88)],startPoint:.leading,endPoint:.trailing),in:RoundedRectangle(cornerRadius:10))
-            .contentShape(Rectangle()).opacity(configuration.isPressed ? 0.77 : 1)
+        configuration.label.foregroundColor(.white).font(.system(size:16,weight:.bold))
+            .frame(maxWidth:.infinity).frame(height:48)
+            .background(LinearGradient(colors:[blue,Color(red:0.16,green:0.32,blue:0.86)],startPoint:.leading,endPoint:.trailing),in:RoundedRectangle(cornerRadius:12))
+            .contentShape(Rectangle()).opacity(configuration.isPressed ? 0.78 : 1)
+    }
+}
+
+struct DangerButton: ButtonStyle {
+    func makeBody(configuration:Configuration)->some View {
+        configuration.label.foregroundColor(.white).font(.system(size:16,weight:.bold))
+            .frame(height:46).padding(.horizontal, 22)
+            .background(LinearGradient(colors:[Color(red:0.88,green:0.16,blue:0.16),Color(red:0.74,green:0.10,blue:0.12)],startPoint:.leading,endPoint:.trailing),in:RoundedRectangle(cornerRadius:12))
+            .contentShape(Rectangle()).opacity(configuration.isPressed ? 0.78 : 1)
     }
 }
 
@@ -159,18 +168,27 @@ private struct ConnectionForm: View {
         VStack(alignment:.leading,spacing:18) {
             Heading(title:"璐线互控工作台",subtitle:"本机可生成控制码供对方控制，也可一键免码直连已信任设备（双端界面完全对等）。",network:true)
 
-            // Active incoming control banner (single-direction exclusivity)
+            // Active incoming control banner (single-direction exclusivity + BIG RED END BUTTON)
             if !model.host.activePeer.isEmpty {
-                HStack(spacing: 12) {
-                    Image(systemName: "antenna.radiowaves.left.and.right").foregroundStyle(.red).font(.system(size: 18))
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("正在被远程控制：\(model.host.activePeer)").font(.system(size: 14, weight: .semibold))
-                        Text("单向独占中，若要反向控制对方，请先断开当前共享。").font(.system(size: 12)).foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack(spacing: 12) {
+                        Image(systemName: "antenna.radiowaves.left.and.right").foregroundStyle(.red).font(.system(size: 20))
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("正在被远程控制：\(model.host.activePeer)").font(.system(size: 15, weight: .bold))
+                            Text("单向独占中 · 按 Control + Option + F10 也可随时亮屏并断开。").font(.system(size: 12)).foregroundStyle(.secondary)
+                        }
+                        Spacer()
                     }
-                    Spacer()
-                    Button("断开共享") { model.host.stopActiveSession("本机主动停止共享") }
-                        .buttonStyle(.borderedProminent).tint(.red)
-                }.panel(16)
+                    Button {
+                        model.host.stopActiveSession("本机主动停止共享")
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: "power")
+                            Text("结束远程共享（恢复本机屏幕）")
+                        }.frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(DangerButton())
+                }.panel(18)
             }
 
             // Incoming untrusted approval card
@@ -193,13 +211,15 @@ private struct ConnectionForm: View {
                         }
                     }.font(.system(size: 13))
                     HStack(spacing: 12) {
-                        Button("拒绝") { req.resolve(false, false, false, false) }
-                            .controlSize(.large)
+                        Button("拒绝连接") { req.resolve(false, false, false, false) }
+                            .buttonStyle(DangerButton())
                         Spacer()
-                        Button("核对一致，开始共享") {
-                            req.resolve(approveInput, false, req.requestTrust && approveTrust, true)
+                        Button {
+                            req.resolve(approveInput, true, req.requestTrust && approveTrust, true)
+                        } label: {
+                            Text("核对一致，开始共享").padding(.horizontal, 18)
                         }
-                        .buttonStyle(.borderedProminent).controlSize(.large)
+                        .buttonStyle(PrimaryButton()).frame(maxWidth: 240)
                     }
                 }.panel(18)
             }
@@ -365,9 +385,20 @@ private struct ConnectionForm: View {
                     if editingPubKey == device.pubKey { editingPubKey = nil }
                     model.revokeTrusted(device)
                 }.buttonStyle(.plain).font(.system(size: 12)).foregroundStyle(.red.opacity(0.85))
-                Button("直连") {
+                Button {
                     model.connectTrusted(device)
-                }.buttonStyle(.borderedProminent).controlSize(.small).disabled(model.host.isBusy)
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "bolt.fill")
+                        Text("立即直连")
+                    }
+                    .foregroundColor(.white)
+                    .font(.system(size: 13.5, weight: .bold))
+                    .padding(.horizontal, 18).frame(height: 36)
+                    .background(blue, in: RoundedRectangle(cornerRadius: 9))
+                }
+                .buttonStyle(.plain)
+                .disabled(model.host.isBusy)
             }
             if editingPubKey == device.pubKey {
                 HStack(spacing: 8) {
