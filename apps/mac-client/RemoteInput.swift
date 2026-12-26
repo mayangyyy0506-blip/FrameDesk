@@ -1,5 +1,18 @@
 import AppKit
 
+// A Command equivalent can consume the matching key-up before the responder
+// chain sees it. Handle releases in this window only, while the canvas owns focus.
+final class DeskWindow: NSWindow {
+    override func sendEvent(_ event: NSEvent) {
+        if event.type == .keyUp, event.modifierFlags.contains(.command),
+           let input = firstResponder as? RemoteInput, input.enabled {
+            input.keyUp(with:event)
+            return
+        }
+        super.sendEvent(event)
+    }
+}
+
 // Physical macOS virtual keys to PC scan set 1. Bit 8 represents an E0 prefix
 // internally only. Never derive a physical shortcut from a translated character.
 struct RemoteKeys {

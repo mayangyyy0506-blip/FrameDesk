@@ -10,6 +10,8 @@ void *video_open(int maxWidth, int maxHeight, int fps, int kbps, char *error, in
 int video_read(void *handle, unsigned char *dst, int capacity, int requestKeyframe);
 const char *video_error(void *handle);
 const char *video_info(void *handle);
+// Wall time per completed frame, in milliseconds. -1 if unavailable.
+void video_timing(void *handle, double *prepare, double *encode);
 void video_close(void *handle);
 
 void *audio_open(char *error, int cap);

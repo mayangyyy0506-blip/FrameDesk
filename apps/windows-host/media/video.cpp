@@ -6,6 +6,7 @@
 #include <icodecapi.h>
 #include <codecapi.h>
 #include <chrono>
+#include <deque>
 #include <thread>
 
 namespace stream {
@@ -47,6 +48,13 @@ struct Encoder {
     int inputs{}, outputs{};
     bool syncPending{};
     LONGLONG tick{};
+    struct Timing {
+        LONGLONG pts;
+        Clock::time_point submit;
+        double setup;
+    };
+    std::deque<Timing> pending;
+    double lastPrepare=-1, lastEncode=-1;
     Clock::time_point origin = Clock::now();
 
     ~Encoder() {
@@ -153,16 +161,20 @@ struct Encoder {
         }
     }
 
-    void feed(Capture &cap, bool key) {
+    void feed(Capture &cap, bool key, Clock::time_point began) {
         ComPtr<IMFSample> sample;
         check(MFCreateSample(&sample), "Encoder input");
         auto data = cap.convert(gpu);
         check(sample->AddBuffer(data.Get()), "Encoder frame");
-        const auto elapsed = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now()-origin);
-        sample->SetSampleTime(elapsed.count()/100);
+        auto submit=Clock::now();
+        const auto elapsed = std::chrono::duration_cast<std::chrono::nanoseconds>(submit-origin);
+        LONGLONG pts=elapsed.count()/100;
+        check(sample->SetSampleTime(pts), "Input timestamp");
         sample->SetSampleDuration(tick);
         if (key) set(CODECAPI_AVEncVideoForceKeyFrame, 1);
         check(codec->ProcessInput(0, sample.Get(), 0), "Submit H.264 input");
+        if (pending.size()>=128) pending.pop_front();
+        pending.push_back({pts,submit,std::chrono::duration<double,std::milli>(submit-began).count()});
         if (events) --inputs;
         else syncPending = true;
     }
@@ -197,6 +209,18 @@ struct Encoder {
         syncPending = !events && (result.dwStatus & MFT_OUTPUT_DATA_BUFFER_INCOMPLETE);
         if (!sample || (result.dwStatus & MFT_OUTPUT_DATA_BUFFER_NO_SAMPLE) == MFT_OUTPUT_DATA_BUFFER_NO_SAMPLE)
             return 0;
+        // Match the input timestamp returned by the MFT. Do not infer frame
+        // identity from output order or report synthetic zero latency.
+        LONGLONG pts{};
+        lastPrepare=lastEncode=-1;
+        if (SUCCEEDED(sample->GetSampleTime(&pts))) {
+            auto it=std::find_if(pending.begin(),pending.end(),[&](const Timing &t){return t.pts==pts;});
+            if (it!=pending.end()) {
+                lastPrepare=it->setup;
+                lastEncode=std::chrono::duration<double,std::milli>(Clock::now()-it->submit).count();
+                pending.erase(it);
+            }
+        }
         ComPtr<IMFMediaBuffer> buffer;
         check(sample->ConvertToContiguousBuffer(&buffer), "H.264 frame");
         if (stream.sps.empty()) headers();
@@ -257,7 +281,7 @@ struct Video {
             std::this_thread::sleep_for(1ms);
             return 0;
         }
-        enc.feed(capture,force);
+        enc.feed(capture,force,now);
         force=false;
         submitted=now;
         auto period=std::chrono::nanoseconds(1000000000/fps);
@@ -303,4 +327,9 @@ extern "C" int video_read(void *handle, unsigned char *dst, int capacity, int ke
 }
 extern "C" const char *video_error(void *v) { return static_cast<stream::Video *>(v)->error; }
 extern "C" const char *video_info(void *v) { return static_cast<stream::Video *>(v)->info; }
+extern "C" void video_timing(void *v, double *prepare, double *encode) {
+    auto &encoder=static_cast<stream::Video *>(v)->encoder;
+    *prepare=encoder->lastPrepare;
+    *encode=encoder->lastEncode;
+}
 extern "C" void video_close(void *v) { delete static_cast<stream::Video *>(v); }

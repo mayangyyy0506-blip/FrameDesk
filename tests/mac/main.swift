@@ -4,8 +4,8 @@ import WebRTC
 import VideoToolbox
 
 let folder = URL(fileURLWithPath:CommandLine.arguments[1])
-func fixture() throws {
-    let frame = try sample(640,360,kCMVideoCodecType_H264)
+func fixture(_ width:Int,_ height:Int,_ name:String) throws {
+    let frame = try sample(width,height,kCMVideoCodecType_H264)
     let f = frame.formatDescription!
     var data = Data()
     var prefix: Int32 = 0
@@ -29,10 +29,14 @@ func fixture() throws {
         data.append(contentsOf:payload[i..<i+n])
         i += n
     }
-    try data.write(to:folder.appendingPathComponent("test.h264"))
+    try data.write(to:folder.appendingPathComponent(name))
     print("Fixture",data.count)
 }
-if CommandLine.arguments.count>2 {try fixture();exit(0)}
+if CommandLine.arguments.count>2 {
+    try fixture(640,360,"test.h264")
+    try fixture(960,540,"second.h264")
+    exit(0)
+}
 let app = NSApplication.shared
 let mode = ProcessInfo.processInfo.environment["FRAMEDESK_MODE"] ?? "live"
 let raw = try String(contentsOf:folder.appendingPathComponent("invite"),encoding:.utf8)
@@ -41,7 +45,7 @@ let wrong = String(repeating:verified.pin.first == "a" ? "b":"a",count:20)
 let invite = try Invitation(address:verified.endpoint,code:mode == "wrong" ? wrong : String(verified.pin.prefix(20)))
 let _ = RTCInitializeSSL()
 let connection = Session(invite:invite,quality:Quality(),audio:true)!
-let window = NSWindow(contentRect:NSRect(x:0,y:0,width:960,height:680),styleMask:[.titled,.fullSizeContentView],backing:.buffered,defer:false)
+let window = DeskWindow(contentRect:NSRect(x:0,y:0,width:960,height:680),styleMask:[.titled,.fullSizeContentView],backing:.buffered,defer:false)
 window.title = "FrameDesk · 本机视频链路测试"
 let model = Model()
 model.session = connection
@@ -80,10 +84,26 @@ connection.onStage = { stage in
         }
         connection.send(RemoteKeys.packet(17,false))
         connection.send(["type":"release"])
+        if mode == "switch" {
+            let new = Preset.fast.quality
+            connection.adjust(new)
+            guard !connection.controlling && connection.switching else { exit(15) }
+            DispatchQueue.main.asyncAfter(deadline:.now()+1.7){
+                guard !connection.switching,connection.quality==new,connection.size==CGSize(width:960,height:540) else { exit(16) }
+                print("Frame size",connection.size)
+                connection.adjust(Preset.design.quality)
+                DispatchQueue.main.asyncAfter(deadline:.now()+1.7){
+                    success = !connection.switching && connection.quality==new && !connection.qualityNote.isEmpty && !connection.controlling
+                    print("Rollback",connection.qualityNote)
+                    connection.finish()
+                }
+            }
+            return
+        }
         DispatchQueue.main.asyncAfter(deadline:.now()+3.25){
             let m = connection.metrics
-            print("Stats",m.receive,m.decoded,m.shown,m.bitrate,m.echo,connection.mediaInfo)
-            success = (Double(m.shown) ?? 0)>0 && (Double(m.decoded) ?? 0)>0 && m.echo != "—"
+            print("Stats",m.receive,m.decoded,m.shown,m.bitrate,m.echo,connection.mediaInfo,"Opus packets received",m.audioPackets)
+            success = (Double(m.shown) ?? 0)>0 && (Double(m.decoded) ?? 0)>0 && m.echo != "—" && m.audioPackets > 0
             connection.finish()
         }
     case .ended:

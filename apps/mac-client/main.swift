@@ -8,7 +8,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
         RTCInitializeSSL()
         configureMenu()
         let size = NSSize(width:960,height:680)
-        window = NSWindow(contentRect:NSRect(origin:.zero,size:size),
+        window = DeskWindow(contentRect:NSRect(origin:.zero,size:size),
             styleMask:[.titled,.closable,.miniaturizable,.resizable,.fullSizeContentView],
             backing:.buffered,defer:false)
         window.titleVisibility = .hidden

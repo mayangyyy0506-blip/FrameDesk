@@ -3,10 +3,13 @@
 package desk
 
 import (
+	"context"
 	"errors"
 	"runtime"
 	"time"
 	"unsafe"
+
+	"golang.org/x/sys/windows"
 )
 
 const (
@@ -21,6 +24,7 @@ const (
 	asking    = 2
 	streaming = 3
 	stopping  = 4
+	checking  = 5
 )
 const (
 	address = 100 + iota
@@ -31,6 +35,8 @@ const (
 	accept
 	reject
 	finish
+	diagnose
+	cancelCheck
 )
 
 type window struct {
@@ -41,16 +47,18 @@ type window struct {
 	addresses                                                             []string
 	start                                                                 func(string) (string, error)
 	stop                                                                  func()
+	check                                                                 func(context.Context) string
+	stopCheck                                                             context.CancelFunc
 	invite, caption, details, ip                                          string
 	current                                                               *request
 	closing, hotkey                                                       bool
 }
 
-func Run(addresses []string, start func(string) (string, error), stop func()) error {
+func Run(addresses []string, start func(string) (string, error), stop func(), check func(context.Context) string) error {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	defer close(done)
-	w := &window{addresses: addresses, start: start, stop: stop, items: make(map[int]uintptr)}
+	w := &window{addresses: addresses, start: start, stop: stop, check: check, items: make(map[int]uintptr)}
 	w.platformInit()
 	defer func() {
 		for _, obj := range w.resources {
@@ -123,6 +131,8 @@ func (w *window) createControls() bool {
 	add(reject, "拒绝", 32, 360, 126, 44, 0)
 	add(accept, "核对一致，开始共享", 310, 360, 218, 44, 0)
 	add(finish, "停止共享", 338, 360, 190, 44, 0)
+	add(diagnose, "本机画面自检", 32, 360, 172, 44, 0)
+	add(cancelCheck, "停止自检", 338, 360, 190, 44, 0)
 	for _, h := range w.items {
 		if h == 0 {
 			return false
@@ -134,7 +144,7 @@ func (w *window) refresh() { invalidate.Call(w.hwnd, 0, 0) }
 func (w *window) stage(state int) {
 	w.state = state
 	for id, h := range w.items {
-		visible := state == idle && (id == begin || id == address) || state == waiting && id == copyCode ||
+		visible := state == idle && (id == begin || id == address || id == diagnose) || state == checking && id == cancelCheck || state == waiting && id == copyCode ||
 			state == asking && (id == reject || id == accept || id == shareAudio || id == shareInput) ||
 			(state == waiting || state == streaming) && id == finish
 		if visible {
@@ -151,10 +161,11 @@ func (w *window) reset(reason string) {
 		w.hotkey = false
 	}
 	w.current = nil
+	w.stopCheck = nil
 	w.invite = ""
 	w.details = ""
 	w.caption = reason
-	if len(w.addresses) == 0 {
+	if len(w.addresses) == 0 && w.state == idle {
 		w.caption = "未发现局域网地址，请连接 Wi-Fi 或网线后重新打开。"
 		enableWindow.Call(w.items[begin], 0)
 	}
@@ -162,6 +173,11 @@ func (w *window) reset(reason string) {
 }
 func (w *window) cancel() {
 	if w.state == idle || w.state == stopping {
+		return
+	}
+	if w.state == checking {
+		w.stage(stopping)
+		w.stopCheck()
 		return
 	}
 	if w.current != nil {
@@ -173,6 +189,19 @@ func (w *window) cancel() {
 }
 func (w *window) command(id int) {
 	switch {
+	case w.state == idle && id == diagnose:
+		answer, _ := windows.MessageBox(windows.HWND(w.hwnd), wide("将采集并编码约 4 秒主屏幕画面，仅在内存中处理。不会连接网络、保存画面、采集声音或控制键鼠。是否开始？"), wide("帧桥 · 本机画面自检"), 0x124)
+		if answer != 6 || w.state != idle {
+			return
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		w.stopCheck = cancel
+		w.caption = "画面只在本机内存中处理，不会保存或传输。"
+		w.stage(checking)
+		setFocus.Call(w.items[cancelCheck])
+		go func() { defer cancel(); Ended(w.check(ctx)) }()
+	case w.state == checking && id == cancelCheck:
+		w.cancel()
 	case w.state == idle && id == begin:
 		pos, _, _ := sendMessage.Call(w.items[address], 0x147, 0, 0)
 		if pos >= uintptr(len(w.addresses)) {
@@ -285,7 +314,7 @@ func (w *window) paint(hwnd uintptr) {
 			w.label(dc, w.body, ink, 32, 65, 500, 28, "收到来自 "+w.current.peer+" 的连接请求")
 			sub(118, "请核对 Mac 上的确认码，只有完全一致时才允许共享。")
 			code(157, w.current.digits)
-			w.label(dc, w.small, muted, 52, 201, 456, 26, "默认仅观看。授权后对方能看到主屏幕内的所有窗口。")
+			w.label(dc, w.small, muted, 52, 201, 456, 26, "共享整个主屏幕。勾选键鼠将允许对方操作这台电脑。")
 			w.caption = "若非本人发起，请拒绝。45 秒后自动拒绝。"
 		}
 	case streaming:
@@ -295,6 +324,11 @@ func (w *window) paint(hwnd uintptr) {
 		sub(225, w.details)
 	case stopping:
 		sub(174, "正在停止共享并释放键鼠…")
+	case checking:
+		w.label(dc, w.body, muted, 32, 65, 500, 28, "本机画面自检")
+		sub(136, "正在测试主屏幕采集与 H.264 编码…")
+		sub(178, "目标 1080p · 60 fps · 20 Mbps")
+		sub(220, "请移动鼠标或拖动窗口，静止桌面会降低发送帧率。")
 	}
 	note := w.caption
 	if w.state == streaming {

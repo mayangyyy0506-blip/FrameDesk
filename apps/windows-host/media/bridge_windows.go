@@ -14,6 +14,7 @@ import "C"
 import (
 	"context"
 	"errors"
+	"fmt"
 	"runtime"
 	"sync/atomic"
 	"time"
@@ -36,6 +37,9 @@ func (d Desktop) Video(ctx context.Context, q link.Quality, key *atomic.Bool, se
 	data := make([]byte, 8<<20)
 	lastInfo := ""
 	previous := time.Now()
+	reported := previous
+	var prepare, encode float64
+	samples := 0
 	for ctx.Err() == nil {
 		var force C.int
 		if key.Swap(false) {
@@ -51,9 +55,29 @@ func (d Desktop) Video(ctx context.Context, q link.Quality, key *atomic.Bool, se
 		if info := C.GoString(C.video_info(v)); info != lastInfo {
 			lastInfo = info
 			notify(info)
-			d.Status(info)
+			if d.Status != nil {
+				d.Status(info)
+			}
+			prepare, encode, samples = 0, 0, 0
+			reported = time.Now()
 		}
 		now := time.Now()
+		var ready, done C.double
+		C.video_timing(v, &ready, &done)
+		if ready >= 0 && done >= 0 {
+			prepare += float64(ready)
+			encode += float64(done)
+			samples++
+		}
+		if now.Sub(reported) >= time.Second {
+			times := "采集准备 — · 编码 —"
+			if samples > 0 {
+				times = fmt.Sprintf("采集准备 %.1f ms · 编码 %.1f ms", prepare/float64(samples), encode/float64(samples))
+			}
+			notify(lastInfo + "  |  " + times)
+			reported = now
+			prepare, encode, samples = 0, 0, 0
+		}
 		if err := send(data[:n], now.Sub(previous)); err != nil {
 			return err
 		}

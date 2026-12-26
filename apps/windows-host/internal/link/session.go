@@ -18,7 +18,7 @@ import (
 	"github.com/pion/webrtc/v4/pkg/media"
 )
 
-const lease = 1250 * time.Millisecond
+const lease = 1100 * time.Millisecond
 const channelName = "framedesk.v1"
 
 type session struct {
@@ -32,6 +32,7 @@ type session struct {
 	keyframe   atomic.Bool
 	allowInput bool
 	q          Quality
+	resize     chan Quality
 }
 
 // One ordered reliable channel. The bounded queue fails closed rather than
@@ -80,7 +81,7 @@ func (h *Host) negotiate(req offer, remote netip.Addr, input, audio bool) (ans a
 			pc.Close()
 		}
 	}()
-	s := &session{Host: h, pc: pc, q: req.Quality, allowInput: input, ready: make(chan *webrtc.DataChannel, 1), packets: make(chan []byte, 96)}
+	s := &session{Host: h, pc: pc, q: req.Quality, allowInput: input, ready: make(chan *webrtc.DataChannel, 1), packets: make(chan []byte, 96), resize: make(chan Quality, 1)}
 	pc.OnConnectionStateChange(func(state webrtc.PeerConnectionState) {
 		switch state {
 		case webrtc.PeerConnectionStateClosed, webrtc.PeerConnectionStateFailed, webrtc.PeerConnectionStateDisconnected:
@@ -215,8 +216,27 @@ func (s *session) sendFrames(notify func(string, string)) error {
 	// the previous frame's duration would introduce jitter after a static image.
 	p := rtp.NewPacketizer(1180, 96, 0, &codecs.H264Payloader{}, rtp.NewRandomSequencer(), 90000)
 	start := time.Now()
-	s.keyframe.Store(true)
-	return s.stream.Video(s.ctx, s.q, &s.keyframe, func(data []byte, _ time.Duration) error {
+	// Restart only the local video source at a frame boundary. The peer, audio,
+	// RTP sequence number, clock and cumulative statistics survive a resize.
+	restart := errors.New("restart video source")
+	current, previous := s.q, s.q
+	var switching, restoring bool
+	frame := func(data []byte, _ time.Duration) error {
+		if s.ctx.Err() != nil {
+			return s.ctx.Err()
+		}
+		if !switching {
+			select {
+			case q := <-s.resize:
+				if q != current {
+					previous, current = current, q
+					switching = true
+					return restart
+				}
+				notify("quality", "ok")
+			default:
+			}
+		}
 		timestamp := uint32(time.Since(start).Microseconds() * 90 / 1000)
 		for _, packet := range p.Packetize(data, 0) {
 			if s.ctx.Err() != nil {
@@ -227,8 +247,30 @@ func (s *session) sendFrames(notify func(string, string)) error {
 				return err
 			}
 		}
+		if switching {
+			if restoring {
+				notify("quality", "restored")
+			} else {
+				notify("quality", "ok")
+			}
+			switching, restoring = false, false
+		}
 		return nil
-	}, func(info string) { notify("media", info) })
+	}
+	for s.ctx.Err() == nil {
+		s.keyframe.Store(true)
+		err := s.stream.Video(s.ctx, current, &s.keyframe, frame, func(info string) { notify("media", info) })
+		if err == restart {
+			continue
+		}
+		if switching && !restoring && s.ctx.Err() == nil {
+			current = previous
+			restoring = true
+			continue
+		}
+		return err
+	}
+	return s.ctx.Err()
 }
 
 func (s *session) control(ch *webrtc.DataChannel) error {
@@ -254,8 +296,9 @@ func (s *session) control(ch *webrtc.DataChannel) error {
 			continue
 		}
 		var data struct {
-			Type string
-			Seq  uint64
+			Type    string
+			Seq     uint64
+			Quality Quality
 		}
 		if json.Unmarshal(b, &data) != nil {
 			return errors.New("控制消息格式错误")
@@ -269,6 +312,17 @@ func (s *session) control(ch *webrtc.DataChannel) error {
 			}
 		case "activate":
 			active = s.allowInput
+		case "quality":
+			if !data.Quality.valid() {
+				return errors.New("画质参数无效")
+			}
+			active = false
+			s.input.Release()
+			select {
+			case s.resize <- data.Quality:
+			default:
+				return errors.New("频繁切换画质，已断开")
+			}
 		case "pause":
 			active = false
 			s.input.Release()

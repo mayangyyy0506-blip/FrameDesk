@@ -15,6 +15,7 @@ import (
 // Only linked in go test. It never reads a screen or emits OS input.
 type loopProbe struct {
 	frame                             []byte
+	second                            []byte
 	received, releases, frames, sound atomic.Int32
 }
 
@@ -48,6 +49,13 @@ func (p *loopProbe) Audio(ctx context.Context, send func([]byte, time.Duration) 
 	}
 }
 func (p *loopProbe) Video(ctx context.Context, q Quality, force *atomic.Bool, send func([]byte, time.Duration) error, notify func(string)) error {
+	if q.Width == 3840 {
+		return fmt.Errorf("test source cannot encode requested size")
+	}
+	frame := p.frame
+	if q.Width == 1280 {
+		frame = p.second
+	}
 	tick := time.NewTicker(time.Second / 30)
 	defer tick.Stop()
 	notify("H.264 test source")
@@ -56,7 +64,7 @@ func (p *loopProbe) Video(ctx context.Context, q Quality, force *atomic.Bool, se
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-tick.C:
-			if err := send(p.frame, time.Second/30); err != nil {
+			if err := send(frame, time.Second/30); err != nil {
 				return err
 			}
 			p.frames.Add(1)
@@ -79,7 +87,11 @@ func TestNativePeer(t *testing.T) {
 	local := peers[0].Addr()
 	mode := os.Getenv("FRAMEDESK_MODE")
 	var approved atomic.Int32
-	p := &loopProbe{frame: data}
+	second, e := os.ReadFile(filepath.Join(dir, "second.h264"))
+	if e != nil {
+		t.Fatal(e)
+	}
+	p := &loopProbe{frame: data, second: second}
 	ui := UI{
 		Approve: func(peer, digits string) (bool, bool, bool) {
 			b, err := os.ReadFile(filepath.Join(dir, "digits"))

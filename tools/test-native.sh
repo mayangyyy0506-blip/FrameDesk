@@ -9,7 +9,7 @@ rtc="$PWD/.build/deps/WebRTC.xcframework/macos-x86_64_arm64"
 sed '/^func decode/,$d' tools/mac-media-probe.swift > "$dir/Source.swift"
 swiftc -swift-version 5 -target arm64-apple-macosx14.0 -F "$rtc" -framework WebRTC -Xlinker -rpath -Xlinker "$rtc" apps/mac-client/{Pairing,RemoteInput,VideoPlane,Session,Brand,Model,Home,Workspace}.swift "$dir/Source.swift" tests/mac/main.swift -o "$dir/client"
 "$dir/client" "$dir" prepare
-for mode in live wrong deny watch timeout; do
+for mode in live wrong deny watch timeout switch; do
 echo "Native test $mode"
 export FRAMEDESK_MODE="$mode"
 rm -f "$dir/invite" "$dir/digits" "$dir/ended"

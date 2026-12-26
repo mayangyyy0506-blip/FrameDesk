@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"framedesk/internal/desk"
 	"framedesk/internal/link"
 	"framedesk/media"
@@ -24,7 +25,8 @@ func main() {
 			active.Stop()
 		}
 	}
-	if err := desk.Run(link.Addresses(), start, stop); err != nil {
+	check := func(ctx context.Context) string { return link.LocalVideoCheck(ctx, media.Desktop{}) }
+	if err := desk.Run(link.Addresses(), start, stop, check); err != nil {
 		message, _ := windows.UTF16PtrFromString(err.Error())
 		title, _ := windows.UTF16PtrFromString("FrameDesk")
 		windows.MessageBox(0, message, title, 0x10)

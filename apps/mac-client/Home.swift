@@ -291,10 +291,10 @@ private struct Instructions: View {
         VStack(alignment:.leading,spacing:20){
             Heading(title:"连接指南",subtitle:"准备一台已登录的 Windows 10 或 11 x64 工作站，与 Mac 接入同一局域网。")
             VStack(spacing:19) {
-                step(1,"打开 FrameDesk-Host.exe","选中与 Mac 同一网段的地址，生成一次性邀请。仅在可信的专用网络中允许该应用通信。")
+                step(1,"打开 FrameDesk-Host.exe","可先运行“本机画面自检”。选中与 Mac 同一网段的地址，生成一次性邀请。仅允许在可信专用网络中通信。")
                 step(2,"输入邀请","将完整邀请粘贴到 Mac，或手动填入主机地址和 20 位配对码。邀请有效期为 5 分钟。")
                 step(3,"在工作站核对确认码","确认两个屏幕显示的字符完全一致，再勾选所需权限并批准。没有勾选键鼠时只能观看。")
-                step(4,"开始操作","画面出现后点击“接管键鼠”。任一端均可停止共享，Windows 急停快捷键为 Ctrl + Alt + F10。")
+                step(4,"开始操作","画面出现后点击“接管键鼠”。切换画质会暂停控制。两端均可断开，Windows 急停键为 Ctrl + Alt + F10。")
             }.panel()
             Text("若没有画面，请检查本地网络权限、Windows 专用网络防火墙和两台设备是否处于同一子网。暂不支持公网、登录桌面或无人值守。")
                 .font(.system(size:13)).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)

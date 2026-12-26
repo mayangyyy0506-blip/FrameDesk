@@ -18,6 +18,14 @@ struct Workspace: View {
             VStack(spacing:0){
                 bar
                 ScreenView(surface:session.surface).frame(maxWidth:.infinity,maxHeight:.infinity)
+                    .overlay(alignment:.top) {
+                        if session.switching || !session.qualityNote.isEmpty {
+                            Text(session.switching ? "正在切换画质，已暂停键鼠操作" : session.qualityNote)
+                                .foregroundColor(.white).padding(.vertical,8).padding(.horizontal,14)
+                                .background(.black.opacity(0.8),in:Capsule()).padding(.top,16)
+                                .allowsHitTesting(false)
+                        }
+                    }
                 if expanded {monitor}
                 if session.locked {
                     Text("相对鼠标已锁定    ·    按 Control + Option + Return 释放")
@@ -56,8 +64,22 @@ struct Workspace: View {
             if session.canControl {
                 Button(session.controlling ? "暂停控制":"接管键鼠"){
                     session.setControl(!session.controlling)
-                }.buttonStyle(.borderedProminent)
+                }.buttonStyle(.borderedProminent).disabled(session.switching)
             }else{Label("仅观看",systemImage:"eye")}
+            Menu {
+                Text("当前目标   \(session.quality.summary)")
+                Text("接收画面   \(Int(session.size.width)) × \(Int(session.size.height)) px")
+                Divider()
+                ForEach(Preset.allCases,id:\.self){preset in
+                    let q = preset == .custom ? model.options.custom : preset.quality
+                    Button("\(preset.rawValue)     \(q.summary)") {
+                        session.adjust(q)
+                    }.disabled(!q.valid || q==session.quality)
+                }
+                Divider()
+                Text("只改本次传输，切换后需重新接管键鼠")
+            }label:{Label("画质",systemImage:"slider.horizontal.3")}
+                .fixedSize().disabled(session.switching)
             Menu {
                 Picker("键位",selection:$model.options.mode){
                     ForEach(mappings.indices,id:\.self){idx in Text(mappings[idx]).tag(idx)}
@@ -110,7 +132,7 @@ struct Workspace: View {
             HStack {
                 Text("局域网直连   ·   "+session.mediaInfo)
                 Spacer()
-                Text(session.audioNote.isEmpty ? (session.canHear ? "Opus":"无音频") : "系统声音不可用")
+                Text(session.audioNote.isEmpty ? (session.canHear ? "Opus · \(m.audioPackets) 包":"无音频") : "系统声音不可用")
             }.foregroundColor(.white.opacity(0.75))
             HStack(spacing:12) {
                 cell("网络 RTT",m.rtt)

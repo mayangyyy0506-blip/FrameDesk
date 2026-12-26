@@ -92,3 +92,18 @@ func TestQuality(t *testing.T) {
 		}
 	}
 }
+
+func TestLocalVideoCheck(t *testing.T) {
+	p := &loopProbe{frame: []byte{1}}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if text := LocalVideoCheck(ctx, p); text != "已取消本机自检" {
+		t.Fatal(text)
+	}
+	if text := LocalVideoCheck(context.Background(), p); !strings.HasPrefix(text, "自检通过") || p.frames.Load() < 2 {
+		t.Fatal(text)
+	}
+	if p.sound.Load() != 0 || p.received.Load() != 0 {
+		t.Fatal("unexpected audio or input")
+	}
+}

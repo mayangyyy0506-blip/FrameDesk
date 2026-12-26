@@ -7,6 +7,7 @@ enum Stage { case preparing, approving, connecting, live, ended }
 struct Measurements {
     var rtt = "—", echo = "—", bitrate = "—", receive = "—", decoded = "—", shown = "—"
     var lost = "—", jitter = "—", decoding = "—", presenting = "—", dropped = "—"
+    var audioPackets = 0
 }
 
 private struct Counts {
@@ -32,7 +33,11 @@ final class Session: NSObject, ObservableObject {
     var onStage: ((Stage) -> Void)?
     let invite: Invitation
     let surface: Surface
-    private let quality: Quality
+    @Published private(set) var quality: Quality
+    @Published private(set) var switching = false
+    @Published private(set) var qualityNote = ""
+    private var requestQuality: Quality?
+    private var changedAt = 0.0
     private let audio: Bool
     private let factory: RTCPeerConnectionFactory
     private var pc: RTCPeerConnection?
@@ -68,6 +73,7 @@ final class Session: NSObject, ObservableObject {
             self.totalPresent += 1
             self.totalDisplay += max(0, delay)
             self.lastFrame = CACurrentMediaTime()
+            if self.switching && self.requestQuality == nil { self.switching = false }
             if self.size != size {
                 self.surface.input.videoSize = size
                 self.size = size
@@ -185,12 +191,22 @@ final class Session: NSObject, ObservableObject {
             surface.input.enabled = false
             controlling = false
             send(["type":"pause"])
-        } else if canControl && stage == .live {
+        } else if canControl && stage == .live && !switching {
             send(["type":"activate"])
             controlling = true
             surface.input.enabled = true
             surface.window?.makeFirstResponder(surface.input)
         }
+    }
+    func adjust(_ target: Quality) {
+        guard stage == .live, !switching, target.valid, target != quality else {return}
+        if controlling {setControl(false)}
+        qualityNote = ""
+        switching = true
+        changedAt = CACurrentMediaTime()
+        requestQuality = target
+        send(["type":"quality","quality":["Width":target.Width,"Height":target.Height,
+                                         "FPS":target.FPS,"Kbps":target.Kbps]])
     }
     func setLock(_ on: Bool) {
         guard controlling else {return}
@@ -230,7 +246,10 @@ final class Session: NSObject, ObservableObject {
         guard dc?.readyState == .open else {return}
         send(["type":"ping","seq":UInt64(now*1000000)])
         if lastEcho > 0 && now-lastEcho > 3 {finish("工作站没有响应");return}
-        if stage == .live && now-lastFrame > 3 && surface.window?.occlusionState.contains(.visible)==true {
+        if switching && now-changedAt > 20 {
+            finish("切换画质超时，请降低目标后重新连接");return
+        }
+        if stage == .live && !switching && now-lastFrame > 3 && surface.window?.occlusionState.contains(.visible)==true {
             if controlling {setControl(false)}
             if now-lastFrame > 10 {finish("画面已中断，已释放控制");return}
         }
@@ -254,6 +273,9 @@ final class Session: NSObject, ObservableObject {
             func num(_ key:String) -> Double? { (v[key] as? NSNumber)?.doubleValue }
             if stat.type == "candidate-pair", (v["state"] as? String) == "succeeded", let t = num("currentRoundTripTime") {
                 m.rtt = String(format:"%.1f ms",t*1000)
+            }
+            if stat.type == "inbound-rtp", (v["kind"] as? String) == "audio" {
+                m.audioPackets += Int(num("packetsReceived") ?? 0)
             }
             if stat.type == "inbound-rtp", (v["kind"] as? String) == "video" {
                 found = true
@@ -323,6 +345,17 @@ extension Session: RTCPeerConnectionDelegate, RTCDataChannelDelegate {
                 self.lastEcho = CACurrentMediaTime()
                 self.echo = String(format:"%.1f ms", (self.lastEcho - sent.doubleValue/1e6)*1000)
             case "media": self.mediaInfo = text
+            case "quality":
+                guard let requested = self.requestQuality else {return}
+                self.requestQuality = nil
+                if text == "ok" {self.quality = requested}
+                else {
+                    self.qualityNote = "新设置无法启动，已恢复之前的画质"
+                    let started = self.changedAt
+                    DispatchQueue.main.asyncAfter(deadline:.now()+5){[weak self] in
+                        if self?.changedAt == started {self?.qualityNote = ""}
+                    }
+                }
             case "audioError": self.audioNote = text;self.canHear = false
             case "error": self.finish(text)
             default:break
