@@ -272,10 +272,20 @@ func (s *Session) finish(reason string) {
 func (s *Session) run() {
 	var cfg webrtc.SettingEngine
 	cfg.SetNetworkTypes([]webrtc.NetworkType{webrtc.NetworkTypeUDP4})
+	cfg.SetICETimeouts(4*time.Second, 8*time.Second, 1*time.Second)
 	if addr, err := netip.ParseAddr(s.target.Host); err == nil && addr.IsLoopback() {
 		cfg.SetIncludeLoopbackCandidate(true)
 	}
-	api := webrtc.NewAPI(webrtc.WithSettingEngine(cfg))
+	var me webrtc.MediaEngine
+	_ = me.RegisterCodec(webrtc.RTPCodecParameters{
+		RTPCodecCapability: webrtc.RTPCodecCapability{
+			MimeType:    webrtc.MimeTypeH264,
+			ClockRate:   90000,
+			SDPFmtpLine: "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f",
+		},
+		PayloadType: 96,
+	}, webrtc.RTPCodecTypeVideo)
+	api := webrtc.NewAPI(webrtc.WithSettingEngine(cfg), webrtc.WithMediaEngine(&me))
 	pc, err := api.NewPeerConnection(webrtc.Configuration{})
 	if err != nil {
 		s.finish("WebRTC 初始化失败")

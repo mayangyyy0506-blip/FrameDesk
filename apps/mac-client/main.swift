@@ -13,7 +13,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
             backing:.buffered,defer:false)
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
-        window.title = "帧桥 FrameDesk"
+        window.title = "璐线"
         window.collectionBehavior = [.fullScreenPrimary]
         window.isReleasedWhenClosed = false
         window.delegate = self
@@ -49,11 +49,11 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
             root.submenu=sub
             return sub
         }
-        let app = group("帧桥")
-        app.addItem(withTitle:"关于帧桥",action:#selector(NSApplication.orderFrontStandardAboutPanel(_:)),keyEquivalent:"")
+        let app = group("璐线")
+        app.addItem(withTitle:"关于璐线",action:#selector(NSApplication.orderFrontStandardAboutPanel(_:)),keyEquivalent:"")
         app.addItem(.separator())
-        app.addItem(withTitle:"隐藏帧桥",action:#selector(NSApplication.hide(_:)),keyEquivalent:"h")
-        app.addItem(withTitle:"退出帧桥",action:#selector(NSApplication.terminate(_:)),keyEquivalent:"q")
+        app.addItem(withTitle:"隐藏璐线",action:#selector(NSApplication.hide(_:)),keyEquivalent:"h")
+        app.addItem(withTitle:"退出璐线",action:#selector(NSApplication.terminate(_:)),keyEquivalent:"q")
         let edit = group("编辑")
         for (name,selector,key) in [("撤销","undo:","z"),("剪切","cut:","x"),("复制","copy:","c"),("粘贴","paste:","v"),("全选","selectAll:","a")] {
             edit.addItem(withTitle:name,action:NSSelectorFromString(selector),keyEquivalent:key)

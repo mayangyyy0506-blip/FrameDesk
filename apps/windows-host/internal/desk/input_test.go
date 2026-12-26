@@ -28,7 +28,8 @@ func TestChordRelease(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	want := []nativeEvent{keyboard(56, 8), mouse(32, 0, 0, 0), mouse(64, 0, 0, 0), keyboard(56, 10)}
+	// Second button-down while already held self-heals by emitting up then down.
+	want := []nativeEvent{keyboard(56, 8), mouse(32, 0, 0, 0), mouse(64, 0, 0, 0), mouse(32, 0, 0, 0), mouse(64, 0, 0, 0), keyboard(56, 10)}
 	if !reflect.DeepEqual(got, want) || len(i.held) != 0 {
 		t.Fatal(got)
 	}

@@ -32,10 +32,45 @@ func fixture(_ width:Int,_ height:Int,_ name:String) throws {
     try data.write(to:folder.appendingPathComponent(name))
     print("Fixture",data.count)
 }
-if CommandLine.arguments.count>2 {
+if CommandLine.arguments.count>2 && CommandLine.arguments[2] == "prepare" {
     try fixture(640,360,"test.h264")
     try fixture(960,540,"second.h264")
     exit(0)
+}
+if CommandLine.arguments.count>2 && CommandLine.arguments[2] == "machost" {
+    let _ = NSApplication.shared
+    let _ = RTCInitializeSSL()
+    let store = TrustStore(directory: folder.appendingPathComponent("machost-state", isDirectory: true))
+    let host = MacHost(store: store)
+    host.headlessTestMode = true
+    var inputs = 0
+    host.onTestInput = { msg in
+        if msg["type"] as? String == "button" { inputs += 1 }
+    }
+    host.onReadyPort = { _ in
+        host.openInvite()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+            try! host.inviteString.write(to: folder.appendingPathComponent("mac-invite"), atomically: true, encoding: .utf8)
+        }
+    }
+    var approvedCount = 0
+    Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { _ in
+        if let pending = host.pendingApproval {
+            if let digits = try? String(contentsOf: folder.appendingPathComponent("win-digits"), encoding: .utf8),
+               digits == pending.digits {
+                approvedCount += 1
+                pending.resolve(true, false, pending.requestTrust, true)
+            }
+        }
+        if FileManager.default.fileExists(atPath: folder.appendingPathComponent("win2mac-done").path) {
+            print("MacHost test finished: approved=\(approvedCount) inputs=\(inputs) trusted=\(store.devices.count)")
+            host.stopListening()
+            exit((approvedCount == 1 && inputs >= 4 && store.devices.count == 1) ? 0 : 31)
+        }
+    }
+    host.startListening(ip: "127.0.0.1", port: 0)
+    DispatchQueue.main.asyncAfter(deadline: .now() + 25) { print("machost timeout"); exit(32) }
+    NSApplication.shared.run()
 }
 let app = NSApplication.shared
 let mode = ProcessInfo.processInfo.environment["FRAMEDESK_MODE"] ?? "live"

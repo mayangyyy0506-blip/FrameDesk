@@ -165,6 +165,12 @@ func Listen(ip string, store *trust.Store, ui UI, input Input, stream Media) (*H
 	return nil, errors.New("请选择已连接的局域网 IPv4 地址")
 }
 
+// ListenLoopback is for automated local integration tests (Win-to-Win peer testing).
+func ListenLoopback(store *trust.Store, ui UI, input Input, stream Media) (*Host, error) {
+	p := netip.PrefixFrom(netip.MustParseAddr("127.0.0.1"), 32)
+	return listen(p, 0, store, ui, input, stream)
+}
+
 func listen(p netip.Prefix, port int, store *trust.Store, ui UI, input Input, stream Media) (*Host, error) {
 	if store == nil {
 		return nil, errors.New("缺少设备身份存储")

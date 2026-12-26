@@ -32,6 +32,7 @@ private struct IncomingOffer: Decodable {
 final class MacHost: NSObject, ObservableObject {
     @Published private(set) var listening = false
     @Published private(set) var listeningIP = ""
+    @Published private(set) var listeningPort: UInt16 = 47988
     @Published private(set) var inviteString = ""
     @Published private(set) var invitePin = ""
     @Published private(set) var activePeer = ""
@@ -49,6 +50,9 @@ final class MacHost: NSObject, ObservableObject {
         didSet { injector.ctrlAsCommand = ctrlAsCommand }
     }
     var externalBusy: (() -> Bool)?
+    var headlessTestMode = false
+    var onTestInput: (([String: Any]) -> Void)?
+    var onReadyPort: ((UInt16) -> Void)?
 
     private let store: TrustStore
     private let netQueue = DispatchQueue(label: "framedesk.machost.net")
@@ -90,9 +94,18 @@ final class MacHost: NSObject, ObservableObject {
         sec_protocol_options_set_min_tls_protocol_version(tlsOpts.securityProtocolOptions, .TLSv13)
         let params = NWParameters(tls: tlsOpts)
         params.allowLocalEndpointReuse = true
-        params.requiredLocalEndpoint = NWEndpoint.hostPort(host: NWEndpoint.Host(ip), port: NWEndpoint.Port(rawValue: port)!)
+        if ip == "127.0.0.1" {
+            params.requiredLocalEndpoint = NWEndpoint.hostPort(host: NWEndpoint.Host(ip), port: port == 0 ? .any : NWEndpoint.Port(rawValue: port)!)
+        }
         do {
-            let ln = try NWListener(using: params)
+            let ln: NWListener
+            if ip == "127.0.0.1" {
+                ln = try NWListener(using: params)
+            } else if port == 0 {
+                ln = try NWListener(using: params)
+            } else {
+                ln = try NWListener(using: params, on: NWEndpoint.Port(rawValue: port)!)
+            }
             ln.stateUpdateHandler = { [weak self] state in
                 DispatchQueue.main.async {
                     guard let self else { return }
@@ -100,7 +113,9 @@ final class MacHost: NSObject, ObservableObject {
                     case .ready:
                         self.listening = true
                         self.listeningIP = ip
+                        self.listeningPort = ln.port?.rawValue ?? port
                         self.statusNote = "已就绪：已信任设备可直接免码连接本机"
+                        self.onReadyPort?(self.listeningPort)
                     case .failed(let err):
                         self.listening = false
                         self.statusNote = "监听失败：\(err.localizedDescription)"
@@ -132,7 +147,7 @@ final class MacHost: NSObject, ObservableObject {
         guard listening, !listeningIP.isEmpty, !certHash.isEmpty else { return }
         allowIncoming = true
         inviteUntil = Date().addingTimeInterval(300)
-        let full = "\(listeningIP):47988#\(certHash)"
+        let full = "\(listeningIP):\(listeningPort)#\(certHash)"
         let prefix = String(certHash.prefix(20))
         let formatted = stride(from: 0, to: 20, by: 5).map {
             String(prefix.dropFirst($0).prefix(5))
@@ -250,8 +265,9 @@ final class MacHost: NSObject, ObservableObject {
 
     private func remoteIP(_ conn: NWConnection) -> String {
         if case .hostPort(let host, _) = conn.endpoint {
-            let s = "\(host)"
-            if let pct = s.firstIndex(of: "%") { return String(s[..<pct]) }
+            var s = "\(host)"
+            if let pct = s.firstIndex(of: "%") { s = String(s[..<pct]) }
+            if s.hasPrefix("::ffff:") { s = String(s.dropFirst(7)) }
             return s
         }
         return ""
@@ -450,7 +466,9 @@ final class MacHost: NSObject, ObservableObject {
             let data = (try? JSONSerialization.data(withJSONObject: reply)) ?? Data()
             sendHTTP(conn, status: 200, body: data)
             DispatchQueue.main.async {
-                self.capture?.start()
+                if !self.headlessTestMode {
+                    self.capture?.start()
+                }
                 self.lastPing = CACurrentMediaTime()
                 self.leaseTimer?.invalidate()
                 self.leaseTimer = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { [weak self] _ in
@@ -540,7 +558,11 @@ extension MacHost: RTCPeerConnectionDelegate, RTCDataChannelDelegate {
                 self.stopActiveSession("主控端已断开")
             default:
                 if self.inputActive {
-                    self.injector.apply(msg)
+                    if self.headlessTestMode {
+                        self.onTestInput?(msg)
+                    } else {
+                        self.injector.apply(msg)
+                    }
                 }
             }
         }

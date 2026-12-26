@@ -25,3 +25,17 @@ rc=0
 wait "$server"
 if [[ $rc -ne 0 ]]; then exit "$rc"; fi
 done
+echo "Native test win2mac (Go Windows Client <-> Swift MacHost)"
+export FRAMEDESK_MAC_HOST_DIR="$dir"
+rm -rf "$dir/mac-invite" "$dir/win-digits" "$dir/win2mac-done" "$dir/machost-state" "$dir/win-client-state"
+"$dir/client" "$dir" machost &
+machost_pid=$!
+for ((i=0;i<200;i++)); do
+  if [[ -s "$dir/mac-invite" ]]; then break; fi
+  sleep .1
+done
+test -s "$dir/mac-invite"
+rc=0
+(cd apps/windows-host; go test -v -run '^TestWinToMacHost$' -count=1 ./internal/client) || rc=$?
+wait "$machost_pid" || rc=$?
+if [[ $rc -ne 0 ]]; then exit "$rc"; fi

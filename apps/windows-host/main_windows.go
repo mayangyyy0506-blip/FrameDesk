@@ -172,6 +172,6 @@ func main() {
 
 func alert(msg string) {
 	message, _ := windows.UTF16PtrFromString(msg)
-	title, _ := windows.UTF16PtrFromString("FrameDesk")
+	title, _ := windows.UTF16PtrFromString("璐线")
 	windows.MessageBox(0, message, title, 0x10)
 }

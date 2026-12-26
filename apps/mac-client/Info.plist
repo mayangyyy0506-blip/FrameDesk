@@ -2,19 +2,19 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-    <key>CFBundleIdentifier</key><string>local.framedesk.viewer</string>
-    <key>CFBundleName</key><string>FrameDesk</string>
-    <key>CFBundleDisplayName</key><string>帧桥 FrameDesk</string>
-    <key>CFBundleExecutable</key><string>FrameDesk</string>
+    <key>CFBundleIdentifier</key><string>local.luxian.app</string>
+    <key>CFBundleName</key><string>璐线</string>
+    <key>CFBundleDisplayName</key><string>璐线</string>
+    <key>CFBundleExecutable</key><string>LuXian</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleVersion</key><string>1</string>
     <key>CFBundleShortVersionString</key><string>0.1.0</string>
-    <key>CFBundleIconFile</key><string>FrameDesk.icns</string>
+    <key>CFBundleIconFile</key><string>LuXian.icns</string>
     <key>CFBundleDevelopmentRegion</key><string>zh_CN</string>
     <key>NSPrincipalClass</key><string>NSApplication</string>
     <key>LSMinimumSystemVersion</key><string>14.0</string>
     <key>NSHighResolutionCapable</key><true/>
     <key>NSLocalNetworkUsageDescription</key>
-    <string>帧桥需要在局域网内与已授权的设备互相连接，传输画面与键鼠控制。</string>
+    <string>璐线需要在局域网内与已授权的设备互相连接，传输画面与键鼠控制。</string>
 </dict>
 </plist>

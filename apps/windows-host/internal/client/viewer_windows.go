@@ -395,7 +395,7 @@ func RunViewerWindow(parent context.Context, target Target, store *trust.Store, 
 	}
 	registerClassW.Call(uintptr(unsafe.Pointer(&wc)))
 
-	title := fmt.Sprintf("帧桥 FrameDesk · 远程控制 %s", target.Endpoint())
+	title := fmt.Sprintf("璐线 · 远程控制 %s", target.Endpoint())
 	const style = 0x00CF0000 | 0x02000000 // WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN
 	hwnd, _, _ = createWindowExW.Call(0, uintptr(unsafe.Pointer(className)), uintptr(unsafe.Pointer(vWide(title))),
 		style, 0x80000000, 0x80000000, 1280, 800, 0, 0, inst, 0)

@@ -69,7 +69,17 @@ func DefaultDir() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(base, "FrameDesk"), nil
+	newDir := filepath.Join(base, "LuXian")
+	oldDir := filepath.Join(base, "FrameDesk")
+	newFile := filepath.Join(newDir, "trust.json")
+	oldFile := filepath.Join(oldDir, "trust.json")
+	if _, err := os.Stat(newFile); os.IsNotExist(err) {
+		if raw, err := os.ReadFile(oldFile); err == nil {
+			_ = os.MkdirAll(newDir, 0700)
+			_ = os.WriteFile(newFile, raw, 0600)
+		}
+	}
+	return newDir, nil
 }
 
 func Open(dir string) (*Store, error) {

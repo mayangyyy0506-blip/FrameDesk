@@ -1,14 +1,14 @@
-# 帧桥 FrameDesk · Mac 远程控制 Windows 动画工作站
+# 璐线（LuXian）· 跨平台局域网双向互控工作台
 
-**0.1.0 局域网测试版（alpha.3）**　Mac 与 Windows 已升级为**完全对等的一体化双向互控工作台**（支持 Mac 控 Windows 及 Windows 控 Mac）。包含鼠标单击/双击修复、多屏“超级屏”自动归拢与窗口位置恢复、零黑边全屏分辨率自适应、Windows 零驱动隐私黑幕、顶部正中 `0.35s` 防误触自动隐藏顶栏，以及首次核验后的**一次双向信任与免码直连**。无账号、会员或会话时长限制。
+**0.1.0 局域网测试版（alpha.4）**　软件已更名为 **璐线（LuXian）**，Mac 与 Windows 采用完全对等的一体化双向互控界面，支持 **Mac ↔ Windows** 以及 **Windows ↔ Windows** 互控。包含鼠标点击自愈防卡键修复、多屏“超级屏”自动归拢与窗口恢复、零黑边全屏分辨率自适应、Windows 零驱动隐私黑幕、顶部正中 `0.35s` 防误触自动隐藏顶栏，以及首次核验后的**一次双向信任与免码直连**（自动迁移旧版信任设备）。无账号、会员或会话时长限制。
 
 [连接与排障手册](docs/alpha.md) · [测试结果与未测项](validation/alpha.md) · [Mac 深色首页](validation/mac-home.png) · [浅色首页](validation/mac-home-light.png)
 
 ## 开始使用
 
-[下载 Windows x64 测试包](https://github.com/mayangyyy0506-blip/FrameDesk/releases/download/v0.1.0-alpha.3/FrameDesk-Windows-x64.zip) · [下载 Mac Apple Silicon 测试包](https://github.com/mayangyyy0506-blip/FrameDesk/releases/download/v0.1.0-alpha.3/FrameDesk-Mac-arm64.zip) · [发行说明与校验值](https://github.com/mayangyyy0506-blip/FrameDesk/releases/tag/v0.1.0-alpha.3)
+[下载 Windows x64 测试包（LuXian.exe）](https://github.com/mayangyyy0506-blip/FrameDesk/releases/download/v0.1.0-alpha.4/LuXian-Windows-x64.zip) · [下载 Mac Apple Silicon 测试包（璐线.app）](https://github.com/mayangyyy0506-blip/FrameDesk/releases/download/v0.1.0-alpha.4/LuXian-Mac-arm64.zip) · [发行说明与校验值](https://github.com/mayangyyy0506-blip/FrameDesk/releases/tag/v0.1.0-alpha.4)
 
-1. 在 Windows 运行 `FrameDesk-Host.exe`，在 Mac 运行 `FrameDesk.app`。两端界面完全对等，均可生成本机 20 位控制码并连接对方。
+1. 在 Windows 解压运行 `LuXian.exe`，在 Mac 解压运行 `璐线.app`（若之前开着旧版 `FrameDesk`，请先彻底退出旧版）。两端界面完全对等，均可生成本机 20 位控制码并连接对方。
 2. 首次配对时在被控端点击“生成本机控制码”，在主控端输入地址与控制码（或点“粘贴完整邀请”）并保持勾选“双向信任此设备”，核对两端四组确认码一致后批准。
 3. 进入画面后自动进入沉浸式全屏（MacBook 自动避开刘海，顶栏自动隐藏，鼠标停顶部正中 `0.35s` 滑出）、默认开启键鼠与单枚本机指针；连接 Windows 时自动归拢多屏、适配分辨率并开启零驱动隐私黑幕，断开自动还原原多屏拓扑与窗口位置。Windows 急停键 `Ctrl + Alt + F10`，全屏切换 `Ctrl + Option + F`（Windows `Ctrl + Alt + F`）。
 

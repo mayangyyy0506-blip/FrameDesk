@@ -43,7 +43,20 @@ final class TrustStore: ObservableObject {
         } else {
             let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
                 ?? FileManager.default.homeDirectoryForCurrentUser
-            dir = support.appendingPathComponent("FrameDesk", isDirectory: true)
+            dir = support.appendingPathComponent("LuXian", isDirectory: true)
+            let legacy = support.appendingPathComponent("FrameDesk", isDirectory: true)
+            let newTrust = dir.appendingPathComponent("trust.json")
+            let oldTrust = legacy.appendingPathComponent("trust.json")
+            if !FileManager.default.fileExists(atPath: newTrust.path),
+               FileManager.default.fileExists(atPath: oldTrust.path) {
+                try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+                try? FileManager.default.copyItem(at: oldTrust, to: newTrust)
+                let oldP12 = legacy.appendingPathComponent("host-tls.p12")
+                let newP12 = dir.appendingPathComponent("host-tls.p12")
+                if FileManager.default.fileExists(atPath: oldP12.path) {
+                    try? FileManager.default.copyItem(at: oldP12, to: newP12)
+                }
+            }
         }
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         self.fileURL = dir.appendingPathComponent("trust.json")

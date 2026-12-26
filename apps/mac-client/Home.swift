@@ -38,8 +38,8 @@ struct DeskRoot: View {
             HStack(spacing:12) {
                 Image(nsImage:Brand.logo)
                 VStack(alignment:.leading,spacing:2) {
-                    Text("帧桥").font(.system(size:21,weight:.bold))
-                    Text("FrameDesk").font(.system(size:12,weight:.medium,design:.rounded)).opacity(0.7)
+                    Text("璐线").font(.system(size:21,weight:.bold))
+                    Text("LuXian").font(.system(size:12,weight:.medium,design:.rounded)).opacity(0.7)
                 }
             }.padding(.leading,10).padding(.bottom,32)
             ForEach(Page.allCases,id:\.self) { item in
@@ -157,7 +157,7 @@ private struct ConnectionForm: View {
 
     var body: some View {
         VStack(alignment:.leading,spacing:18) {
-            Heading(title:"帧桥互控工作台",subtitle:"本机可生成控制码供对方控制，也可一键免码直连已信任设备（双端界面完全对等）。",network:true)
+            Heading(title:"璐线互控工作台",subtitle:"本机可生成控制码供对方控制，也可一键免码直连已信任设备（双端界面完全对等）。",network:true)
 
             // Active incoming control banner (single-direction exclusivity)
             if !model.host.activePeer.isEmpty {

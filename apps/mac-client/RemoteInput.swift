@@ -9,6 +9,14 @@ final class DeskWindow: NSWindow {
             input.keyUp(with:event)
             return
         }
+        // Guarantee mouse-up is never lost if the pointer drifted onto the
+        // toolbar or window border while dragging.
+        if [.leftMouseUp, .rightMouseUp, .otherMouseUp].contains(event.type),
+           let input = firstResponder as? RemoteInput, input.enabled, input.isButtonHeld {
+            super.sendEvent(event)
+            input.reconcileMouseButtons()
+            return
+        }
         super.sendEvent(event)
     }
 }
@@ -64,22 +72,44 @@ struct RemoteKeys {
         return Self.packet(scan, false)
     }
 
-    mutating func button(_ number: Int, down: Bool, middle: Bool) -> [String: Any]? {
-        guard (0...4).contains(number) else { return nil }
-        let target: Int
+    mutating func button(_ number: Int, down: Bool, middle: Bool) -> [[String: Any]] {
+        guard (0...4).contains(number) else { return [] }
+        var out: [[String: Any]] = []
         if down {
-            guard buttons[number] == nil else { return nil }
-            target = number == 0 && middle ? 2 : number
+            // Self-heal if a previous mouse-up was lost: release stale state before pressing again.
+            if let stale = buttons.removeValue(forKey: number) {
+                if !buttons.values.contains(stale) {
+                    out.append(["type":"button", "button":stale, "down":false])
+                }
+            }
+            let target = number == 0 && middle ? 2 : number
             let held = buttons.values.contains(target)
             buttons[number] = target
-            if held { return nil }
+            if !held {
+                out.append(["type":"button", "button":target, "down":true])
+            }
+            return out
         } else {
             // Fn can be released before the mouse button.
-            guard let saved = buttons.removeValue(forKey: number) else { return nil }
-            target = saved
-            if buttons.values.contains(target) { return nil }
+            guard let saved = buttons.removeValue(forKey: number) else { return [] }
+            if !buttons.values.contains(saved) {
+                out.append(["type":"button", "button":saved, "down":false])
+            }
+            return out
         }
-        return ["type":"button", "button":target, "down":down]
+    }
+
+    // Reconcile tracked button state against the OS live pressedMouseButtons bitmask.
+    mutating func reconcileButtons(pressedMask: Int) -> [[String: Any]] {
+        guard !buttons.isEmpty else { return [] }
+        var out: [[String: Any]] = []
+        let staleNumbers = buttons.keys.filter { (pressedMask & (1 << $0)) == 0 }
+        for number in staleNumbers.sorted() {
+            if let saved = buttons.removeValue(forKey: number), !buttons.values.contains(saved) {
+                out.append(["type":"button", "button":saved, "down":false])
+            }
+        }
+        return out
     }
 
     mutating func update(_ flags: NSEvent.ModifierFlags, commandAsControl: Bool,
@@ -144,6 +174,7 @@ final class RemoteInput: NSView, NSTextInputClient {
     var onTopCenterHover: ((Bool) -> Void)?
     var onToggleFullscreen: (() -> Void)?
     var fillMode = true
+    var isButtonHeld: Bool { state.dragging }
     private var inTopCenter = false
     var videoSize: CGSize = .zero {
         didSet { if oldValue != .zero && videoSize != oldValue { releaseAll() } }
@@ -385,8 +416,17 @@ final class RemoteInput: NSView, NSTextInputClient {
         }
     }
 
+    func reconcileMouseButtons() {
+        guard enabled, state.dragging else { return }
+        let mask = NSEvent.pressedMouseButtons
+        for packet in state.reconcileButtons(pressedMask: mask) {
+            send?(packet)
+        }
+    }
+
     private func motion(_ event: NSEvent) {
         updateTopCenterHover(event)
+        if state.dragging { reconcileMouseButtons() }
         if !active && enabled && NSApp.isActive && window?.isKeyWindow == true && !isHiddenOrHasHiddenAncestor {
             let p = convert(event.locationInWindow, from: nil)
             if bounds.contains(p) {
@@ -425,7 +465,16 @@ final class RemoteInput: NSView, NSTextInputClient {
     private func mouseButton(_ event: NSEvent, down: Bool) {
         if down && enabled {
             if window?.isKeyWindow == false { window?.makeKey() }
-            window?.makeFirstResponder(self)
+            if window?.firstResponder !== self { window?.makeFirstResponder(self) }
+        }
+        if !down && !active {
+            // Always release a held remote button even if focus/responder changed mid-click.
+            if enabled && state.dragging {
+                for packet in state.button(event.buttonNumber, down: false, middle: false) {
+                    send?(packet)
+                }
+            }
+            return
         }
         guard active else { return }
         var clickPoint: CGPoint?
@@ -437,8 +486,9 @@ final class RemoteInput: NSView, NSTextInputClient {
         }
         flush()
         modifiers(event.modifierFlags)
-        if var packet = state.button(event.buttonNumber, down: down,
-                                     middle: mode == 2 && event.modifierFlags.contains(.function)) {
+        let packets = state.button(event.buttonNumber, down: down,
+                                   middle: mode == 2 && event.modifierFlags.contains(.function))
+        for var packet in packets {
             if let clickPoint {
                 packet["x"] = clickPoint.x
                 packet["y"] = clickPoint.y

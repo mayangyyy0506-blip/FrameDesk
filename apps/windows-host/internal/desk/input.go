@@ -82,13 +82,20 @@ func (i *Input) transition(c control, down bool, moveTo *nativeEvent, send emitt
 			break
 		}
 	}
-	// Drop orphan key-ups and redundant button-downs. Repeated key-downs
-	// are intentional auto-repeat. Only skip locally held keyboard keys;
-	// never swallow remote mouse button clicks based on GetAsyncKeyState.
-	if !down && n < 0 || down && n >= 0 && !c.key || (c.key && down && n < 0 && localDown != nil && localDown(c)) {
+	// Drop orphan key-ups. Repeated key-downs are intentional auto-repeat.
+	// Only skip locally held keyboard keys; never drop remote mouse clicks.
+	// If a mouse button down arrives while already held (stale state from a lost up),
+	// self-heal by releasing first and pressing cleanly.
+	if !down && n < 0 {
+		return nil
+	}
+	if c.key && down && n < 0 && localDown != nil && localDown(c) {
 		return nil
 	}
 	var batch []nativeEvent
+	if !c.key && down && n >= 0 {
+		batch = append(batch, c.event(false))
+	}
 	if moveTo != nil {
 		batch = append(batch, *moveTo)
 	}

@@ -99,7 +99,7 @@ func Run(cb Callbacks) error {
 	const style = 0xca0000 | 0x02000000 // caption, system menu, minimize and clip children
 	bounds := w.rect(0, 0, width, height)
 	adjustRect.Call(uintptr(unsafe.Pointer(&bounds)), style, 0, 0)
-	hwnd, _, err := createWindow.Call(0, uintptr(unsafe.Pointer(wide("FrameDeskHost"))), uintptr(unsafe.Pointer(wide("帧桥  ·  FrameDesk"))), style,
+	hwnd, _, err := createWindow.Call(0, uintptr(unsafe.Pointer(wide("FrameDeskHost"))), uintptr(unsafe.Pointer(wide("璐线  ·  LuXian"))), style,
 		0x80000000, 0, uintptr(bounds.right-bounds.left), uintptr(bounds.bottom-bounds.top), 0, 0, w.instance, 0)
 	if hwnd == 0 {
 		return err
@@ -314,7 +314,7 @@ func (w *window) cancel() {
 func (w *window) command(id int) {
 	switch {
 	case w.state == idle && id == diagnose:
-		answer, _ := windows.MessageBox(windows.HWND(w.hwnd), wide("将采集并编码约 4 秒主屏幕画面，仅在内存中处理。不会连接网络、保存画面、采集声音或控制键鼠。是否开始？"), wide("帧桥 · 本机画面自检"), 0x124)
+		answer, _ := windows.MessageBox(windows.HWND(w.hwnd), wide("将采集并编码约 4 秒主屏幕画面，仅在内存中处理。不会连接网络、保存画面、采集声音或控制键鼠。是否开始？"), wide("璐线 · 本机画面自检"), 0x124)
 		if answer != 6 || w.state != idle {
 			return
 		}
@@ -497,8 +497,8 @@ func (w *window) paint(hwnd uintptr) {
 	// Left dark sidebar (symmetric with Mac)
 	w.fill(dc, w.sidebarBg, 0, 0, sideW, height)
 	w.fill(dc, w.brand, 24, 34, 6, 28)
-	w.label(dc, w.title, 0xffffff, 40, 26, 150, 38, "帧桥")
-	w.label(dc, w.small, 0xd0c4b8, 40, 60, 150, 22, "FrameDesk")
+	w.label(dc, w.title, 0xffffff, 40, 26, 150, 38, "璐线")
+	w.label(dc, w.small, 0xd0c4b8, 40, 60, 150, 22, "LuXian")
 	w.fill(dc, w.brand, 18, 108, sideW-36, 38)
 	w.label(dc, w.body, 0xffffff, 32, 114, 150, 26, "连接设备 · 互控")
 	w.label(dc, w.small, 0xc8beb5, 24, 168, sideW-40, 24, fmt.Sprintf("已信任设备：%d 台", len(w.trusted)))
@@ -515,7 +515,7 @@ func (w *window) paint(hwnd uintptr) {
 	sub := func(y int, msg string) { w.label(dc, w.body, ink, rx+18, y, rw-36, 28, msg) }
 	code := func(y int, msg string) { w.label(dc, w.code, accent, rx+18, y, rw-36, 44, msg) }
 
-	w.label(dc, w.title, ink, rx, 24, rw-150, 38, "帧桥互控工作台")
+	w.label(dc, w.title, ink, rx, 24, rw-150, 38, "璐线互控工作台")
 	w.label(dc, w.small, muted, rx, 62, rw, 22, "本机可生成控制码供对方控制，也可直接连接对方设备（Mac ↔ Windows 双端对等）。")
 
 	switch w.state {
