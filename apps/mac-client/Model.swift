@@ -1,7 +1,8 @@
 import SwiftUI
+import Combine
 
 enum Page: String, CaseIterable {
-    case home = "连接工作站", quality = "画面与声音", keys = "键盘与鼠标", help = "连接指南"
+    case home = "连接设备", quality = "画面与声音", keys = "键盘与鼠标", help = "连接指南"
     var symbol: String {
         switch self {
         case .home: return "display"
@@ -49,6 +50,7 @@ final class Model: ObservableObject {
     @Published var page = Page.home
     @Published var address = ""
     @Published var code = ""
+    @Published var requestMutualTrust = true
     @Published var notification = ""
     @Published var problem = false
     @Published var session: Session?
@@ -59,10 +61,17 @@ final class Model: ObservableObject {
         }
     }
     @Published var recent = UserDefaults.standard.stringArray(forKey:"recent") ?? []
-    init() {
+    let trustStore: TrustStore
+    private var trustObserver: AnyCancellable?
+
+    init(trustStore: TrustStore = TrustStore()) {
+        self.trustStore = trustStore
         if let data = UserDefaults.standard.data(forKey:"options"),
            let v = try? JSONDecoder().decode(Options.self,from:data),
            mappings.indices.contains(v.mode), v.custom.valid { options = v }
+        trustObserver = trustStore.objectWillChange.sink { [weak self] _ in
+            self?.objectWillChange.send()
+        }
     }
     func apply(_ input: RemoteInput) {
         input.mode = options.mode
@@ -79,7 +88,7 @@ final class Model: ObservableObject {
     func pasted() {
         guard let text = NSPasteboard.general.string(forType:.string),
               let invite = try? Invitation(address:text,code:"") else {
-            show("剪贴板中没有可用的完整邀请，请在 Windows 端点击“复制完整邀请”。",error:true)
+            show("剪贴板中没有可用的完整邀请，请在工作站点击“复制完整邀请”。",error:true)
             return
         }
         address = invite.endpoint
@@ -87,34 +96,69 @@ final class Model: ObservableObject {
         show("已粘贴邀请，请核对主机地址。")
     }
     func show(_ text:String,error:Bool=false) {problem = error; notification = text}
+
     func start() {
         guard session == nil else {return}
         guard options.quality.valid else {show("请先在画面设置中检查自定义参数。",error:true);return}
         do {
             let invite = try Invitation(address:address,code:code)
-            guard let connection = Session(invite:invite,quality:options.quality,audio:options.audio) else {
-                show("无法使用 Metal 显示画面。",error:true);return
-            }
-            apply(connection.surface.input)
-            connection.onStage = { [weak self, weak connection] stage in
-                guard let self, let connection, self.session === connection else {return}
-                if stage == .live {
-                    self.recent = Array(([invite.endpoint] + self.recent.filter{$0 != invite.endpoint}).prefix(4))
-                    UserDefaults.standard.set(self.recent,forKey:"recent")
-                } else if stage == .ended {
-                    self.session = nil
-                    self.page = .home
-                    self.code = ""
-                    self.show(connection.reason.isEmpty ? "已断开连接" : connection.reason,error:!connection.reason.isEmpty)
-                }
-            }
-            session = connection
-            show("")
+            launch(target: .invite(invite, requestTrust: requestMutualTrust))
             address = invite.endpoint
             code = ""
-            connection.start()
-        } catch {show(error.localizedDescription,error:true)}
+        } catch { show(error.localizedDescription,error:true) }
     }
+
+    func connectTrusted(_ device: TrustedDevice) {
+        guard session == nil else {return}
+        guard options.quality.valid else {show("请先在画面设置中检查自定义参数。",error:true);return}
+        do {
+            let ep = try EndpointAddress(device.endpoint)
+            launch(target: .trusted(device, ep))
+        } catch {
+            show("已信任设备的地址无效，请更新该设备的局域网地址。", error: true)
+        }
+    }
+
+    func updateTrustedAddress(_ device: TrustedDevice, address raw: String) -> Bool {
+        do {
+            let ep = try EndpointAddress(raw)
+            trustStore.updateEndpoint(pubKey: device.pubKey, endpoint: ep.endpoint)
+            show("已更新 \(device.name) 的地址为 \(ep.endpoint)（身份仍由设备公钥校验）。")
+            return true
+        } catch {
+            show(error.localizedDescription, error: true)
+            return false
+        }
+    }
+
+    func revokeTrusted(_ device: TrustedDevice) {
+        trustStore.revoke(pubKey: device.pubKey)
+        show("已撤销对 \(device.name) 的信任，下次连接需重新输入控制码。")
+    }
+
+    private func launch(target: ConnectTarget) {
+        guard let connection = Session(target: target, store: trustStore, quality: options.quality, audio: options.audio) else {
+            show("无法使用 Metal 显示画面。", error: true)
+            return
+        }
+        apply(connection.surface.input)
+        connection.onStage = { [weak self, weak connection] stage in
+            guard let self, let connection, self.session === connection else { return }
+            if stage == .live {
+                self.recent = Array(([target.endpoint] + self.recent.filter { $0 != target.endpoint }).prefix(4))
+                UserDefaults.standard.set(self.recent, forKey: "recent")
+            } else if stage == .ended {
+                self.session = nil
+                self.page = .home
+                self.code = ""
+                self.show(connection.reason.isEmpty ? "已断开连接" : connection.reason, error: !connection.reason.isEmpty)
+            }
+        }
+        session = connection
+        show("")
+        connection.start()
+    }
+
     func forget() {
         recent = []
         UserDefaults.standard.removeObject(forKey:"recent")

@@ -25,7 +25,7 @@ import (
 
 type Desktop struct{ Status func(string) }
 
-func (d Desktop) Video(ctx context.Context, q link.Quality, key *atomic.Bool, send func([]byte, time.Duration) error, notify func(string)) error {
+func (d Desktop) Video(ctx context.Context, q link.Quality, key, cursor *atomic.Bool, send func([]byte, time.Duration) error, notify func(string)) error {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	var msg [256]C.char
@@ -45,7 +45,11 @@ func (d Desktop) Video(ctx context.Context, q link.Quality, key *atomic.Bool, se
 		if key.Swap(false) {
 			force = 1
 		}
-		n := int(C.video_read(v, (*C.uchar)(unsafe.Pointer(&data[0])), C.int(len(data)), force))
+		var draw C.int = 1
+		if cursor != nil && !cursor.Load() {
+			draw = 0
+		}
+		n := int(C.video_read(v, (*C.uchar)(unsafe.Pointer(&data[0])), C.int(len(data)), force, draw))
 		if n < 0 {
 			return errors.New("桌面采集中断 · " + C.GoString(C.video_error(v)))
 		}

@@ -1,16 +1,16 @@
 # 帧桥 FrameDesk · Mac 远程控制 Windows 动画工作站
 
-**0.1.0 局域网测试版**　已构建 Apple Silicon Mac 主控端和 Windows x64 被控端。Mac 已运行，本机 WebRTC 互通及异常路径已测试。尚未在实际 Windows 工作站上完成采集、输入、音频和延迟验收。当前限同一可信子网、已解锁桌面和单主屏，需逐次批准。无账号、会员或会话时长限制。
+**0.1.0 局域网测试版（alpha.2）**　已构建 Apple Silicon Mac 主控端和 Windows x64 被控端。支持首次控制码核验后的**一次双向信任与免码直连**、进入画面**默认接管键鼠**、**本机单光标零延迟主导**以及翻转坐标修复。当前限同一可信子网、已解锁桌面和单主屏。无账号、会员或会话时长限制。
 
 [连接与排障手册](docs/alpha.md) · [测试结果与未测项](validation/alpha.md) · [Mac 深色首页](validation/mac-home.png) · [浅色首页](validation/mac-home-light.png)
 
 ## 开始使用
 
-[下载 Windows x64 测试包](https://github.com/mayangyyy0506-blip/FrameDesk/releases/download/v0.1.0-alpha.1/FrameDesk-Windows-x64.zip) · [下载 Mac Apple Silicon 测试包](https://github.com/mayangyyy0506-blip/FrameDesk/releases/download/v0.1.0-alpha.1/FrameDesk-Mac-arm64.zip) · [发行说明与校验值](https://github.com/mayangyyy0506-blip/FrameDesk/releases/tag/v0.1.0-alpha.1)
+[下载 Windows x64 测试包](https://github.com/mayangyyy0506-blip/FrameDesk/releases/download/v0.1.0-alpha.2/FrameDesk-Windows-x64.zip) · [下载 Mac Apple Silicon 测试包](https://github.com/mayangyyy0506-blip/FrameDesk/releases/download/v0.1.0-alpha.2/FrameDesk-Mac-arm64.zip) · [发行说明与校验值](https://github.com/mayangyyy0506-blip/FrameDesk/releases/tag/v0.1.0-alpha.2)
 
-1. 在 Windows 工作站解压 `FrameDesk-Windows-x64.zip`，运行 `FrameDesk-Host.exe`。可先点“本机画面自检”，再选择与 Mac 同网段的地址并生成一次性邀请。
-2. 在 Mac 解压并打开 `FrameDesk.app`，填入主机地址和 20 位配对码，点击“发起连接”。只在两端四组确认码完全一致且申请由本人发起时，在 Windows 上批准。按需勾选键鼠及系统声音。
-3. 画面出现后点击“接管键鼠”。相对鼠标用 Control + Option + Return 释放。任一端可断开，Windows 急停键为 Ctrl + Alt + F10，以主机提示为准。
+1. 在 Windows 工作站解压 `FrameDesk-Windows-x64.zip`，运行 `FrameDesk-Host.exe`。启动后自动进入就绪态；首次配对新设备时点击“生成配对控制码”。
+2. 在 Mac 解压并打开 `FrameDesk.app`，填入主机地址和 20 位控制码并保持勾选“首次核验后双向信任此设备”，点击“发起连接”。核对两端四组确认码一致后，在 Windows 勾选键鼠、声音及双向信任并批准。
+3. 进入画面后若已获键鼠许可即默认可直接操作（单枚本机指针零延迟跟手），随时可点击“暂停控制”或“断开”。之后重启软件无需再输控制码，在 Mac 首页“已信任设备”点“直连”即可进入，两端均可随时一键撤销信任。Windows 急停键为 Ctrl + Alt + F10。
 
 Mac 应用使用本地临时签名，Windows 程序未做发行签名。源码仓库不包含编译产物。可在 Apple Silicon Mac 上运行 `./tools/build.sh` 重建，运行 `./tools/test.sh` 复测。详见[构建说明](docs/alpha.md#从源码构建)。
 

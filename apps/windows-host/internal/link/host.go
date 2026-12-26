@@ -2,20 +2,14 @@ package link
 
 import (
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
 	"crypto/rand"
-	"crypto/sha256"
 	"crypto/tls"
-	"crypto/x509"
-	"crypto/x509/pkix"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log"
-	"math/big"
 	"net"
 	"net/http"
 	"net/netip"
@@ -23,6 +17,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"framedesk/internal/trust"
 )
 
 const Port = 47988
@@ -33,15 +29,50 @@ func (q Quality) valid() bool {
 	return q.Width >= 320 && q.Height >= 180 && q.Width <= 16384 && q.Height <= 16384 && int64(q.Width)*int64(q.Height) <= 67108864 && q.FPS >= 1 && q.FPS <= 240 && q.Kbps >= 250 && q.Kbps <= 500000
 }
 
-type offer struct {
-	Version int
-	SDP     string
-	Quality Quality
-	Audio   bool
+type challengeResponse struct {
+	Nonce      string
+	DeviceID   string
+	DeviceName string
+	DevicePub  string
+	Sig        string
 }
+
+type offer struct {
+	Version    int
+	Mode       string // "invite" or "trusted"
+	Nonce      string
+	SDP        string
+	Quality    Quality
+	Audio      bool
+	DeviceName string
+	DevicePub  string
+	Signature  string
+	Trust      bool
+}
+
 type answer struct {
-	SDP          string
-	Input, Audio bool
+	SDP        string
+	Input      bool
+	Audio      bool
+	Trusted    bool
+	DeviceID   string
+	DeviceName string
+	DevicePub  string
+}
+
+type ApprovalRequest struct {
+	PeerIP       string
+	PeerName     string
+	PeerID       string
+	Digits       string
+	RequestTrust bool
+}
+
+type ApprovalResult struct {
+	Input bool
+	Audio bool
+	Trust bool
+	OK    bool
 }
 
 type Input interface {
@@ -49,26 +80,35 @@ type Input interface {
 	Release()
 }
 type Media interface {
-	Video(context.Context, Quality, *atomic.Bool, func([]byte, time.Duration) error, func(string)) error
+	Video(context.Context, Quality, *atomic.Bool, *atomic.Bool, func([]byte, time.Duration) error, func(string)) error
 	Audio(context.Context, func([]byte, time.Duration) error) error
 }
 type UI struct {
-	Approve   func(peer, digits string) (input, audio, ok bool)
-	Connected func(info string)
+	Approve        func(ApprovalRequest) ApprovalResult
+	Connected      func(info string)
+	SessionEnded   func(reason string)
+	TrustedChanged func()
 }
+
 type Host struct {
 	addr     netip.Addr
 	prefix   netip.Prefix
 	listener net.Listener
+	store    *trust.Store
+	certHash string
 	ctx      context.Context
 	cancel   context.CancelCauseFunc
-	claimed  atomic.Bool
 	ui       UI
 	input    Input
 	stream   Media
-	mu       sync.Mutex
-	running  sync.WaitGroup
-	shutting bool
+
+	mu           sync.Mutex
+	running      sync.WaitGroup
+	shutting     bool
+	inviteUntil  time.Time
+	nonces       map[string]time.Time
+	sessionBusy  bool
+	sessionStop  context.CancelCauseFunc
 }
 
 func Addresses() []string {
@@ -78,6 +118,7 @@ func Addresses() []string {
 	}
 	return list
 }
+
 func interfaces() []netip.Prefix {
 	var result []netip.Prefix
 	faces, _ := net.Interfaces()
@@ -95,51 +136,97 @@ func interfaces() []netip.Prefix {
 	}
 	return result
 }
-func Listen(ip string, ui UI, input Input, stream Media) (*Host, string, error) {
+
+func Listen(ip string, store *trust.Store, ui UI, input Input, stream Media) (*Host, error) {
 	for _, p := range interfaces() {
 		if p.Addr().String() == ip {
-			return listen(p, Port, ui, input, stream)
+			return listen(p, Port, store, ui, input, stream)
 		}
 	}
-	return nil, "", errors.New("请选择已连接的局域网 IPv4 地址")
+	return nil, errors.New("请选择已连接的局域网 IPv4 地址")
 }
 
-func listen(p netip.Prefix, port int, ui UI, input Input, stream Media) (*Host, string, error) {
-	key, e := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if e != nil {
-		return nil, "", e
+func listen(p netip.Prefix, port int, store *trust.Store, ui UI, input Input, stream Media) (*Host, error) {
+	if store == nil {
+		return nil, errors.New("缺少设备身份存储")
 	}
-	serial, e := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
-	if e != nil {
-		return nil, "", e
+	cert, certHash := store.TLSCertificate()
+	cfg := &tls.Config{
+		MinVersion:             tls.VersionTLS13,
+		SessionTicketsDisabled: true,
+		Certificates:           []tls.Certificate{cert},
 	}
-	now := time.Now()
-	leaf := &x509.Certificate{SerialNumber: serial, Subject: pkix.Name{CommonName: "FrameDesk LAN"}, IPAddresses: []net.IP{p.Addr().AsSlice()},
-		NotBefore: now.Add(-time.Minute), NotAfter: now.Add(10 * time.Minute), KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
-	der, e := x509.CreateCertificate(rand.Reader, leaf, leaf, &key.PublicKey, key)
-	if e != nil {
-		return nil, "", e
-	}
-	cfg := &tls.Config{MinVersion: tls.VersionTLS13, SessionTicketsDisabled: true, Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}}}
 	ln, e := tls.Listen("tcp4", fmt.Sprintf("%s:%d", p.Addr(), port), cfg)
 	if e != nil {
-		return nil, "", e
+		return nil, e
 	}
 	ctx, cancel := context.WithCancelCause(context.Background())
-	h := &Host{addr: p.Addr(), prefix: p, listener: ln, ctx: ctx, cancel: cancel, ui: ui, input: input, stream: stream}
-	return h, fmt.Sprintf("%s#%x", ln.Addr(), sha256.Sum256(der)), nil
+	h := &Host{
+		addr:     p.Addr(),
+		prefix:   p,
+		listener: ln,
+		store:    store,
+		certHash: certHash,
+		ctx:      ctx,
+		cancel:   cancel,
+		ui:       ui,
+		input:    input,
+		stream:   stream,
+		nonces:   make(map[string]time.Time),
+	}
+	return h, nil
 }
 
-func (h *Host) Stop() { h.cancel(errors.New("已停止共享")) }
+func (h *Host) Addr() string { return h.listener.Addr().String() }
+
+// OpenInvite activates a 5-minute pairing window for new devices and returns
+// the invitation string ("ip:port#certHash").
+func (h *Host) OpenInvite() string {
+	h.mu.Lock()
+	h.inviteUntil = time.Now().Add(5 * time.Minute)
+	h.mu.Unlock()
+	return fmt.Sprintf("%s#%s", h.listener.Addr(), h.certHash)
+}
+
+func (h *Host) CloseInvite() {
+	h.mu.Lock()
+	h.inviteUntil = time.Time{}
+	h.mu.Unlock()
+}
+
+func (h *Host) InviteActive() bool {
+	h.mu.Lock()
+	active := time.Now().Before(h.inviteUntil)
+	h.mu.Unlock()
+	return active
+}
+
+// StopSession ends only the active streaming session and returns to ready state.
+func (h *Host) StopSession() {
+	h.mu.Lock()
+	stop := h.sessionStop
+	h.mu.Unlock()
+	if stop != nil {
+		stop(errors.New("已停止共享"))
+	}
+}
+
+// Stop shuts down the entire listener and any active session.
+func (h *Host) Stop() {
+	h.StopSession()
+	h.cancel(errors.New("已停止服务"))
+}
+
 func (h *Host) Serve() string {
-	s := &http.Server{Handler: h, ReadTimeout: 8 * time.Second, ReadHeaderTimeout: 4 * time.Second, WriteTimeout: 65 * time.Second, MaxHeaderBytes: 4096, ErrorLog: log.New(io.Discard, "", 0)}
+	s := &http.Server{
+		Handler:           h,
+		ReadTimeout:       8 * time.Second,
+		ReadHeaderTimeout: 4 * time.Second,
+		WriteTimeout:      65 * time.Second,
+		MaxHeaderBytes:    4096,
+		ErrorLog:          log.New(io.Discard, "", 0),
+	}
 	s.SetKeepAlivesEnabled(false)
-	timer := time.AfterFunc(5*time.Minute, func() {
-		if h.claimed.CompareAndSwap(false, true) {
-			h.cancel(errors.New("邀请已过期，请重新开始"))
-		}
-	})
-	defer timer.Stop()
 	go func() {
 		err := s.Serve(h.listener)
 		if err != nil && !errors.Is(err, http.ErrServerClosed) && !errors.Is(err, net.ErrClosed) {
@@ -149,7 +236,11 @@ func (h *Host) Serve() string {
 	<-h.ctx.Done()
 	h.mu.Lock()
 	h.shutting = true
+	stop := h.sessionStop
 	h.mu.Unlock()
+	if stop != nil {
+		stop(context.Cause(h.ctx))
+	}
 	s.Close()
 	h.listener.Close()
 	h.running.Wait()
@@ -157,7 +248,7 @@ func (h *Host) Serve() string {
 }
 
 // All SDP media sections must use the same SHA-256 DTLS certificate.
-func compareCode(sdp string) (string, error) {
+func compareCode(sdp string) (digits, full string, err error) {
 	var fp string
 	for _, l := range strings.Split(sdp, "\n") {
 		l = strings.TrimSpace(l)
@@ -166,19 +257,75 @@ func compareCode(sdp string) (string, error) {
 		}
 		f := strings.Fields(l)
 		if len(f) != 2 || !strings.EqualFold(f[0], "a=fingerprint:sha-256") {
-			return "", errors.New("fingerprint type")
+			return "", "", errors.New("fingerprint type")
 		}
 		sum := strings.ToUpper(strings.ReplaceAll(f[1], ":", ""))
 		b, err := hex.DecodeString(sum)
 		if err != nil || len(b) != 32 || (fp != "" && fp != sum) {
-			return "", errors.New("fingerprint mismatch")
+			return "", "", errors.New("fingerprint mismatch")
 		}
 		fp = sum
 	}
 	if fp == "" {
-		return "", errors.New("missing fingerprint")
+		return "", "", errors.New("missing fingerprint")
 	}
-	return strings.Join([]string{fp[:4], fp[4:8], fp[8:12], fp[12:16]}, " "), nil
+	return strings.Join([]string{fp[:4], fp[4:8], fp[8:12], fp[12:16]}, " "), fp, nil
+}
+
+func (h *Host) issueNonce() (string, error) {
+	var buf [32]byte
+	if _, err := rand.Read(buf[:]); err != nil {
+		return "", err
+	}
+	nonce := hex.EncodeToString(buf[:])
+	now := time.Now()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.nonces == nil {
+		h.nonces = make(map[string]time.Time)
+	}
+	for k, exp := range h.nonces {
+		if now.After(exp) {
+			delete(h.nonces, k)
+		}
+	}
+	if len(h.nonces) >= 64 {
+		// Evict oldest-expiring entry to stay bounded under burst traffic.
+		var oldestKey string
+		var oldestExp time.Time
+		for k, exp := range h.nonces {
+			if oldestKey == "" || exp.Before(oldestExp) {
+				oldestKey, oldestExp = k, exp
+			}
+		}
+		if oldestKey != "" {
+			delete(h.nonces, oldestKey)
+		}
+	}
+	h.nonces[nonce] = now.Add(30 * time.Second)
+	return nonce, nil
+}
+
+func (h *Host) consumeNonce(nonce string) bool {
+	if len(nonce) != 64 {
+		return false
+	}
+	now := time.Now()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	exp, ok := h.nonces[nonce]
+	if !ok {
+		return false
+	}
+	delete(h.nonces, nonce)
+	return !now.After(exp)
+}
+
+func writeJSONError(w http.ResponseWriter, status int, code string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(map[string]string{"error": code})
+	_ = http.NewResponseController(w).Flush()
 }
 
 func (h *Host) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -193,47 +340,161 @@ func (h *Host) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer h.running.Done()
 	w.Header().Set("Cache-Control", "no-store")
 	ap, err := netip.ParseAddrPort(r.RemoteAddr)
-	if err != nil || !h.prefix.Contains(ap.Addr()) || (!ap.Addr().IsPrivate() && !h.addr.IsLoopback()) || r.TLS == nil || r.Method != "POST" || r.URL.Path != "/pair" || r.Header.Get("Origin") != "" || r.Header.Get("Content-Type") != "application/json" {
+	if err != nil || !h.prefix.Contains(ap.Addr()) || (!ap.Addr().IsPrivate() && !h.addr.IsLoopback()) || r.TLS == nil || r.Method != "POST" || r.Header.Get("Origin") != "" || r.Header.Get("Content-Type") != "application/json" {
 		w.WriteHeader(403)
 		return
 	}
-	var req offer
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 96<<10))
-	if dec.Decode(&req) != nil || dec.Decode(new(any)) != io.EOF || req.Version != 1 || !req.Quality.valid() {
-		w.WriteHeader(400)
-		return
+	switch r.URL.Path {
+	case "/challenge":
+		h.handleChallenge(w)
+	case "/pair":
+		h.handlePair(w, r, ap.Addr())
+	default:
+		w.WriteHeader(404)
 	}
-	digits, err := compareCode(req.SDP)
+}
+
+func (h *Host) handleChallenge(w http.ResponseWriter) {
+	nonce, err := h.issueNonce()
 	if err != nil {
-		w.WriteHeader(400)
+		w.WriteHeader(500)
 		return
 	}
-	if !h.claimed.CompareAndSwap(false, true) {
-		w.WriteHeader(409)
-		return
-	}
-	// Stop accepting new TCP connections as soon as one invite is claimed.
-	// The currently accepted socket stays alive to send the answer.
-	_ = h.listener.Close()
-	input, audio, ok := h.ui.Approve(ap.Addr().String(), digits)
-	if !ok || h.ctx.Err() != nil || r.Context().Err() != nil {
-		w.WriteHeader(403)
-		_ = http.NewResponseController(w).Flush()
-		h.cancel(errors.New("未授权或申请已取消"))
-		return
-	}
-	a, run, err := h.negotiate(req, ap.Addr(), input, audio && req.Audio)
-	if err != nil {
-		w.WriteHeader(422)
-		_ = http.NewResponseController(w).Flush()
-		h.cancel(fmt.Errorf("协商失败 · %w", err))
-		return
+	resp := challengeResponse{
+		Nonce:      nonce,
+		DeviceID:   h.store.DeviceID(),
+		DeviceName: h.store.DeviceName(),
+		DevicePub:  h.store.PublicKeyHex(),
+		Sig:        h.store.SignHostChallenge(nonce, h.certHash),
 	}
 	w.Header().Set("Content-Type", "application/json")
-	if err := json.NewEncoder(w).Encode(a); err != nil || http.NewResponseController(w).Flush() != nil {
-		h.cancel(errors.New("对端已离开"))
+	_ = json.NewEncoder(w).Encode(resp)
+}
+
+func (h *Host) handlePair(w http.ResponseWriter, r *http.Request, remote netip.Addr) {
+	var req offer
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 96<<10))
+	if dec.Decode(&req) != nil || dec.Decode(new(any)) != io.EOF || req.Version != 2 || !req.Quality.valid() {
+		w.WriteHeader(400)
+		return
 	}
-	// The driver owns the peer until teardown, even if sending the answer failed.
+	digits, fullFP, err := compareCode(req.SDP)
+	if err != nil {
+		w.WriteHeader(400)
+		return
+	}
+	if !h.consumeNonce(req.Nonce) {
+		writeJSONError(w, 403, "invalid_nonce")
+		return
+	}
+	if !trust.VerifyClientPair(req.DevicePub, req.Nonce, h.certHash, fullFP, req.Signature) {
+		writeJSONError(w, 403, "bad_signature")
+		return
+	}
+
+	h.mu.Lock()
+	if h.sessionBusy {
+		h.mu.Unlock()
+		writeJSONError(w, 409, "busy")
+		return
+	}
+	h.sessionBusy = true
+	h.mu.Unlock()
+
+	transferred := false
+	defer func() {
+		if !transferred {
+			h.mu.Lock()
+			h.sessionBusy = false
+			h.sessionStop = nil
+			h.mu.Unlock()
+		}
+	}()
+
+	var allowInput, allowAudio, mutualGranted bool
+	peerLabel := strings.TrimSpace(req.DeviceName)
+	if peerLabel == "" {
+		peerLabel = remote.String()
+	}
+
+	if peer, ok := h.store.Get(req.DevicePub); ok {
+		allowInput = peer.AllowInput
+		allowAudio = peer.AllowAudio && req.Audio
+		mutualGranted = peer.Mutual
+		_ = h.store.Touch(req.DevicePub, req.DeviceName, remote.String())
+		if h.ui.TrustedChanged != nil {
+			h.ui.TrustedChanged()
+		}
+		peerLabel = "已信任 · " + peerLabel
+	} else {
+		if req.Mode == "trusted" {
+			writeJSONError(w, 403, "untrusted")
+			return
+		}
+		if req.Mode != "invite" || !h.InviteActive() {
+			writeJSONError(w, 403, "invite_closed")
+			return
+		}
+		if h.ui.Approve == nil {
+			writeJSONError(w, 403, "denied")
+			return
+		}
+		res := h.ui.Approve(ApprovalRequest{
+			PeerIP:       remote.String(),
+			PeerName:     peerLabel,
+			PeerID:       trust.Fingerprint(req.DevicePub),
+			Digits:       digits,
+			RequestTrust: req.Trust,
+		})
+		if !res.OK || h.ctx.Err() != nil || r.Context().Err() != nil {
+			writeJSONError(w, 403, "denied")
+			return
+		}
+		h.CloseInvite()
+		allowInput = res.Input
+		allowAudio = res.Audio && req.Audio
+		if req.Trust && res.Trust {
+			mutualGranted = true
+			_ = h.store.Trust(trust.Peer{
+				PubKey:     req.DevicePub,
+				Name:       peerLabel,
+				AllowInput: res.Input,
+				AllowAudio: res.Audio,
+				Mutual:     true,
+				LastAddr:   remote.String(),
+			})
+			if h.ui.TrustedChanged != nil {
+				h.ui.TrustedChanged()
+			}
+		}
+	}
+
+	sessCtx, sessCancel := context.WithCancelCause(h.ctx)
+	h.mu.Lock()
+	h.sessionStop = sessCancel
+	h.mu.Unlock()
+
+	a, run, err := h.negotiate(sessCtx, sessCancel, req, remote, allowInput, allowAudio, mutualGranted, peerLabel)
+	if err != nil {
+		sessCancel(err)
+		writeJSONError(w, 422, "negotiate")
+		return
+	}
+	transferred = true
+	w.Header().Set("Content-Type", "application/json")
+	if err := json.NewEncoder(w).Encode(a); err != nil || http.NewResponseController(w).Flush() != nil {
+		sessCancel(errors.New("对端已离开"))
+	}
 	h.running.Add(1)
-	go func() { defer h.running.Done(); run() }()
+	go func() {
+		defer h.running.Done()
+		reason := run()
+		h.mu.Lock()
+		h.sessionBusy = false
+		h.sessionStop = nil
+		h.mu.Unlock()
+		if h.ui.SessionEnded != nil {
+			h.ui.SessionEnded(reason)
+		}
+	}()
 }

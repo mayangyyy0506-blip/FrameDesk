@@ -263,7 +263,7 @@ struct Video {
         return false;
     }
 
-    int read(BYTE *dst, int capacity, bool key) {
+    int read(BYTE *dst, int capacity, bool key, bool drawCursor) {
         force |= key;
         auto &enc = *encoder;
         enc.poll();
@@ -277,7 +277,7 @@ struct Video {
             std::this_thread::sleep_for(1ms);
             return 0;
         }
-        if (!capture.update(force || now-submitted >= 200ms)) {
+        if (!capture.update(force || now-submitted >= 200ms, drawCursor)) {
             std::this_thread::sleep_for(1ms);
             return 0;
         }
@@ -310,11 +310,11 @@ extern "C" void *video_open(int maxWidth, int maxHeight, int fps, int kbps, char
     return nullptr;
 }
 
-extern "C" int video_read(void *handle, unsigned char *dst, int capacity, int key) {
+extern "C" int video_read(void *handle, unsigned char *dst, int capacity, int key, int drawCursor) {
     auto *v=static_cast<stream::Video *>(handle);
     if (!v || !dst || capacity<=0) return -1;
     try {
-        try { return v->read(dst,capacity,key!=0); }
+        try { return v->read(dst,capacity,key!=0,drawCursor!=0); }
         catch (const stream::Failure &) {
             if (!v->encoder->gpu) throw;
             v->encoder.reset();

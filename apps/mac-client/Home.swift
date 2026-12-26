@@ -16,7 +16,7 @@ struct DeskRoot: View {
     var body: some View {
         Group {
             if let session = model.session {
-                Workspace(model:model,session:session)
+                Workspace(model:model,session:session).id(ObjectIdentifier(session))
             } else {
                 HStack(spacing:0) {
                     sidebar
@@ -57,7 +57,25 @@ struct DeskRoot: View {
                         .contentShape(Rectangle())
                 }.buttonStyle(.plain)
             }
-            if !model.recent.isEmpty {
+            if !model.trustStore.devices.isEmpty {
+                HStack {
+                    Text("已信任设备").font(.caption)
+                    Spacer()
+                    Text("\(model.trustStore.devices.count)").font(.caption).opacity(0.75)
+                }.opacity(0.65).padding(.horizontal,14).padding(.top,22)
+                ForEach(model.trustStore.devices.prefix(5)) { device in
+                    Button {
+                        model.page = .home
+                        model.connectTrusted(device)
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: "checkmark.shield.fill").foregroundStyle(Color(red: 0.42, green: 0.86, blue: 0.62)).font(.system(size: 12))
+                            Text(device.name).font(.system(size: 12, weight: .medium)).lineLimit(1)
+                            Spacer()
+                        }
+                    }.buttonStyle(.plain).padding(.horizontal,14).frame(height:28)
+                }
+            } else if !model.recent.isEmpty {
                 HStack {
                     Text("最近连接").font(.caption)
                     Spacer()
@@ -76,8 +94,8 @@ struct DeskRoot: View {
             HStack(spacing:11) {
                 Image(systemName:"laptopcomputer").font(.system(size:21))
                 VStack(alignment:.leading,spacing:4){
-                    Text("本机 Mac").font(.system(size:13,weight:.medium))
-                    Text("主控端  ·  v0.1.0").font(.system(size:11)).opacity(0.65)
+                    Text(model.trustStore.deviceName).font(.system(size:13,weight:.medium)).lineLimit(1)
+                    Text("ID \(model.trustStore.deviceID.prefix(9))").font(.system(size:11,design:.monospaced)).opacity(0.65)
                 }
             }.padding(.horizontal,12).padding(.bottom,8)
         }
@@ -113,8 +131,10 @@ private extension View {
             .shadow(color:.black.opacity(0.025),radius:6,y:3)
     }
     func pane()->some View {
-        self.frame(maxWidth:642,alignment:.leading).padding(.horizontal,46).padding(.top,28)
-            .frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.center)
+        ScrollView {
+            self.frame(maxWidth:642,alignment:.leading).padding(.horizontal,46).padding(.vertical,34)
+                .frame(maxWidth:.infinity,alignment:.center)
+        }
     }
 }
 
@@ -129,13 +149,32 @@ struct PrimaryButton: ButtonStyle {
 private struct ConnectionForm: View {
     @ObservedObject var model: Model
     @FocusState private var focus: Int?
+    @State private var editingPubKey: String?
+    @State private var editingAddress = ""
+
     var body: some View {
-        VStack(alignment:.leading,spacing:22) {
-            Heading(title:"连接工作站",subtitle:"在 Windows 端生成一次性邀请，然后在这里输入连接信息。",network:true)
+        VStack(alignment:.leading,spacing:20) {
+            Heading(title:"连接工作站",subtitle:"已信任的设备可直接免码直连；首次连接新设备只需核验一次控制码。",network:true)
+
+            if !model.trustStore.devices.isEmpty {
+                VStack(alignment:.leading,spacing:12) {
+                    HStack {
+                        Image(systemName:"checkmark.shield.fill").foregroundStyle(Color.green).font(.system(size:16))
+                        Text("已信任设备").font(.system(size:16,weight:.semibold))
+                        Spacer()
+                        Text("点击即可免码直连").font(.system(size:12)).foregroundStyle(.secondary)
+                    }
+                    Divider()
+                    ForEach(model.trustStore.devices) { device in
+                        trustedRow(device)
+                    }
+                }.panel(20)
+            }
+
             VStack(alignment:.leading,spacing:14) {
                 HStack(spacing:9) {
                     Image(systemName:"desktopcomputer").foregroundStyle(highlight).font(.system(size:17,weight:.medium))
-                    Text("Windows 主机").font(.system(size:16,weight:.semibold))
+                    Text(model.trustStore.devices.isEmpty ? "连接 Windows 主机" : "配对新设备（输入控制码）").font(.system(size:16,weight:.semibold))
                     Spacer()
                     Button {model.pasted();focus = nil} label:{Label("粘贴完整邀请",systemImage:"doc.on.clipboard")}
                         .buttonStyle(.plain).foregroundStyle(highlight)
@@ -143,13 +182,17 @@ private struct ConnectionForm: View {
                 Divider()
                 input("主机地址","例如 192.168.1.10",binding:$model.address,id:1)
                     .onChange(of:model.address){_,s in model.splitInvite(s)}
-                input("一次性配对码","输入主机上的 20 位配对码",binding:$model.code,id:2)
+                input("配对控制码","输入工作站上的 20 位控制码",binding:$model.code,id:2)
+                Toggle("首次核验后双向信任此设备（下次免输控制码）", isOn: $model.requestMutualTrust)
+                    .toggleStyle(.checkbox)
+                    .font(.system(size:13))
+                    .padding(.top, 2)
                 Button(action:connect) {
                     HStack{Text("发起连接");Image(systemName:"arrow.right")}
                 }.buttonStyle(PrimaryButton()).padding(.top,3)
                 HStack(spacing:6) {
                     Image(systemName:model.problem ? "exclamationmark.circle":"lock.shield")
-                    Text(model.notification.isEmpty ? "加密传输，需在工作站核对确认码后才能共享。" : model.notification)
+                    Text(model.notification.isEmpty ? "基于设备公钥加密核验；双端确认后永久记住该设备，可随时撤销。" : model.notification)
                         .lineLimit(2)
                 }.font(.system(size:12)).foregroundStyle(model.problem ? Color.red:Color.secondary)
                     .frame(maxWidth:.infinity,alignment:.center)
@@ -164,6 +207,59 @@ private struct ConnectionForm: View {
             }
         }.pane()
     }
+
+    @ViewBuilder
+    private func trustedRow(_ device: TrustedDevice) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 6) {
+                        Text(device.name).font(.system(size: 14, weight: .semibold))
+                        if device.mutual {
+                            Text("双向信任").font(.system(size: 10, weight: .medium))
+                                .foregroundStyle(highlight)
+                                .padding(.horizontal, 6).padding(.vertical, 2)
+                                .background(highlight.opacity(0.12), in: Capsule())
+                        }
+                    }
+                    Text("\(device.endpoint)  ·  指纹 \(device.deviceID)")
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button("改地址") {
+                    if editingPubKey == device.pubKey {
+                        editingPubKey = nil
+                    } else {
+                        editingPubKey = device.pubKey
+                        editingAddress = device.endpoint
+                    }
+                }.buttonStyle(.plain).font(.system(size: 12)).foregroundStyle(.secondary)
+                Button("撤销") {
+                    if editingPubKey == device.pubKey { editingPubKey = nil }
+                    model.revokeTrusted(device)
+                }.buttonStyle(.plain).font(.system(size: 12)).foregroundStyle(.red.opacity(0.85))
+                Button("直连") {
+                    model.connectTrusted(device)
+                }.buttonStyle(.borderedProminent).controlSize(.small)
+            }
+            if editingPubKey == device.pubKey {
+                HStack(spacing: 8) {
+                    TextField("新的局域网 IP 地址", text: $editingAddress)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 12, design: .monospaced))
+                    Button("保存") {
+                        if model.updateTrustedAddress(device, address: editingAddress) {
+                            editingPubKey = nil
+                        }
+                    }.controlSize(.small)
+                    Button("取消") { editingPubKey = nil }.controlSize(.small)
+                }
+            }
+        }
+        .padding(.vertical, 6)
+    }
+
     private func connect(){
         focus = nil
         model.start()
@@ -289,14 +385,14 @@ private struct KeySettings: View{
 private struct Instructions: View {
     var body: some View {
         VStack(alignment:.leading,spacing:20){
-            Heading(title:"连接指南",subtitle:"准备一台已登录的 Windows 10 或 11 x64 工作站，与 Mac 接入同一局域网。")
+            Heading(title:"连接指南",subtitle:"首次通过控制码完成双向信任后，后续在首页点击已信任设备即可免码直连。")
             VStack(spacing:19) {
-                step(1,"打开 FrameDesk-Host.exe","可先运行“本机画面自检”。选中与 Mac 同一网段的地址，生成一次性邀请。仅允许在可信专用网络中通信。")
-                step(2,"输入邀请","将完整邀请粘贴到 Mac，或手动填入主机地址和 20 位配对码。邀请有效期为 5 分钟。")
-                step(3,"在工作站核对确认码","确认两个屏幕显示的字符完全一致，再勾选所需权限并批准。没有勾选键鼠时只能观看。")
-                step(4,"开始操作","画面出现后点击“接管键鼠”。切换画质会暂停控制。两端均可断开，Windows 急停键为 Ctrl + Alt + F10。")
+                step(1,"打开工作站端 FrameDesk-Host.exe","启动后自动就绪。首次配对新设备时点击“生成配对控制码”，有效期 5 分钟。")
+                step(2,"输入控制码并开启双向信任","在 Mac 粘贴完整邀请或输入地址与 20 位控制码，保持勾选“首次核验后双向信任此设备”。")
+                step(3,"在工作站核对确认码并批准","确认两屏字符一致，勾选键鼠、声音及“双向信任此设备”后批准，双端自动记住对方公钥。")
+                step(4,"免码直连与默认控鼠","之后打开软件直接点“直连”即可免码进入并立即可控；随时可在两端一键撤销设备信任，Windows 急停键为 Ctrl + Alt + F10。")
             }.panel()
-            Text("若没有画面，请检查本地网络权限、Windows 专用网络防火墙和两台设备是否处于同一子网。暂不支持公网、登录桌面或无人值守。")
+            Text("身份校验基于设备 Ed25519 公钥，不依赖 IP 地址。若工作站更换局域网 IP，在已信任设备旁点“改地址”即可继续免码直连。")
                 .font(.system(size:13)).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
         }.pane()
     }

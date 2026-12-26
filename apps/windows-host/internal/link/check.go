@@ -20,7 +20,7 @@ func LocalVideoCheck(ctx context.Context, source Media) string {
 	var count int
 	var first time.Time
 	complete := errors.New("done")
-	err := source.Video(ctx, Quality{1920, 1080, 60, 20000}, &key, func(data []byte, _ time.Duration) error {
+	err := source.Video(ctx, Quality{1920, 1080, 60, 20000}, &key, nil, func(data []byte, _ time.Duration) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}

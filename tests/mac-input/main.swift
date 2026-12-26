@@ -45,4 +45,41 @@ precondition(mouse.take("relative")==nil)
 mouse.add(0.5,-0.5)
 let movement = mouse.take("relative")
 precondition(movement?["dx"] as? Int == 1 && movement?["dy"] as? Int == -1)
-print("PASS · LAN invitation, keyboard, 3D mouse, IME and Retina coordinates")
+
+// Verify flipped NSView window-to-remote coordinate orientation on macOS (prevents convertToBacking Y inversion).
+let _ = NSApplication.shared
+let testWin = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 600), styleMask: [.titled], backing: .buffered, defer: false)
+let inputView = RemoteInput(frame: NSRect(x: 0, y: 0, width: 800, height: 600))
+inputView.videoSize = CGSize(width: 1920, height: 1080) // fitted height = 450, vertical margins = 75..525
+testWin.contentView?.addSubview(inputView)
+// AppKit window coordinates have bottom-left origin: y=525 is top of fitted video, y=75 is bottom of fitted video.
+let topLeft = inputView.mapPoint(windowPoint: CGPoint(x: 0, y: 525), dragging: false)!
+let topRight = inputView.mapPoint(windowPoint: CGPoint(x: 800, y: 525), dragging: false)!
+let botLeft = inputView.mapPoint(windowPoint: CGPoint(x: 0, y: 75), dragging: false)!
+let botRight = inputView.mapPoint(windowPoint: CGPoint(x: 800, y: 75), dragging: false)!
+let upperMid = inputView.mapPoint(windowPoint: CGPoint(x: 400, y: 400), dragging: false)!
+let lowerMid = inputView.mapPoint(windowPoint: CGPoint(x: 400, y: 200), dragging: false)!
+precondition(abs(topLeft.x - 0) < 1e-6 && abs(topLeft.y - 0) < 1e-6)
+precondition(abs(topRight.x - 1) < 1e-6 && abs(topRight.y - 0) < 1e-6)
+precondition(abs(botLeft.x - 0) < 1e-6 && abs(botLeft.y - 1) < 1e-6)
+precondition(abs(botRight.x - 1) < 1e-6 && abs(botRight.y - 1) < 1e-6)
+precondition(upperMid.y < lowerMid.y, "moving up must decrease normalized Y")
+precondition(topLeft.x < topRight.x, "moving right must increase normalized X")
+
+// Verify persistent Ed25519 identity and TrustStore lifecycle.
+let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("framedesk-trust-\(UUID().uuidString)", isDirectory: true)
+defer { try? FileManager.default.removeItem(at: tmpDir) }
+let store1 = TrustStore(directory: tmpDir)
+precondition(store1.publicKeyHex.count == 64 && store1.deviceID.count == 19)
+let fakePeerPub = String(repeating: "1a", count: 32)
+store1.trust(pubKey: fakePeerPub, name: "Workstation", endpoint: "192.168.1.10", mutual: true)
+let store2 = TrustStore(directory: tmpDir)
+precondition(store2.publicKeyHex == store1.publicKeyHex && store2.devices.count == 1)
+precondition(store2.devices[0].name == "Workstation" && store2.devices[0].mutual)
+store2.updateEndpoint(pubKey: fakePeerPub, endpoint: "192.168.1.44")
+precondition(TrustStore(directory: tmpDir).devices[0].endpoint == "192.168.1.44")
+store2.revoke(pubKey: fakePeerPub)
+precondition(TrustStore(directory: tmpDir).devices.isEmpty)
+let sig = store1.signClientPair(nonce: String(repeating: "ab", count: 32), certHash: String(repeating: "cd", count: 32), sdpFingerprint: String(repeating: "EF", count: 32))
+precondition(sig.count == 128)
+print("PASS · LAN invitation, trust store, keyboard, 3D mouse, IME and Retina coordinates")

@@ -1,0 +1,208 @@
+import Foundation
+import CryptoKit
+
+struct TrustedDevice: Codable, Identifiable, Equatable {
+    var id: String { pubKey }
+    let pubKey: String
+    var deviceID: String
+    var name: String
+    var endpoint: String
+    var mutual: Bool
+    var trustedAt: Date
+    var lastConnected: Date
+}
+
+private struct TrustStateFile: Codable {
+    var version: Int
+    var deviceName: String
+    var privateKeyHex: String
+    var devices: [TrustedDevice]
+}
+
+// Persistent Ed25519 device identity and trusted peer directory stored under
+// ~/Library/Application Support/FrameDesk/trust.json (0600, owner-only).
+// Never trusts a peer by IP address alone; all verification uses Ed25519 keys.
+final class TrustStore: ObservableObject {
+    @Published private(set) var devices: [TrustedDevice] = []
+    let deviceName: String
+    let publicKeyHex: String
+    let deviceID: String
+
+    private let privateKey: Curve25519.Signing.PrivateKey
+    private let fileURL: URL
+
+    init(directory: URL? = nil) {
+        let dir: URL
+        if let directory {
+            dir = directory
+        } else if let env = ProcessInfo.processInfo.environment["FRAMEDESK_STATE_DIR"], !env.isEmpty {
+            dir = URL(fileURLWithPath: env, isDirectory: true)
+        } else {
+            let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+                ?? FileManager.default.homeDirectoryForCurrentUser
+            dir = support.appendingPathComponent("FrameDesk", isDirectory: true)
+        }
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        self.fileURL = dir.appendingPathComponent("trust.json")
+
+        let defaultName = Host.current().localizedName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let fallbackName = (defaultName?.isEmpty == false ? defaultName! : "Mac")
+
+        if let data = try? Data(contentsOf: fileURL),
+           let state = try? JSONDecoder.iso8601.decode(TrustStateFile.self, from: data),
+           let rawPriv = Self.hexDecode(state.privateKeyHex),
+           let key = try? Curve25519.Signing.PrivateKey(rawRepresentation: rawPriv) {
+            self.privateKey = key
+            self.deviceName = state.deviceName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? fallbackName : state.deviceName
+            self.publicKeyHex = Self.hexEncode(key.publicKey.rawRepresentation)
+            self.deviceID = Self.fingerprint(self.publicKeyHex)
+            self.devices = state.devices
+                .filter { Self.hexDecode($0.pubKey)?.count == 32 }
+                .sorted { $0.lastConnected > $1.lastConnected }
+        } else {
+            let key = Curve25519.Signing.PrivateKey()
+            self.privateKey = key
+            self.deviceName = fallbackName
+            self.publicKeyHex = Self.hexEncode(key.publicKey.rawRepresentation)
+            self.deviceID = Self.fingerprint(self.publicKeyHex)
+            self.devices = []
+            self.save()
+        }
+    }
+
+    func device(pubKey: String) -> TrustedDevice? {
+        let key = pubKey.lowercased()
+        return devices.first { $0.pubKey == key }
+    }
+
+    func trust(pubKey: String, name: String, endpoint: String, mutual: Bool) {
+        let key = pubKey.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+        guard Self.hexDecode(key)?.count == 32 else { return }
+        let now = Date()
+        let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let label = cleanName.isEmpty ? "Windows 工作站" : cleanName
+        if let idx = devices.firstIndex(where: { $0.pubKey == key }) {
+            devices[idx].name = label
+            devices[idx].endpoint = endpoint
+            devices[idx].mutual = devices[idx].mutual || mutual
+            devices[idx].lastConnected = now
+        } else {
+            devices.insert(TrustedDevice(
+                pubKey: key,
+                deviceID: Self.fingerprint(key),
+                name: label,
+                endpoint: endpoint,
+                mutual: mutual,
+                trustedAt: now,
+                lastConnected: now
+            ), at: 0)
+        }
+        devices.sort { $0.lastConnected > $1.lastConnected }
+        save()
+    }
+
+    func touch(pubKey: String, name: String, endpoint: String) {
+        let key = pubKey.lowercased()
+        guard let idx = devices.firstIndex(where: { $0.pubKey == key }) else { return }
+        let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanName.isEmpty { devices[idx].name = cleanName }
+        if !endpoint.isEmpty { devices[idx].endpoint = endpoint }
+        devices[idx].lastConnected = Date()
+        devices.sort { $0.lastConnected > $1.lastConnected }
+        save()
+    }
+
+    func updateEndpoint(pubKey: String, endpoint: String) {
+        let key = pubKey.lowercased()
+        guard let idx = devices.firstIndex(where: { $0.pubKey == key }) else { return }
+        devices[idx].endpoint = endpoint
+        save()
+    }
+
+    func revoke(pubKey: String) {
+        let key = pubKey.lowercased()
+        let before = devices.count
+        devices.removeAll { $0.pubKey == key }
+        if devices.count != before { save() }
+    }
+
+    func signClientPair(nonce: String, certHash: String, sdpFingerprint: String) -> String {
+        let payload = "framedesk-client-v2|\(nonce.lowercased())|\(certHash.lowercased())|\(sdpFingerprint.uppercased())"
+        guard let sig = try? privateKey.signature(for: Data(payload.utf8)) else { return "" }
+        return Self.hexEncode(sig)
+    }
+
+    static func verifyHostChallenge(pubHex: String, nonce: String, certHash: String, sigHex: String) -> Bool {
+        guard let pubData = hexDecode(pubHex), pubData.count == 32,
+              let sigData = hexDecode(sigHex), sigData.count == 64,
+              let pub = try? Curve25519.Signing.PublicKey(rawRepresentation: pubData) else {
+            return false
+        }
+        let payload = "framedesk-host-v2|\(nonce.lowercased())|\(certHash.lowercased())"
+        return pub.isValidSignature(sigData, for: Data(payload.utf8))
+    }
+
+    static func fingerprint(_ pubHex: String) -> String {
+        guard let pubData = hexDecode(pubHex), pubData.count == 32 else { return "" }
+        let hash = SHA256.hash(data: pubData).prefix(8).map { String(format: "%02X", $0) }.joined()
+        return stride(from: 0, to: 16, by: 4).map { String(hash.dropFirst($0).prefix(4)) }.joined(separator: " ")
+    }
+
+    static func hexEncode<S: Sequence>(_ bytes: S) -> String where S.Element == UInt8 {
+        bytes.map { String(format: "%02x", $0) }.joined()
+    }
+
+    static func hexDecode(_ hex: String) -> Data? {
+        let clean = hex.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard clean.count % 2 == 0 else { return nil }
+        var out = Data(capacity: clean.count / 2)
+        var index = clean.startIndex
+        while index < clean.endIndex {
+            let next = clean.index(index, offsetBy: 2)
+            guard let byte = UInt8(clean[index..<next], radix: 16) else { return nil }
+            out.append(byte)
+            index = next
+        }
+        return out
+    }
+
+    private func save() {
+        let state = TrustStateFile(
+            version: 1,
+            deviceName: deviceName,
+            privateKeyHex: Self.hexEncode(privateKey.rawRepresentation),
+            devices: devices
+        )
+        guard let data = try? JSONEncoder.iso8601.encode(state) else { return }
+        let tmp = fileURL.appendingPathExtension("tmp")
+        do {
+            try data.write(to: tmp, options: .atomic)
+            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: tmp.path)
+            if FileManager.default.fileExists(atPath: fileURL.path) {
+                _ = try FileManager.default.replaceItemAt(fileURL, withItemAt: tmp)
+            } else {
+                try FileManager.default.moveItem(at: tmp, to: fileURL)
+            }
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: fileURL.path)
+        } catch {
+            try? FileManager.default.removeItem(at: tmp)
+        }
+    }
+}
+
+private extension JSONEncoder {
+    static var iso8601: JSONEncoder {
+        let e = JSONEncoder()
+        e.outputFormatting = [.prettyPrinted, .sortedKeys]
+        e.dateEncodingStrategy = .iso8601
+        return e
+    }
+}
+
+private extension JSONDecoder {
+    static var iso8601: JSONDecoder {
+        let d = JSONDecoder()
+        d.dateDecodingStrategy = .iso8601
+        return d
+    }
+}

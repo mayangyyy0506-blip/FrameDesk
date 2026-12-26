@@ -30,8 +30,10 @@ final class Session: NSObject, ObservableObject {
     @Published private(set) var metrics = Measurements()
     @Published private(set) var size = CGSize.zero
     @Published private(set) var reason = ""
+    @Published private(set) var peerName = ""
     var onStage: ((Stage) -> Void)?
-    let invite: Invitation
+    let target: ConnectTarget
+    let store: TrustStore
     let surface: Surface
     @Published private(set) var quality: Quality
     @Published private(set) var switching = false
@@ -55,18 +57,27 @@ final class Session: NSObject, ObservableObject {
     private var totalPresent = 0.0
     private var totalDisplay = 0.0
     private var didSend = false
+    private var userPaused = false
 
-    init?(invite: Invitation, quality: Quality, audio: Bool) {
+    init?(target: ConnectTarget, store: TrustStore, quality: Quality, audio: Bool) {
         guard let surface = Surface(frameSize: .zero) else {return nil}
         self.surface = surface
-        self.invite = invite
+        self.target = target
+        self.store = store
+        self.peerName = target.displayName
         self.quality = quality
         self.audio = audio
         factory = RTCPeerConnectionFactory(encoderFactory: RTCVideoEncoderFactoryH264(),
                                             decoderFactory: RTCVideoDecoderFactoryH264())
         super.init()
         surface.input.send = { [weak self] packet in self?.send(packet) }
-        surface.input.onUnlock = { [weak self] in self?.locked = false }
+        surface.input.onUnlock = { [weak self] in
+            guard let self else { return }
+            self.locked = false
+            if self.controlling {
+                self.send(["type":"cursor", "show":false])
+            }
+        }
         surface.video.failed = { [weak self] message in self?.finish(message) }
         surface.video.presented = { [weak self] size,delay in
             guard let self, self.stage != .ended else {return}
@@ -144,14 +155,20 @@ final class Session: NSObject, ObservableObject {
         }
         digits = stride(from:0,to:16,by:4).map { String(hash.dropFirst($0).prefix(4)) }.joined(separator:" ")
         change(.approving,timeout:65)
-        let connection = Pairing(invite)
+        let connection = Pairing(target: target, store: store)
         pairing = connection
-        connection.post(Request(SDP: local.sdp,Quality:quality,Audio:audio)) { [weak self] result in
+        connection.connect(sdp: local.sdp, sdpFingerprint: hash, quality: quality, audio: audio) { [weak self] result in
             guard let self, let pc = self.pc else { return }
             self.pairing = nil
             switch result {
             case .failure(let error): self.finish(error.rawValue)
             case .success(let answer):
+                if !answer.DeviceName.isEmpty { self.peerName = answer.DeviceName }
+                if answer.Trusted && self.target.requestTrust {
+                    self.store.trust(pubKey: answer.DevicePub, name: answer.DeviceName, endpoint: self.target.endpoint, mutual: true)
+                } else if self.target.isTrusted {
+                    self.store.touch(pubKey: answer.DevicePub, name: answer.DeviceName, endpoint: self.target.endpoint)
+                }
                 self.canControl = answer.Input
                 self.canHear = answer.Audio && self.audio
                 self.change(.connecting,timeout:20)
@@ -183,19 +200,33 @@ final class Session: NSObject, ObservableObject {
     }
     private func ready() {
         if stage == .connecting && lastFrame > 0 && dc?.readyState == .open {
-            change(.live)
+            deadline = CACurrentMediaTime()
+            stage = .live
+            if canControl && !switching && !userPaused {
+                setControl(true)
+            }
+            onStage?(.live)
         }
     }
-    func setControl(_ on: Bool) {
+    func setControl(_ on: Bool, manual: Bool = false) {
         if !on {
+            if manual { userPaused = true }
             surface.input.enabled = false
             controlling = false
             send(["type":"pause"])
         } else if canControl && stage == .live && !switching {
-            send(["type":"activate"])
+            userPaused = false
+            let wasControlling = controlling
             controlling = true
             surface.input.enabled = true
+            if !wasControlling {
+                send(["type":"activate"])
+            }
             surface.window?.makeFirstResponder(surface.input)
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.controlling, self.surface.input.enabled else { return }
+                self.surface.window?.makeFirstResponder(self.surface.input)
+            }
         }
     }
     func adjust(_ target: Quality) {
@@ -212,6 +243,7 @@ final class Session: NSObject, ObservableObject {
         guard controlling else {return}
         surface.input.relative = on
         locked = surface.input.relative
+        send(["type":"cursor", "show":locked])
     }
     func finish(_ message: String = "") {
         guard stage != .ended else {return}

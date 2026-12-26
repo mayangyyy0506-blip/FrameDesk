@@ -105,13 +105,14 @@ struct RemoteKeys {
 }
 
 struct PointerTransform {
-    // Coordinates are measured in the same backing space as the fitted video.
+    // Coordinates are measured in the view's flipped (top-left origin) space,
+    // which matches the aspect-fitted video presented by VideoPlane.
     static func position(_ p: CGPoint, canvas: CGRect, frame: CGSize, dragging: Bool) -> CGPoint? {
         guard frame.width > 0, frame.height > 0, canvas.width > 0, canvas.height > 0 else { return nil }
         let fit = min(canvas.width / frame.width, canvas.height / frame.height)
         let w = frame.width * fit, h = frame.height * fit
         let u = (p.x - canvas.midX) / w + 0.5, v = (p.y - canvas.midY) / h + 0.5
-        guard u.isFinite, v.isFinite, dragging || (u >= 0 && v >= 0 && u < 1 && v < 1) else { return nil }
+        guard u.isFinite, v.isFinite, dragging || (u >= 0 && v >= 0 && u <= 1 && v <= 1) else { return nil }
         return CGPoint(x: min(1, max(0, u)), y: min(1, max(0, v)))
     }
 }
@@ -203,6 +204,7 @@ final class RemoteInput: NSView, NSTextInputClient {
                      NSWindow.willMiniaturizeNotification, NSWindow.willBeginSheetNotification] {
             center.addObserver(self, selector: #selector(lostFocus), name: name, object: window)
         }
+        center.addObserver(self, selector: #selector(gainedFocus), name: NSWindow.didBecomeKeyNotification, object: window)
         for name in [NSApplication.willResignActiveNotification, NSApplication.willTerminateNotification] {
             center.addObserver(self, selector: #selector(lostFocus), name: name, object: nil)
         }
@@ -211,6 +213,11 @@ final class RemoteInput: NSView, NSTextInputClient {
     }
 
     @objc private func lostFocus(_ notification: Notification) { releaseAll() }
+    @objc private func gainedFocus(_ notification: Notification) {
+        if enabled && !isHiddenOrHasHiddenAncestor {
+            window?.makeFirstResponder(self)
+        }
+    }
 
     override func resignFirstResponder() -> Bool {
         releaseAll()
@@ -336,13 +343,22 @@ final class RemoteInput: NSView, NSTextInputClient {
         modifiers(event.modifierFlags)
     }
 
+    func mapPoint(windowPoint: CGPoint, dragging: Bool) -> CGPoint? {
+        let p = convert(windowPoint, from: nil)
+        return PointerTransform.position(p, canvas: bounds, frame: videoSize, dragging: dragging)
+    }
+
     private func position(_ event: NSEvent, dragging: Bool) -> CGPoint? {
-        let p = convert(event.locationInWindow, from: nil)
-        return PointerTransform.position(convertToBacking(p), canvas: convertToBacking(bounds),
-                                         frame: videoSize, dragging: dragging)
+        mapPoint(windowPoint: event.locationInWindow, dragging: dragging)
     }
 
     private func motion(_ event: NSEvent) {
+        if !active && enabled && NSApp.isActive && window?.isKeyWindow == true && !isHiddenOrHasHiddenAncestor {
+            let p = convert(event.locationInWindow, from: nil)
+            if bounds.contains(p) {
+                window?.makeFirstResponder(self)
+            }
+        }
         guard active else { return }
         if locked {
             let scale = sensitivity.isFinite ? min(10, max(0.05, sensitivity)) : 1

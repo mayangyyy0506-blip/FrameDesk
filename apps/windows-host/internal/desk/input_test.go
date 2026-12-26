@@ -90,26 +90,37 @@ func TestBadPackets(t *testing.T) {
 }
 
 func TestConsent(t *testing.T) {
-	for _, g := range []grant{{false, false, true}, {true, true, false}, {true, false, true}} {
+	for _, g := range []grant{
+		{false, false, false, true},
+		{true, true, true, false},
+		{true, false, true, true},
+		{true, true, false, true},
+	} {
 		queue := make(chan any, 1)
 		go func() { r := (<-queue).(*request); r.resolve(g) }()
-		keys, audio, allow := approve("Mac", "1234", time.Second, queue, nil)
-		if keys != (g.ok && g.input) || audio != (g.ok && g.audio) || allow != g.ok {
+		keys, audio, trust, allow := approve("192.168.1.5", "Mac", "AAAA BBBB", "1234", true, time.Second, queue, nil)
+		if keys != (g.ok && g.input) || audio != (g.ok && g.audio) || trust != (g.ok && g.trust) || allow != g.ok {
 			t.Fatal("incorrect grant")
 		}
 	}
+	// If peer did not request mutual trust, trust must stay false even if granted.
 	queue := make(chan any, 1)
-	if k, a, ok := approve("Mac", "1234", 5*time.Millisecond, queue, nil); k || a || ok {
+	go func() { r := (<-queue).(*request); r.resolve(grant{true, true, true, true}) }()
+	if _, _, trust, ok := approve("192.168.1.5", "Mac", "AAAA", "1234", false, time.Second, queue, nil); !ok || trust {
+		t.Fatal("granted trust without peer request")
+	}
+	queue = make(chan any, 1)
+	if k, a, tr, ok := approve("192.168.1.5", "Mac", "AAAA", "1234", true, 5*time.Millisecond, queue, nil); k || a || tr || ok {
 		t.Fatal("approval after timeout")
 	}
 	late := (<-queue).(*request)
-	late.resolve(grant{true, true, true})
+	late.resolve(grant{true, true, true, true})
 	if (<-late.result).ok {
 		t.Fatal("late grant")
 	}
 	closed := make(chan struct{})
 	close(closed)
-	if k, a, ok := approve("Mac", "1234", time.Second, nil, closed); k || a || ok {
+	if k, a, tr, ok := approve("192.168.1.5", "Mac", "AAAA", "1234", true, time.Second, nil, closed); k || a || tr || ok {
 		t.Fatal("approved after closing")
 	}
 }

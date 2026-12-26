@@ -23,6 +23,9 @@ const channelName = "framedesk.v1"
 
 type session struct {
 	*Host
+	ctx        context.Context
+	cancel     context.CancelCauseFunc
+	peerLabel  string
 	pc         *webrtc.PeerConnection
 	video      *webrtc.TrackLocalStaticRTP
 	audio      *webrtc.TrackLocalStaticSample
@@ -30,6 +33,7 @@ type session struct {
 	packets    chan []byte
 	opened     atomic.Bool
 	keyframe   atomic.Bool
+	drawCursor atomic.Bool
 	allowInput bool
 	q          Quality
 	resize     chan Quality
@@ -63,7 +67,7 @@ func (s *session) accept(ch *webrtc.DataChannel) {
 	})
 }
 
-func (h *Host) negotiate(req offer, remote netip.Addr, input, audio bool) (ans answer, run func(), err error) {
+func (h *Host) negotiate(ctx context.Context, cancel context.CancelCauseFunc, req offer, remote netip.Addr, input, audio, trusted bool, peerLabel string) (ans answer, run func() string, err error) {
 	var cfg webrtc.SettingEngine
 	cfg.SetNetworkTypes([]webrtc.NetworkType{webrtc.NetworkTypeUDP4})
 	cfg.SetIncludeLoopbackCandidate(h.addr.IsLoopback())
@@ -81,11 +85,23 @@ func (h *Host) negotiate(req offer, remote netip.Addr, input, audio bool) (ans a
 			pc.Close()
 		}
 	}()
-	s := &session{Host: h, pc: pc, q: req.Quality, allowInput: input, ready: make(chan *webrtc.DataChannel, 1), packets: make(chan []byte, 96), resize: make(chan Quality, 1)}
+	s := &session{
+		Host:       h,
+		ctx:        ctx,
+		cancel:     cancel,
+		peerLabel:  peerLabel,
+		pc:         pc,
+		q:          req.Quality,
+		allowInput: input,
+		ready:      make(chan *webrtc.DataChannel, 1),
+		packets:    make(chan []byte, 96),
+		resize:     make(chan Quality, 1),
+	}
+	s.drawCursor.Store(true)
 	pc.OnConnectionStateChange(func(state webrtc.PeerConnectionState) {
 		switch state {
 		case webrtc.PeerConnectionStateClosed, webrtc.PeerConnectionStateFailed, webrtc.PeerConnectionStateDisconnected:
-			h.cancel(errors.New("对端已断开"))
+			s.cancel(errors.New("对端已断开"))
 		}
 	})
 	pc.OnDataChannel(s.accept)
@@ -122,10 +138,18 @@ func (h *Host) negotiate(req offer, remote netip.Addr, input, audio bool) (ans a
 	case <-complete:
 	case <-time.After(5 * time.Second):
 		return ans, nil, errors.New("收集局域网地址超时")
-	case <-h.ctx.Done():
-		return ans, nil, h.ctx.Err()
+	case <-ctx.Done():
+		return ans, nil, ctx.Err()
 	}
-	return answer{pc.LocalDescription().SDP, input, audio}, s.run, nil
+	return answer{
+		SDP:        pc.LocalDescription().SDP,
+		Input:      input,
+		Audio:      audio,
+		Trusted:    trusted,
+		DeviceID:   h.store.DeviceID(),
+		DeviceName: h.store.DeviceName(),
+		DevicePub:  h.store.PublicKeyHex(),
+	}, s.run, nil
 }
 func (s *session) attach(track webrtc.TrackLocal) error {
 	sender, e := s.pc.AddTrack(track)
@@ -148,19 +172,19 @@ func (s *session) attach(track webrtc.TrackLocal) error {
 	}()
 	return nil
 }
-func (s *session) run() {
+func (s *session) run() string {
 	defer s.pc.Close()
 	var ch *webrtc.DataChannel
 	select {
 	case <-s.ctx.Done():
-		return
+		return context.Cause(s.ctx).Error()
 	case <-time.After(15 * time.Second):
 		s.cancel(errors.New("WebRTC 超时，请检查局域网 UDP 与防火墙"))
-		return
+		return context.Cause(s.ctx).Error()
 	case ch = <-s.ready:
 	}
 	if s.ctx.Err() != nil {
-		return
+		return context.Cause(s.ctx).Error()
 	}
 	info := "仅观看"
 	if s.allowInput {
@@ -169,7 +193,12 @@ func (s *session) run() {
 	if s.audio != nil {
 		info += "  ·  共享系统声音"
 	}
-	s.ui.Connected(info)
+	if s.peerLabel != "" {
+		info = s.peerLabel + "  ·  " + info
+	}
+	if s.ui.Connected != nil {
+		s.ui.Connected(info)
+	}
 	notify := func(kind, msg string) {
 		b, _ := json.Marshal(map[string]any{"type": kind, "message": msg})
 		if s.ctx.Err() == nil {
@@ -209,6 +238,10 @@ func (s *session) run() {
 	s.cancel(err)
 	s.input.Release()
 	wg.Wait()
+	if c := context.Cause(s.ctx); c != nil {
+		return c.Error()
+	}
+	return "会话已断开"
 }
 
 func (s *session) sendFrames(notify func(string, string)) error {
@@ -259,7 +292,7 @@ func (s *session) sendFrames(notify func(string, string)) error {
 	}
 	for s.ctx.Err() == nil {
 		s.keyframe.Store(true)
-		err := s.stream.Video(s.ctx, current, &s.keyframe, frame, func(info string) { notify("media", info) })
+		err := s.stream.Video(s.ctx, current, &s.keyframe, &s.drawCursor, frame, func(info string) { notify("media", info) })
 		if err == restart {
 			continue
 		}
@@ -299,6 +332,7 @@ func (s *session) control(ch *webrtc.DataChannel) error {
 			Type    string
 			Seq     uint64
 			Quality Quality
+			Show    *bool
 		}
 		if json.Unmarshal(b, &data) != nil {
 			return errors.New("控制消息格式错误")
@@ -312,11 +346,26 @@ func (s *session) control(ch *webrtc.DataChannel) error {
 			}
 		case "activate":
 			active = s.allowInput
+			if active {
+				s.drawCursor.Store(false)
+			} else {
+				s.drawCursor.Store(true)
+			}
+		case "cursor":
+			if data.Show == nil {
+				return errors.New("控制消息格式错误")
+			}
+			if active {
+				s.drawCursor.Store(*data.Show)
+			} else {
+				s.drawCursor.Store(true)
+			}
 		case "quality":
 			if !data.Quality.valid() {
 				return errors.New("画质参数无效")
 			}
 			active = false
+			s.drawCursor.Store(true)
 			s.input.Release()
 			select {
 			case s.resize <- data.Quality:
@@ -325,6 +374,7 @@ func (s *session) control(ch *webrtc.DataChannel) error {
 			}
 		case "pause":
 			active = false
+			s.drawCursor.Store(true)
 			s.input.Release()
 		case "release":
 			s.input.Release()

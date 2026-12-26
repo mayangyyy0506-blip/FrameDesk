@@ -37,12 +37,21 @@ struct Workspace: View {
                 VStack(spacing:22){
                     Image(nsImage:Brand.logo)
                     Text(title).font(.system(size:23,weight:.semibold))
-                    Text(session.invite.endpoint).font(.body.monospaced()).foregroundStyle(.secondary)
+                    Text(session.peerName == session.target.endpoint ? session.target.endpoint : "\(session.peerName)  ·  \(session.target.endpoint)")
+                        .font(.body.monospaced()).foregroundStyle(.secondary)
                     if session.stage == .approving {
-                        Text(session.digits).font(.system(size:29,weight:.medium,design:.monospaced)).foregroundStyle(highlight)
-                            .padding(.horizontal,25).padding(.vertical,16)
-                            .background(blue.opacity(0.08),in:RoundedRectangle(cornerRadius:14))
-                        Text("请在 Windows 上核对这组确认码，选择权限后批准连接。").foregroundStyle(.secondary)
+                        if session.target.isTrusted {
+                            ProgressView().controlSize(.small)
+                            Text("正在通过设备公钥核验已信任设备，无需输入控制码…").foregroundStyle(.secondary)
+                        } else {
+                            Text(session.digits).font(.system(size:29,weight:.medium,design:.monospaced)).foregroundStyle(highlight)
+                                .padding(.horizontal,25).padding(.vertical,16)
+                                .background(blue.opacity(0.08),in:RoundedRectangle(cornerRadius:14))
+                            Text(session.target.requestTrust
+                                 ? "请在工作站核对这组确认码并批准，确认后双方将建立双向信任（下次免码直连）。"
+                                 : "请在工作站核对这组确认码并批准（本次为单次连接，不保存信任）。")
+                                .foregroundStyle(.secondary)
+                        }
                     } else {
                         ProgressView().controlSize(.small)
                     }
@@ -54,7 +63,7 @@ struct Workspace: View {
     private var title: String {
         switch session.stage {
         case .preparing:return "正在准备连接"
-        case .approving:return "等待工作站确认"
+        case .approving:return session.target.isTrusted ? "正在免码直连" : "等待工作站确认"
         case .connecting:return "正在接收第一帧"
         default:return "正在断开"
         }
@@ -63,7 +72,7 @@ struct Workspace: View {
         HStack(spacing:14) {
             if session.canControl {
                 Button(session.controlling ? "暂停控制":"接管键鼠"){
-                    session.setControl(!session.controlling)
+                    session.setControl(!session.controlling, manual: true)
                 }.buttonStyle(.borderedProminent).disabled(session.switching)
             }else{Label("仅观看",systemImage:"eye")}
             Menu {

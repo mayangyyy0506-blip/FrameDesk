@@ -44,11 +44,10 @@ let verified = try Invitation(address:raw,code:"")
 let wrong = String(repeating:verified.pin.first == "a" ? "b":"a",count:20)
 let invite = try Invitation(address:verified.endpoint,code:mode == "wrong" ? wrong : String(verified.pin.prefix(20)))
 let _ = RTCInitializeSSL()
-let connection = Session(invite:invite,quality:Quality(),audio:true)!
+let store = TrustStore(directory: folder.appendingPathComponent("mac-state", isDirectory: true))
 let window = DeskWindow(contentRect:NSRect(x:0,y:0,width:960,height:680),styleMask:[.titled,.fullSizeContentView],backing:.buffered,defer:false)
 window.title = "FrameDesk · 本机视频链路测试"
-let model = Model()
-model.session = connection
+let model = Model(trustStore: store)
 let root = NSHostingView(rootView:DeskRoot(model:model))
 root.sizingOptions = []
 window.contentView = root
@@ -56,6 +55,80 @@ window.setContentSize(NSSize(width:960,height:680))
 window.center()
 window.orderFrontRegardless()
 var success = false
+
+func runTrustFlow() {
+    // Phase 1: First-time pairing with code + mutual trust enabled.
+    let s1 = Session(target: .invite(invite, requestTrust: true), store: store, quality: Quality(), audio: true)!
+    model.session = s1
+    s1.onStage = { stage in
+        print("trust-1", stage)
+        switch stage {
+        case .approving:
+            try! s1.digits.write(to: folder.appendingPathComponent("digits"), atomically: true, encoding: .utf8)
+        case .live:
+            guard s1.canControl, s1.controlling, store.devices.count == 1, store.devices[0].mutual else { exit(21) }
+            s1.send(RemoteKeys.packet(17, true))
+            s1.send(RemoteKeys.packet(17, false))
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { s1.finish() }
+        case .ended:
+            // Phase 2: Reconnect WITHOUT pairing code using saved TrustedDevice!
+            let reloaded = TrustStore(directory: folder.appendingPathComponent("mac-state", isDirectory: true))
+            guard let saved = reloaded.devices.first else { exit(22) }
+            let ep = try! EndpointAddress(saved.endpoint)
+            let s2 = Session(target: .trusted(saved, ep), store: reloaded, quality: Quality(), audio: true)!
+            var s2Live = false
+            model.session = s2
+            s2.onStage = { stage2 in
+                print("trust-2", stage2)
+                switch stage2 {
+                case .live:
+                    s2Live = true
+                    guard s2.canControl, s2.controlling else { exit(23) }
+                    s2.send(RemoteKeys.packet(17, true))
+                    s2.send(RemoteKeys.packet(17, false))
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { s2.finish() }
+                case .ended:
+                    guard s2Live else { exit(26) }
+                    // Phase 3: Wait for host to revoke trust, then verify reconnect is rejected with PairError.untrusted!
+                    func waitRevoked(_ tries: Int) {
+                        if FileManager.default.fileExists(atPath: folder.appendingPathComponent("revoked").path) {
+                            let s3 = Session(target: .trusted(saved, ep), store: reloaded, quality: Quality(), audio: true)!
+                            model.session = s3
+                            s3.onStage = { stage3 in
+                                print("trust-3", stage3)
+                                if stage3 == .ended {
+                                    print("trust-3 ended:", s3.reason)
+                                    success = (s3.reason == PairError.untrusted.rawValue)
+                                    try! Data().write(to: folder.appendingPathComponent("ended"))
+                                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { exit(success ? 0 : 25) }
+                                }
+                            }
+                            s3.start()
+                        } else if tries > 0 {
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { waitRevoked(tries - 1) }
+                        } else {
+                            exit(24)
+                        }
+                    }
+                    waitRevoked(100)
+                default: break
+                }
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { s2.start() }
+        default: break
+        }
+    }
+    s1.start()
+}
+
+if mode == "trust" {
+    DispatchQueue.main.async { runTrustFlow() }
+    DispatchQueue.main.asyncAfter(deadline:.now()+26){print("timeout");exit(9)}
+    app.run()
+}
+
+let connection = Session(target:.invite(invite, requestTrust: false),store:store,quality:Quality(),audio:true)!
+model.session = connection
 connection.onStage = { stage in
     print(stage)
     switch stage {
@@ -72,7 +145,7 @@ connection.onStage = { stage in
             return
         }
         guard connection.canControl,connection.canHear else {exit(14)}
-        connection.setControl(true)
+        guard connection.controlling,connection.surface.input.enabled else {exit(17)}
         connection.send(RemoteKeys.packet(17,true))
         if mode == "timeout" {
             DispatchQueue.main.asyncAfter(deadline:.now()+0.75){

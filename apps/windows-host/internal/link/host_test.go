@@ -9,18 +9,31 @@ import (
 	"net/netip"
 	"strings"
 	"testing"
+	"time"
+
+	"framedesk/internal/trust"
 )
 
 func TestPairingBoundary(t *testing.T) {
 	fp := "a=fingerprint:sha-256 " + strings.Repeat("ab:", 31) + "cd"
-	if code, err := compareCode(fp + "\r\n" + fp); err != nil || code != "ABAB ABAB ABAB ABAB" {
-		t.Fatal(code, err)
+	if code, full, err := compareCode(fp + "\r\n" + fp); err != nil || code != "ABAB ABAB ABAB ABAB" || len(full) != 64 {
+		t.Fatal(code, full, err)
 	}
 	for _, f := range []string{"", fp[:len(fp)-1], fp + "\n" + strings.Replace(fp, "ab", "af", 1), strings.Replace(fp, "sha-256", "sha-1", 1)} {
-		if _, err := compareCode(f); err == nil {
+		if _, _, err := compareCode(f); err == nil {
 			t.Fatal("accepted malformed fingerprint")
 		}
 	}
+
+	hostStore, err := trust.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	clientStore, err := trust.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, certHash := hostStore.TLSCertificate()
 	ln, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -28,21 +41,69 @@ func TestPairingBoundary(t *testing.T) {
 	defer ln.Close()
 	ctx, cancel := context.WithCancelCause(context.Background())
 	defer cancel(nil)
+
 	calls := 0
-	h := Host{addr: netip.MustParseAddr("192.168.1.10"), prefix: netip.MustParsePrefix("192.168.1.0/24"), ctx: ctx, cancel: cancel, listener: ln}
-	h.ui.Approve = func(peer, digits string) (bool, bool, bool) { calls++; return false, false, false }
-	body, _ := json.Marshal(offer{Version: 1, SDP: fp, Quality: Quality{1920, 1080, 60, 20000}})
+	h := Host{
+		addr:     netip.MustParseAddr("192.168.1.10"),
+		prefix:   netip.MustParsePrefix("192.168.1.0/24"),
+		store:    hostStore,
+		certHash: certHash,
+		ctx:      ctx,
+		cancel:   cancel,
+		listener: ln,
+		nonces:   make(map[string]time.Time),
+	}
+	h.ui.Approve = func(req ApprovalRequest) ApprovalResult { calls++; return ApprovalResult{} }
+
+	getChallenge := func(ip string) challengeResponse {
+		r := httptest.NewRequest("POST", "/challenge", strings.NewReader("{}"))
+		r.RemoteAddr = ip + ":2305"
+		r.TLS = &tls.ConnectionState{}
+		r.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != 200 {
+			t.Fatal("challenge failed", w.Code)
+		}
+		var ch challengeResponse
+		if err := json.Unmarshal(w.Body.Bytes(), &ch); err != nil {
+			t.Fatal(err)
+		}
+		if !trust.VerifyHostChallenge(ch.DevicePub, ch.Nonce, certHash, ch.Sig) {
+			t.Fatal("invalid host challenge sig")
+		}
+		return ch
+	}
+
+	_, fullFP, _ := compareCode(fp)
+	makeOffer := func(mode, nonce string) string {
+		sig := clientStore.SignClientPair(nonce, certHash, fullFP)
+		b, _ := json.Marshal(offer{
+			Version:    2,
+			Mode:       mode,
+			Nonce:      nonce,
+			SDP:        fp,
+			Quality:    Quality{1920, 1080, 60, 20000},
+			DeviceName: "Test Mac",
+			DevicePub:  clientStore.PublicKeyHex(),
+			Signature:  sig,
+			Trust:      true,
+		})
+		return string(b)
+	}
+
+	// Bad subnet, bad origin, no TLS, trailing JSON all rejected.
+	ch := getChallenge("192.168.1.14")
+	validBody := makeOffer("invite", ch.Nonce)
 	for _, tc := range []struct {
 		ip, origin, body string
 		secure           bool
 		status           int
 	}{
-		{"192.168.2.14", "", string(body), true, 403},
-		{"192.168.1.14", "https://example.org", string(body), true, 403},
-		{"192.168.1.14", "", string(body), false, 403},
-		{"192.168.1.14", "", string(body) + "{}", true, 400},
-		{"192.168.1.14", "", string(body), true, 403},
-		{"192.168.1.14", "", string(body), true, 409},
+		{"192.168.2.14", "", validBody, true, 403},
+		{"192.168.1.14", "https://example.org", validBody, true, 403},
+		{"192.168.1.14", "", validBody, false, 403},
+		{"192.168.1.14", "", validBody + "{}", true, 400},
 	} {
 		r := httptest.NewRequest("POST", "/pair", strings.NewReader(tc.body))
 		r.RemoteAddr = tc.ip + ":2305"
@@ -57,27 +118,81 @@ func TestPairingBoundary(t *testing.T) {
 			t.Fatal(tc, w.Code)
 		}
 	}
-	if calls != 1 || ctx.Err() == nil {
-		t.Fatal("invite reuse or no rejection")
+
+	// Untrusted client without open invite must be rejected (403 invite_closed) and Approve NOT called.
+	r := httptest.NewRequest("POST", "/pair", strings.NewReader(validBody))
+	r.RemoteAddr = "192.168.1.14:2305"
+	r.TLS = &tls.ConnectionState{}
+	r.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if w.Code != 403 || !strings.Contains(w.Body.String(), "invite_closed") || calls != 0 {
+		t.Fatal("accepted invite while closed", w.Code, w.Body.String(), calls)
+	}
+
+	// Replaying the same nonce must fail even after opening invite.
+	h.OpenInvite()
+	r = httptest.NewRequest("POST", "/pair", strings.NewReader(validBody))
+	r.RemoteAddr = "192.168.1.14:2305"
+	r.TLS = &tls.ConnectionState{}
+	r.Header.Set("Content-Type", "application/json")
+	w = httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if w.Code != 403 || !strings.Contains(w.Body.String(), "invalid_nonce") || calls != 0 {
+		t.Fatal("accepted replayed nonce", w.Code, w.Body.String(), calls)
+	}
+
+	// Fresh nonce with open invite reaches Approve (which denies here -> 403 denied).
+	ch2 := getChallenge("192.168.1.14")
+	r = httptest.NewRequest("POST", "/pair", strings.NewReader(makeOffer("invite", ch2.Nonce)))
+	r.RemoteAddr = "192.168.1.14:2305"
+	r.TLS = &tls.ConnectionState{}
+	r.Header.Set("Content-Type", "application/json")
+	w = httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if w.Code != 403 || !strings.Contains(w.Body.String(), "denied") || calls != 1 {
+		t.Fatal("expected single denial", w.Code, w.Body.String(), calls)
+	}
+
+	// Trusted mode request from untrusted client -> 403 untrusted.
+	ch3 := getChallenge("192.168.1.14")
+	r = httptest.NewRequest("POST", "/pair", strings.NewReader(makeOffer("trusted", ch3.Nonce)))
+	r.RemoteAddr = "192.168.1.14:2305"
+	r.TLS = &tls.ConnectionState{}
+	r.Header.Set("Content-Type", "application/json")
+	w = httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if w.Code != 403 || !strings.Contains(w.Body.String(), "untrusted") || calls != 1 {
+		t.Fatal("expected untrusted error", w.Code, w.Body.String(), calls)
 	}
 }
 
 func TestActivation(t *testing.T) {
 	for _, tc := range []struct {
-		grant    bool
-		commands []string
-		sent     int32
+		grant      bool
+		commands   []string
+		sent       int32
+		drawCursor bool
 	}{
-		{false, []string{"activate", "key"}, 0}, {true, []string{"key"}, 0},
-		{true, []string{"activate", "key", "pause", "key"}, 1},
+		{false, []string{`{"type":"activate"}`, `{"type":"key","scan":17,"down":true}`}, 0, true},
+		{true, []string{`{"type":"key","scan":17,"down":true}`}, 0, true},
+		{true, []string{`{"type":"activate"}`, `{"type":"key","scan":17,"down":true}`, `{"type":"pause"}`, `{"type":"key","scan":17,"down":true}`}, 1, true},
+		{true, []string{`{"type":"activate"}`, `{"type":"cursor","show":true}`, `{"type":"cursor","show":false}`, `{"type":"bye"}`}, 0, false},
+		{true, []string{`{"type":"activate"}`, `{"type":"cursor","show":true}`, `{"type":"bye"}`}, 0, true},
 	} {
 		p := &loopProbe{}
-		s := session{Host: &Host{ctx: context.Background(), input: p}, allowInput: tc.grant, packets: make(chan []byte, 6)}
+		ctx, cancel := context.WithCancelCause(context.Background())
+		s := session{Host: &Host{input: p}, ctx: ctx, cancel: cancel, allowInput: tc.grant, packets: make(chan []byte, 8)}
+		s.drawCursor.Store(true)
 		for _, cmd := range tc.commands {
-			s.packets <- []byte(`{"type":"` + cmd + `","scan":17,"down":true}`)
+			s.packets <- []byte(cmd)
 		}
-		if e := s.control(nil); e == nil || !strings.Contains(e.Error(), "未授权") || p.received.Load() != tc.sent {
-			t.Fatal(e, p.received.Load())
+		e := s.control(nil)
+		if e == nil || p.received.Load() != tc.sent || s.drawCursor.Load() != tc.drawCursor {
+			t.Fatal(tc, e, p.received.Load(), s.drawCursor.Load())
+		}
+		if tc.commands[len(tc.commands)-1] != `{"type":"bye"}` && !strings.Contains(e.Error(), "未授权") {
+			t.Fatal(tc, e)
 		}
 	}
 }

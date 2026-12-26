@@ -14,7 +14,7 @@ struct Capture {
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> context;
     ComPtr<IDXGIOutputDuplication> duplication;
-    ComPtr<ID3D11Texture2D> desktop, staging;
+    ComPtr<ID3D11Texture2D> raw, desktop, staging;
     ComPtr<ID3D11VideoDevice> video;
     ComPtr<ID3D11VideoContext> processorContext;
     ComPtr<ID3D11VideoProcessorEnumerator> enumerator;
@@ -22,7 +22,7 @@ struct Capture {
     ComPtr<ID3D11VideoProcessorInputView> inputView;
     D3D11_TEXTURE2D_DESC output{};
     UINT width{}, height{};
-    bool hasImage{}, separateCursor{}, gdi{};
+    bool hasImage{}, separateCursor{}, gdi{}, lastDrawCursor{true};
     LUID adapterID{};
 
     void initialize(int maxWidth, int maxHeight, UINT fps) {
@@ -72,6 +72,7 @@ struct Capture {
         src.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
         src.MipLevels = src.ArraySize = src.SampleDesc.Count = 1;
         src.BindFlags = D3D11_BIND_RENDER_TARGET;
+        check(device->CreateTexture2D(&src, nullptr, &raw), "Raw desktop texture");
         src.MiscFlags = D3D11_RESOURCE_MISC_GDI_COMPATIBLE;
         gdi = SUCCEEDED(device->CreateTexture2D(&src, nullptr, &desktop));
         if (!gdi) {
@@ -131,20 +132,31 @@ struct Capture {
         check(surface->ReleaseDC(nullptr), "Release cursor drawing surface");
     }
 
-    bool update(bool repeat) {
+    bool update(bool repeat, bool drawCursor) {
         DXGI_OUTDUPL_FRAME_INFO info{};
         ComPtr<IDXGIResource> resource;
         HRESULT hr = duplication->AcquireNextFrame(0, &info, &resource);
-        if (hr == DXGI_ERROR_WAIT_TIMEOUT) return repeat && hasImage;
+        if (hr == DXGI_ERROR_WAIT_TIMEOUT) {
+            if (!hasImage) return false;
+            if (drawCursor != lastDrawCursor) {
+                context->CopyResource(desktop.Get(), raw.Get());
+                if (drawCursor && separateCursor && gdi) cursor();
+                lastDrawCursor = drawCursor;
+                return true;
+            }
+            return repeat;
+        }
         check(hr, "Desktop changed or disconnected");
         ComPtr<ID3D11Texture2D> frame;
         hr = resource.As(&frame);
-        if (SUCCEEDED(hr)) context->CopyResource(desktop.Get(), frame.Get());
+        if (SUCCEEDED(hr)) context->CopyResource(raw.Get(), frame.Get());
         check(duplication->ReleaseFrame(), "Release desktop frame");
         check(hr, "Desktop texture access");
         if (info.LastMouseUpdateTime.QuadPart)
             separateCursor = info.PointerPosition.Visible != FALSE;
-        if (separateCursor && gdi) cursor();
+        context->CopyResource(desktop.Get(), raw.Get());
+        if (drawCursor && separateCursor && gdi) cursor();
+        lastDrawCursor = drawCursor;
         hasImage = true;
         return true;
     }
