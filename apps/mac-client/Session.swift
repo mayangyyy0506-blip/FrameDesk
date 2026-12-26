@@ -1,0 +1,332 @@
+import AppKit
+import Combine
+import WebRTC
+
+enum Stage { case preparing, approving, connecting, live, ended }
+
+struct Measurements {
+    var rtt = "—", echo = "—", bitrate = "—", receive = "—", decoded = "—", shown = "—"
+    var lost = "—", jitter = "—", decoding = "—", presenting = "—", dropped = "—"
+}
+
+private struct Counts {
+    let time = CACurrentMediaTime()
+    var bytes = 0.0, receive = 0.0, decoded = 0.0, decoding = 0.0
+    var shown = 0.0, presenting = 0.0
+}
+
+// Own one invitation, one WebRTC peer and one visible renderer. All mutable
+// session state is accessed on the main thread, including the pairing delegate.
+final class Session: NSObject, ObservableObject {
+    @Published private(set) var stage = Stage.preparing
+    @Published private(set) var digits = ""
+    @Published private(set) var mediaInfo = ""
+    @Published private(set) var audioNote = ""
+    @Published private(set) var canControl = false
+    @Published private(set) var canHear = false
+    @Published private(set) var controlling = false
+    @Published private(set) var locked = false
+    @Published private(set) var metrics = Measurements()
+    @Published private(set) var size = CGSize.zero
+    @Published private(set) var reason = ""
+    var onStage: ((Stage) -> Void)?
+    let invite: Invitation
+    let surface: Surface
+    private let quality: Quality
+    private let audio: Bool
+    private let factory: RTCPeerConnectionFactory
+    private var pc: RTCPeerConnection?
+    private var dc: RTCDataChannel?
+    private var videoTrack: RTCVideoTrack?
+    private var audioTrack: RTCAudioTrack?
+    private var pairing: Pairing?
+    private var clock: Timer?
+    private var deadline: Double = 0
+    private var lastFrame: Double = 0
+    private var lastEcho: Double = 0
+    private var tick = 0
+    private var echo = "—"
+    private var lastCounts: Counts?
+    private var totalPresent = 0.0
+    private var totalDisplay = 0.0
+    private var didSend = false
+
+    init?(invite: Invitation, quality: Quality, audio: Bool) {
+        guard let surface = Surface(frameSize: .zero) else {return nil}
+        self.surface = surface
+        self.invite = invite
+        self.quality = quality
+        self.audio = audio
+        factory = RTCPeerConnectionFactory(encoderFactory: RTCVideoEncoderFactoryH264(),
+                                            decoderFactory: RTCVideoDecoderFactoryH264())
+        super.init()
+        surface.input.send = { [weak self] packet in self?.send(packet) }
+        surface.input.onUnlock = { [weak self] in self?.locked = false }
+        surface.video.failed = { [weak self] message in self?.finish(message) }
+        surface.video.presented = { [weak self] size,delay in
+            guard let self, self.stage != .ended else {return}
+            self.totalPresent += 1
+            self.totalDisplay += max(0, delay)
+            self.lastFrame = CACurrentMediaTime()
+            if self.size != size {
+                self.surface.input.videoSize = size
+                self.size = size
+            }
+            self.ready()
+        }
+    }
+
+    private func change(_ next: Stage,timeout: Double = 0) {
+        guard stage != .ended else {return}
+        deadline = CACurrentMediaTime()+timeout
+        stage = next
+        onStage?(next)
+    }
+
+    func start() {
+        let config = RTCConfiguration()
+        config.sdpSemantics = .unifiedPlan
+        config.iceServers = []
+        config.bundlePolicy = .maxBundle
+        config.tcpCandidatePolicy = .disabled
+        config.continualGatheringPolicy = .gatherOnce
+        let constraints = RTCMediaConstraints(mandatoryConstraints: nil, optionalConstraints: nil)
+        guard let peer = factory.peerConnection(with:config, constraints:constraints, delegate:self) else {
+            finish("WebRTC 初始化失败"); return
+        }
+        pc = peer
+        let incoming = RTCRtpTransceiverInit()
+        incoming.direction = .recvOnly
+        guard peer.addTransceiver(of:.video,init:incoming) != nil,
+              !audio || peer.addTransceiver(of:.audio,init:incoming) != nil else {
+            finish("无法创建接收通道"); return
+        }
+        let dataConfig = RTCDataChannelConfiguration()
+        dataConfig.isOrdered = true
+        guard let channel = peer.dataChannel(forLabel:"framedesk.v1",configuration:dataConfig) else {
+            finish("无法建立控制通道"); return
+        }
+        dc = channel
+        channel.delegate = self
+        let timer = Timer(timeInterval:0.25,repeats:true) { [weak self] _ in self?.timerFired() }
+        clock = timer
+        RunLoop.main.add(timer,forMode:.common)
+        change(.preparing,timeout:10)
+        peer.offer(for:constraints) { [weak self] offer,_ in
+            DispatchQueue.main.async {
+                guard let self, let peer = self.pc else {return}
+                guard let offer else {self.finish("无法准备会话");return}
+                peer.setLocalDescription(offer) { [weak self] error in
+                    DispatchQueue.main.async {
+                        if error != nil {self?.finish("协商初始化失败")} else {self?.gathered()}
+                    }
+                }
+            }
+        }
+    }
+    private func gathered() {
+        guard !didSend, let peer = pc, peer.iceGatheringState == .complete,
+              let local = peer.localDescription else { return }
+        didSend = true
+        let lines = local.sdp.components(separatedBy:"\r\n")
+        let hashes = lines.compactMap { line -> String? in
+            guard line.hasPrefix("a=fingerprint:sha-256 ") else {return nil}
+            return line.split(separator:" ").last.map {String($0).replacingOccurrences(of:":",with:"").uppercased()}
+        }
+        guard let hash = hashes.first, hash.count == 64, Set(hashes).count == 1 else {
+            finish("无法核对本机证书");return
+        }
+        digits = stride(from:0,to:16,by:4).map { String(hash.dropFirst($0).prefix(4)) }.joined(separator:" ")
+        change(.approving,timeout:65)
+        let connection = Pairing(invite)
+        pairing = connection
+        connection.post(Request(SDP: local.sdp,Quality:quality,Audio:audio)) { [weak self] result in
+            guard let self, let pc = self.pc else { return }
+            self.pairing = nil
+            switch result {
+            case .failure(let error): self.finish(error.rawValue)
+            case .success(let answer):
+                self.canControl = answer.Input
+                self.canHear = answer.Audio && self.audio
+                self.change(.connecting,timeout:20)
+                pc.setRemoteDescription(RTCSessionDescription(type:.answer,sdp:answer.SDP)) { [weak self] err in
+                    DispatchQueue.main.async {
+                        guard let self, let connection = self.pc else {return}
+                        if err != nil {self.finish("无法识别工作站的媒体参数");return}
+                        for receiver in connection.receivers {self.attach(receiver)}
+                        self.ready()
+                    }
+                }
+            }
+        }
+    }
+    private func attach(_ receiver: RTCRtpReceiver) {
+        guard pc != nil else {return}
+        if let track = receiver.track as? RTCVideoTrack, videoTrack == nil {
+            videoTrack = track
+            track.add(surface.sink)
+        }
+        if let track = receiver.track as? RTCAudioTrack {
+            audioTrack = track
+            track.isEnabled = canHear
+        }
+    }
+    func volume(_ gain: Double) {
+        guard canHear else {return}
+        audioTrack?.source.volume = min(1,max(0,gain))
+    }
+    private func ready() {
+        if stage == .connecting && lastFrame > 0 && dc?.readyState == .open {
+            change(.live)
+        }
+    }
+    func setControl(_ on: Bool) {
+        if !on {
+            surface.input.enabled = false
+            controlling = false
+            send(["type":"pause"])
+        } else if canControl && stage == .live {
+            send(["type":"activate"])
+            controlling = true
+            surface.input.enabled = true
+            surface.window?.makeFirstResponder(surface.input)
+        }
+    }
+    func setLock(_ on: Bool) {
+        guard controlling else {return}
+        surface.input.relative = on
+        locked = surface.input.relative
+    }
+    func finish(_ message: String = "") {
+        guard stage != .ended else {return}
+        clock?.invalidate()
+        clock = nil
+        surface.input.enabled = false
+        send(["type":"bye"])
+        pairing?.cancel()
+        pairing = nil
+        videoTrack?.remove(surface.sink)
+        videoTrack = nil
+        audioTrack = nil
+        dc?.delegate = nil
+        pc?.delegate = nil
+        dc?.close()
+        dc = nil
+        pc?.close()
+        pc = nil
+        reason = message
+        change(.ended)
+    }
+    func send(_ packet: [String:Any]) {
+        guard let channel = dc, channel.readyState == .open,
+              let data = try? JSONSerialization.data(withJSONObject:packet) else {return}
+        if channel.bufferedAmount > 65536 || !channel.sendData(RTCDataBuffer(data:data,isBinary:false)) {
+            DispatchQueue.main.async { [weak self] in self?.finish("控制通道阻塞，已停止会话") }
+        }
+    }
+    private func timerFired() {
+        let now = CACurrentMediaTime()
+        if stage != .live && now > deadline {finish("连接超时，请核对防火墙和局域网权限");return}
+        guard dc?.readyState == .open else {return}
+        send(["type":"ping","seq":UInt64(now*1000000)])
+        if lastEcho > 0 && now-lastEcho > 3 {finish("工作站没有响应");return}
+        if stage == .live && now-lastFrame > 3 && surface.window?.occlusionState.contains(.visible)==true {
+            if controlling {setControl(false)}
+            if now-lastFrame > 10 {finish("画面已中断，已释放控制");return}
+        }
+        tick += 1
+        if tick%4 == 0 {
+            pc?.statistics { [weak self] report in
+                DispatchQueue.main.async {self?.update(report)}
+            }
+        }
+    }
+
+    private func update(_ report: RTCStatisticsReport) {
+        var m = Measurements()
+        var c = Counts()
+        var found = false
+        m.echo = echo
+        c.shown = totalPresent
+        c.presenting = totalDisplay
+        for stat in report.statistics.values {
+            let v = stat.values
+            func num(_ key:String) -> Double? { (v[key] as? NSNumber)?.doubleValue }
+            if stat.type == "candidate-pair", (v["state"] as? String) == "succeeded", let t = num("currentRoundTripTime") {
+                m.rtt = String(format:"%.1f ms",t*1000)
+            }
+            if stat.type == "inbound-rtp", (v["kind"] as? String) == "video" {
+                found = true
+                c.bytes = num("bytesReceived") ?? 0
+                c.decoded = num("framesDecoded") ?? 0
+                c.receive = num("framesReceived") ?? 0
+                c.decoding = num("totalDecodeTime") ?? 0
+                if let dropped = num("framesDropped"){m.dropped = "\(Int(dropped))"}
+                if let jitter = num("jitter"){m.jitter = String(format:"%.1f ms",jitter*1000)}
+                if let lost = num("packetsLost"), let got = num("packetsReceived"), got+lost>0 {
+                    m.lost = String(format:"%.2f%%",max(0,lost)/(lost+got)*100)
+                }
+            }
+        }
+        if let last = lastCounts, found, c.time>last.time {
+            let elapsed = c.time-last.time
+            m.bitrate = String(format:"%.2f Mbps",max(0,c.bytes-last.bytes)*8/elapsed/1e6)
+            m.decoded = String(format:"%.1f",max(0,c.decoded-last.decoded)/elapsed)
+            m.shown = String(format:"%.1f",max(0,c.shown-last.shown)/elapsed)
+            if c.receive>0 {m.receive = String(format:"%.1f",max(0,c.receive-last.receive)/elapsed)}
+            if c.decoded > last.decoded && c.decoding>0 {
+                m.decoding = String(format:"%.1f ms",(c.decoding-last.decoding)*1000/(c.decoded-last.decoded))
+            }
+            if c.shown > last.shown {m.presenting = String(format:"%.1f ms",(c.presenting-last.presenting)/(c.shown-last.shown))}
+        }
+        if found {lastCounts = c}
+        metrics = m
+    }
+}
+
+extension Session: RTCPeerConnectionDelegate, RTCDataChannelDelegate {
+    func peerConnection(_ p:RTCPeerConnection,didChange state:RTCSignalingState) {}
+    func peerConnection(_ p:RTCPeerConnection,didAdd stream:RTCMediaStream) {}
+    func peerConnection(_ p:RTCPeerConnection,didRemove stream:RTCMediaStream) {}
+    func peerConnectionShouldNegotiate(_ p:RTCPeerConnection) {}
+    func peerConnection(_ p:RTCPeerConnection,didChange state:RTCIceGatheringState) {
+        if state == .complete { DispatchQueue.main.async { [weak self] in self?.gathered() } }
+    }
+    func peerConnection(_ p:RTCPeerConnection,didChange state:RTCIceConnectionState) {
+        if state == .failed || state == .disconnected || state == .closed {
+            DispatchQueue.main.async { [weak self] in self?.finish("局域网连接已中断") }
+        }
+    }
+    func peerConnection(_ p:RTCPeerConnection,didGenerate c:RTCIceCandidate) {}
+    func peerConnection(_ p:RTCPeerConnection,didRemove candidates:[RTCIceCandidate]) {}
+    func peerConnection(_ p:RTCPeerConnection,didOpen channel:RTCDataChannel) {}
+    func peerConnection(_ p:RTCPeerConnection,didAdd r:RTCRtpReceiver,streams:[RTCMediaStream]) {
+        DispatchQueue.main.async { [weak self] in self?.attach(r) }
+    }
+    func dataChannelDidChangeState(_ channel: RTCDataChannel) {
+        let state = channel.readyState
+        DispatchQueue.main.async { [weak self] in
+            guard let self else {return}
+            if state == .open {self.timerFired();self.ready()}
+            if state == .closed {self.finish("工作站已停止共享")}
+        }
+    }
+    func dataChannel(_ channel:RTCDataChannel,didReceiveMessageWith buffer:RTCDataBuffer) {
+        guard buffer.data.count <= 8192,
+              let msg = try? JSONSerialization.jsonObject(with:buffer.data) as? [String:Any] else {return}
+        DispatchQueue.main.async { [weak self] in
+            guard let self,self.stage != .ended else {return}
+            let text = msg["message"] as? String ?? ""
+            switch msg["type"] as? String {
+            case "pong":
+                guard let sent = msg["seq"] as? NSNumber else {return}
+                self.lastEcho = CACurrentMediaTime()
+                self.echo = String(format:"%.1f ms", (self.lastEcho - sent.doubleValue/1e6)*1000)
+            case "media": self.mediaInfo = text
+            case "audioError": self.audioNote = text;self.canHear = false
+            case "error": self.finish(text)
+            default:break
+            }
+        }
+    }
+}

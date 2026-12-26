@@ -1,0 +1,483 @@
+import AppKit
+
+// Physical macOS virtual keys to PC scan set 1. Bit 8 represents an E0 prefix
+// internally only. Never derive a physical shortcut from a translated character.
+struct RemoteKeys {
+    static let scans: [UInt16: Int] = [
+        // A S D F H G Z X C V ISO B Q W E R Y T
+        0:0x1E, 1:0x1F, 2:0x20, 3:0x21, 4:0x23, 5:0x22, 6:0x2C, 7:0x2D,
+        8:0x2E, 9:0x2F, 10:0x56, 11:0x30, 12:0x10, 13:0x11, 14:0x12,
+        15:0x13, 16:0x15, 17:0x14,
+        // Number row
+        18:0x02, 19:0x03, 20:0x04, 21:0x05, 22:0x07, 23:0x06, 24:0x0D,
+        25:0x0A, 26:0x08, 27:0x0C, 28:0x09, 29:0x0B,
+        // Remaining alphanumeric, return, tab, space, grave, backspace, escape
+        30:0x1B, 31:0x18, 32:0x16, 33:0x1A, 34:0x17, 35:0x19, 36:0x1C,
+        37:0x26, 38:0x24, 39:0x28, 40:0x25, 41:0x27, 42:0x2B, 43:0x33,
+        44:0x35, 45:0x31, 46:0x32, 47:0x34, 48:0x0F, 49:0x39, 50:0x29,
+        51:0x0E, 53:0x01,
+        // Keypad
+        65:0x53, 67:0x37, 69:0x4E, 71:0x145, 75:0x135, 76:0x11C,
+        78:0x4A, 81:0x59, 82:0x52, 83:0x4F, 84:0x50, 85:0x51,
+        86:0x4B, 87:0x4C, 88:0x4D, 89:0x47, 91:0x48, 92:0x49,
+        // F1...F20
+        122:0x3B, 120:0x3C, 99:0x3D, 118:0x3E, 96:0x3F, 97:0x40,
+        98:0x41, 100:0x42, 101:0x43, 109:0x44, 103:0x57, 111:0x58,
+        105:0x64, 107:0x65, 113:0x66, 106:0x67, 64:0x68, 79:0x69,
+        80:0x6A, 90:0x6B,
+        // Menu, insert, home, page up, forward delete, end, page down, arrows
+        110:0x15D, 114:0x152, 115:0x147, 116:0x149, 117:0x153, 119:0x14F,
+        121:0x151, 123:0x14B, 124:0x14D, 125:0x150, 126:0x148
+    ]
+
+    private var keys: [UInt16: Int] = [:]
+    private var modifiers: Set<Int> = []
+    private var buttons: [Int: Int] = [:]
+    var dragging: Bool { !buttons.isEmpty }
+
+    static func packet(_ scan: Int, _ down: Bool) -> [String: Any] {
+        ["type":"key", "scan":scan & 0xff, "extended":scan & 0x100 != 0, "down":down]
+    }
+
+    mutating func key(_ code: UInt16, down: Bool, repeated: Bool = false) -> [String: Any]? {
+        if down {
+            guard let scan = Self.scans[code] else { return nil }
+            // Ignore OS repeats for keys held outside the session or since a reset.
+            guard repeated == (keys[code] != nil) else { return nil }
+            keys[code] = scan
+            return Self.packet(scan, true)
+        }
+        guard let scan = keys.removeValue(forKey: code) else { return nil }
+        return Self.packet(scan, false)
+    }
+
+    mutating func button(_ number: Int, down: Bool, middle: Bool) -> [String: Any]? {
+        guard (0...4).contains(number) else { return nil }
+        let target: Int
+        if down {
+            guard buttons[number] == nil else { return nil }
+            target = number == 0 && middle ? 2 : number
+            let held = buttons.values.contains(target)
+            buttons[number] = target
+            if held { return nil }
+        } else {
+            // Fn can be released before the mouse button.
+            guard let saved = buttons.removeValue(forKey: number) else { return nil }
+            target = saved
+            if buttons.values.contains(target) { return nil }
+        }
+        return ["type":"button", "button":target, "down":down]
+    }
+
+    mutating func update(_ flags: NSEvent.ModifierFlags, commandAsControl: Bool,
+                         optionAsControl: Bool) -> [[String: Any]] {
+        var desired = Set<Int>()
+        // IOKit/hidsystem/IOLLEvent.h, NX_DEVICE*KEYMASK. Some keyboards only
+        // supply the generic flag. In that case use the left variant.
+        func pair(_ flag: NSEvent.ModifierFlags, _ l: UInt, _ r: UInt, _ left: Int, _ right: Int) {
+            guard flags.contains(flag) else { return }
+            if flags.rawValue & l != 0 || flags.rawValue & r == 0 { desired.insert(left) }
+            if flags.rawValue & r != 0 { desired.insert(right) }
+        }
+        pair(.control, 1, 0x2000, 0x1D, 0x11D)
+        pair(.shift, 2, 4, 0x2A, 0x36)
+        pair(.command, 8, 0x10, commandAsControl ? 0x1D : 0x15B, commandAsControl ? 0x11D : 0x15C)
+        pair(.option, 0x20, 0x40, optionAsControl ? 0x1D : 0x38, optionAsControl ? 0x11D : 0x138)
+        // When Command and Control map to the same key, only release it once.
+        let up = modifiers.subtracting(desired).sorted().map { Self.packet($0, false) }
+        let down = desired.subtracting(modifiers).sorted().map { Self.packet($0, true) }
+        modifiers = desired
+        return up + down
+    }
+}
+
+struct PointerTransform {
+    // Coordinates are measured in the same backing space as the fitted video.
+    static func position(_ p: CGPoint, canvas: CGRect, frame: CGSize, dragging: Bool) -> CGPoint? {
+        guard frame.width > 0, frame.height > 0, canvas.width > 0, canvas.height > 0 else { return nil }
+        let fit = min(canvas.width / frame.width, canvas.height / frame.height)
+        let w = frame.width * fit, h = frame.height * fit
+        let u = (p.x - canvas.midX) / w + 0.5, v = (p.y - canvas.midY) / h + 0.5
+        guard u.isFinite, v.isFinite, dragging || (u >= 0 && v >= 0 && u < 1 && v < 1) else { return nil }
+        return CGPoint(x: min(1, max(0, u)), y: min(1, max(0, v)))
+    }
+}
+
+struct PointerAccumulator {
+    private var x: Double = 0, y: Double = 0
+    mutating func add(_ dx: Double, _ dy: Double) {
+        guard dx.isFinite, dy.isFinite else { return }
+        x += dx
+        y += dy
+    }
+
+    mutating func take(_ type: String) -> [String: Any]? {
+        let dx = Int(min(32767, max(-32767, x)))
+        let dy = Int(min(32767, max(-32767, y)))
+        guard dx != 0 || dy != 0 else { return nil }
+        x -= Double(dx)
+        y -= Double(dy)
+        return ["type":type, "dx":dx, "dy":dy]
+    }
+}
+
+/// A transparent, session-local responder above the aspect-fit video. No
+/// event taps, global monitors or accessibility privileges are needed.
+final class RemoteInput: NSView, NSTextInputClient {
+    var send: (([String: Any]) -> Void)?
+    var onUnlock: (() -> Void)?
+    var videoSize: CGSize = .zero {
+        didSet { if oldValue != .zero && videoSize != oldValue { releaseAll() } }
+    }
+    var enabled = false {
+        willSet { if !newValue && enabled { releaseAll() } }
+    }
+    var mode = 0 {
+        didSet { if oldValue != mode { releaseAll() } }
+    }
+    var textMode = false {
+        didSet { if oldValue != textMode { releaseAll() } }
+    }
+    var commandAsControl = true {
+        didSet { if oldValue != commandAsControl && mode == 3 { releaseAll() } }
+    }
+    var optionAsControl = false {
+        didSet { if oldValue != optionAsControl && mode == 3 { releaseAll() } }
+    }
+    var sensitivity: Double = 1
+    var relative: Bool {
+        get { locked }
+        set {
+            guard newValue != locked else { return }
+            if newValue { lockPointer() } else { releaseAll() }
+        }
+    }
+
+    private var locked = false
+    private var previousPointer: CGPoint?
+    private var state = RemoteKeys()
+    private var pending: CGPoint?
+    private var movement = PointerAccumulator()
+    private var wheel = PointerAccumulator()
+    private var timer: Timer?
+    private var composing = ""
+    private var selection = NSRange(location: 0, length: 0)
+    private var commandEvent: NSEvent?
+
+    override var isFlipped: Bool { true }
+    override var acceptsFirstResponder: Bool { enabled }
+    private var active: Bool {
+        enabled && videoSize.width > 0 && videoSize.height > 0 &&
+        !isHiddenOrHasHiddenAncestor && NSApp.isActive &&
+        window?.isKeyWindow == true && window?.firstResponder === self
+    }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        if let old = window, old !== newWindow {
+            releaseAll()
+            NotificationCenter.default.removeObserver(self)
+            NSWorkspace.shared.notificationCenter.removeObserver(self)
+        }
+        super.viewWillMove(toWindow: newWindow)
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard let window else { return }
+        window.acceptsMouseMovedEvents = true
+        let center = NotificationCenter.default
+        for name in [NSWindow.didResignKeyNotification, NSWindow.willCloseNotification,
+                     NSWindow.willMiniaturizeNotification, NSWindow.willBeginSheetNotification] {
+            center.addObserver(self, selector: #selector(lostFocus), name: name, object: window)
+        }
+        for name in [NSApplication.willResignActiveNotification, NSApplication.willTerminateNotification] {
+            center.addObserver(self, selector: #selector(lostFocus), name: name, object: nil)
+        }
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(lostFocus),
+            name: NSWorkspace.willSleepNotification, object: nil)
+    }
+
+    @objc private func lostFocus(_ notification: Notification) { releaseAll() }
+
+    override func resignFirstResponder() -> Bool {
+        releaseAll()
+        return super.resignFirstResponder()
+    }
+
+    override func viewDidHide() {
+        super.viewDidHide()
+        releaseAll()
+    }
+
+    func releaseAll() {
+        timer?.invalidate()
+        timer = nil
+        pending = nil
+        movement = PointerAccumulator()
+        wheel = PointerAccumulator()
+        state = RemoteKeys()
+        if hasMarkedText() {
+            unmarkText()
+            inputContext?.discardMarkedText()
+        }
+        if enabled { send?(["type":"release"]) }
+        if locked {
+            locked = false
+            CGAssociateMouseAndMouseCursorPosition(1)
+            if let previousPointer, NSApp.isActive { CGWarpMouseCursorPosition(previousPointer) }
+            previousPointer = nil
+            NSCursor.unhide()
+            onUnlock?()
+        }
+    }
+
+    private func lockPointer() {
+        guard enabled, let window, window.makeFirstResponder(self), active,
+              let first = NSScreen.screens.first, !visibleRect.isEmpty else {
+            onUnlock?()
+            return
+        }
+        releaseAll()
+        // Lock over the video so that button events cannot hit a toolbar.
+        let center = CGPoint(x: visibleRect.midX, y: visibleRect.midY)
+        let target = window.convertPoint(toScreen: convert(center, to: nil))
+        let quartz = CGPoint(x: target.x, y: first.frame.maxY - target.y)
+        let previous = CGEvent(source: nil)?.location
+        guard CGAssociateMouseAndMouseCursorPosition(0) == .success else {
+            onUnlock?()
+            return
+        }
+        guard CGWarpMouseCursorPosition(quartz) == .success else {
+            CGAssociateMouseAndMouseCursorPosition(1)
+            onUnlock?()
+            return
+        }
+        previousPointer = previous
+        locked = true
+        NSCursor.hide()
+    }
+
+    private func modifiers(_ flags: NSEvent.ModifierFlags) {
+        // IME Shift/Option state stays local while composing text.
+        let effective: NSEvent.ModifierFlags = textMode && flags.intersection([.control,.command]).isEmpty ? [] : flags
+        let changes = state.update(effective, commandAsControl: mode == 3 ? commandAsControl : mode != 1,
+                                   optionAsControl: mode == 3 && optionAsControl)
+        for packet in changes { send?(packet) }
+    }
+
+    override func flagsChanged(with event: NSEvent) {
+        guard active else { return }
+        flush()
+        modifiers(event.modifierFlags)
+        if event.keyCode == 57 && !textMode {
+            send?(RemoteKeys.packet(0x3A, true))
+            send?(RemoteKeys.packet(0x3A, false))
+        }
+    }
+
+    private func localShortcut(_ event: NSEvent) -> Bool {
+        let mask = event.modifierFlags
+        if mask.contains([.control, .option]) && event.keyCode == 36 {
+            releaseAll()
+            return true
+        }
+        return false
+    }
+
+    private func reserved(_ event: NSEvent) -> Bool {
+        let flags = event.modifierFlags
+        guard flags.contains(.command) else { return false }
+        // Keep Quit, Close, Hide, Minimize, app/window switching and native
+        // fullscreen available even when forwarding other Command shortcuts.
+        return [12,13,4,46,48,50].contains(event.keyCode) || (flags.contains(.control) && event.keyCode == 3)
+    }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        guard active else { return false }
+        if localShortcut(event) { return true }
+        guard event.modifierFlags.contains(.command), !reserved(event),
+              RemoteKeys.scans[event.keyCode] != nil else { return false }
+        keyDown(with: event)
+        return true
+    }
+
+    override func keyDown(with event: NSEvent) {
+        guard active, !localShortcut(event), !reserved(event) else { return }
+        flush()
+        modifiers(event.modifierFlags)
+        let key = event.keyCode
+        if textMode && event.modifierFlags.intersection([.command,.control]).isEmpty &&
+            (hasMarkedText() || key < 51 && ![36,48].contains(key)) {
+            commandEvent = event
+            interpretKeyEvents([event])
+            commandEvent = nil
+        } else if let packet = state.key(key, down: true, repeated: event.isARepeat) {
+            send?(packet)
+        }
+    }
+
+    override func keyUp(with event: NSEvent) {
+        guard active else { return }
+        flush()
+        if let packet = state.key(event.keyCode, down: false) { send?(packet) }
+        modifiers(event.modifierFlags)
+    }
+
+    private func position(_ event: NSEvent, dragging: Bool) -> CGPoint? {
+        let p = convert(event.locationInWindow, from: nil)
+        return PointerTransform.position(convertToBacking(p), canvas: convertToBacking(bounds),
+                                         frame: videoSize, dragging: dragging)
+    }
+
+    private func motion(_ event: NSEvent) {
+        guard active else { return }
+        if locked {
+            let scale = sensitivity.isFinite ? min(10, max(0.05, sensitivity)) : 1
+            movement.add(event.deltaX * scale, event.deltaY * scale)
+        } else {
+            guard let p = position(event, dragging: state.dragging) else { return }
+            pending = p
+        }
+        // Never queue hundreds of obsolete positions from a high-rate mouse.
+        if timer == nil {
+            let timer = Timer(timeInterval: 0.004, repeats: false) { [weak self] _ in
+                MainActor.assumeIsolated { self?.flush() }
+            }
+            RunLoop.main.add(timer, forMode: .common)
+            self.timer = timer
+        }
+    }
+
+    private func flush() {
+        timer?.invalidate()
+        timer = nil
+        guard active else { return }
+        if let point = pending {
+            pending = nil
+            send?(["type":"move", "x":point.x, "y":point.y])
+        }
+        if let packet = movement.take("relative") { send?(packet) }
+    }
+
+    private func mouseButton(_ event: NSEvent, down: Bool) {
+        if down && enabled { window?.makeFirstResponder(self) }
+        guard active else { return }
+        if !locked {
+            let point = position(event, dragging: !down && state.dragging)
+            if down && point == nil { return }
+            pending = point
+        }
+        flush()
+        modifiers(event.modifierFlags)
+        if let packet = state.button(event.buttonNumber, down: down,
+                                     middle: mode == 2 && event.modifierFlags.contains(.function)) {
+            send?(packet)
+        }
+    }
+
+    override func mouseMoved(with event: NSEvent) { motion(event) }
+    override func mouseDragged(with event: NSEvent) { motion(event) }
+    override func rightMouseDragged(with event: NSEvent) { motion(event) }
+    override func otherMouseDragged(with event: NSEvent) { motion(event) }
+    override func mouseDown(with event: NSEvent) { mouseButton(event, down: true) }
+    override func mouseUp(with event: NSEvent) { mouseButton(event, down: false) }
+    override func rightMouseDown(with event: NSEvent) { mouseButton(event, down: true) }
+    override func rightMouseUp(with event: NSEvent) { mouseButton(event, down: false) }
+    override func otherMouseDown(with event: NSEvent) { mouseButton(event, down: true) }
+    override func otherMouseUp(with event: NSEvent) { mouseButton(event, down: false) }
+
+    override func scrollWheel(with event: NSEvent) {
+        guard active else { return }
+        if !locked {
+            guard let p = position(event, dragging: state.dragging) else { return }
+            pending = p
+        }
+        flush()
+        modifiers(event.modifierFlags)
+        // NSEvent already incorporates the user's natural scrolling preference.
+        let scale: Double = event.hasPreciseScrollingDeltas ? 3 : 120
+        wheel.add(-event.scrollingDeltaX * scale, event.scrollingDeltaY * scale)
+        if let packet = wheel.take("wheel") { send?(packet) }
+    }
+
+    // Text mode is explicit. Marked composition stays on the Mac. Only commits
+    // are sent, split at Unicode scalar boundaries within the host packet limit.
+    static func chunks(_ value: String) -> [String] {
+        var result = [String](), current = ""
+        var units = 0
+        for scalar in value.unicodeScalars where scalar.value != 0 {
+            let count = scalar.value > 0xFFFF ? 2 : 1
+            if units + count > 512 {
+                result.append(current)
+                current = ""
+                units = 0
+            }
+            current.unicodeScalars.append(scalar)
+            units += count
+        }
+        if !current.isEmpty { result.append(current) }
+        return result
+    }
+
+    private func plain(_ value: Any) -> String {
+        (value as? NSAttributedString)?.string ?? (value as? String) ?? ""
+    }
+
+    func insertText(_ string: Any, replacementRange: NSRange) {
+        guard active && textMode else { return }
+        unmarkText()
+        for part in Self.chunks(plain(string)) { send?(["type":"text", "text":part]) }
+    }
+
+    override func doCommand(by selector: Selector) {
+        if let event = commandEvent, active, textMode {
+            if let packet = state.key(event.keyCode, down: true, repeated: event.isARepeat) { send?(packet) }
+        } else { super.doCommand(by: selector) }
+    }
+
+    func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
+        guard active && textMode else { return }
+        composing = plain(string)
+        selection = selectedRange
+        needsDisplay = true
+    }
+
+    func unmarkText() {
+        composing = ""
+        selection = NSRange(location: 0, length: 0)
+        needsDisplay = true
+    }
+
+    func selectedRange() -> NSRange { selection }
+    func hasMarkedText() -> Bool { !composing.isEmpty }
+    func markedRange() -> NSRange {
+        hasMarkedText() ? NSRange(location: 0, length: composing.utf16.count) : NSRange(location: NSNotFound, length: 0)
+    }
+    func validAttributesForMarkedText() -> [NSAttributedString.Key] { [] }
+    func attributedSubstring(forProposedRange range: NSRange, actualRange: NSRangePointer?) -> NSAttributedString? {
+        guard let valid = Range(range, in: composing) else { return nil }
+        actualRange?.pointee = range
+        return NSAttributedString(string: String(composing[valid]))
+    }
+    func characterIndex(for point: NSPoint) -> Int { NSNotFound }
+
+    private var markedRect: NSRect {
+        NSRect(x: 16, y: max(4, bounds.height - 58), width: max(1, bounds.width - 32), height: 30)
+    }
+    func firstRect(forCharacterRange range: NSRange, actualRange: NSRangePointer?) -> NSRect {
+        guard let window else { return .zero }
+        var caret = markedRect
+        caret.size.width = 1
+        return window.convertToScreen(convert(caret, to: nil))
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard hasMarkedText() else { return }
+        let attrs: [NSAttributedString.Key: Any] = [.font:NSFont.systemFont(ofSize: 15), .foregroundColor:NSColor.white]
+        var rect = markedRect
+        rect.size.width = min(rect.width, (composing as NSString).size(withAttributes: attrs).width + 20)
+        NSColor.black.withAlphaComponent(0.82).setFill()
+        NSBezierPath(roundedRect: rect, xRadius: 7, yRadius: 7).fill()
+        (composing as NSString).draw(in: rect.insetBy(dx: 9, dy: 5), withAttributes: attrs)
+    }
+}

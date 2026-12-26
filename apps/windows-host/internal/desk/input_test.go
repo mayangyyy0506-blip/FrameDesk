@@ -1,0 +1,115 @@
+package desk
+
+import (
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+	"unsafe"
+)
+
+func TestChordRelease(t *testing.T) {
+	if unsafe.Sizeof(nativeEvent{}) != 40 {
+		t.Fatal("Win64 INPUT size changed")
+	}
+	var got []nativeEvent
+	send := func(es []nativeEvent) int { got = append(got, es...); return len(es) }
+	var i Input
+	local := func(c control) bool { return c.key && c.code == 0x1d }
+	for _, msg := range []string{
+		`{"type":"key","scan":17,"down":false}`,
+		`{"type":"key","scan":29,"down":true}`,
+		`{"type":"key","scan":56,"down":true}`,
+		`{"type":"button","button":2,"down":true}`,
+		`{"type":"button","button":2,"down":true}`,
+		`{"type":"release"}`, `{"type":"release"}`,
+	} {
+		if err := i.apply([]byte(msg), send, local); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := []nativeEvent{keyboard(56, 8), mouse(32, 0, 0, 0), mouse(64, 0, 0, 0), keyboard(56, 10)}
+	if !reflect.DeepEqual(got, want) || len(i.held) != 0 {
+		t.Fatal(got)
+	}
+}
+
+func TestReleaseRetries(t *testing.T) {
+	var i Input
+	send := func(es []nativeEvent) int { return len(es) }
+	if err := i.apply([]byte(`{"type":"key","scan":83,"extended":true,"down":true}`), send, func(control) bool { return false }); err != nil {
+		t.Fatal(err)
+	}
+	if i.release(func([]nativeEvent) int { return 0 }) != errBlocked || len(i.held) != 1 {
+		t.Fatal("failed key-up lost")
+	}
+	if err := i.release(func(es []nativeEvent) int {
+		if es[0] != keyboard(83, 11) {
+			t.Fatal(es)
+		}
+		return 1
+	}); err != nil || len(i.held) != 0 {
+		t.Fatal(err)
+	}
+}
+
+func TestCoordinatesAndText(t *testing.T) {
+	var got []nativeEvent
+	var i Input
+	for _, msg := range []string{
+		`{"type":"move","x":0.5,"y":1}`,
+		`{"type":"wheel","dx":-120,"dy":240}`,
+		`{"type":"text","text":"帧🎬"}`,
+	} {
+		if err := i.apply([]byte(msg), func(es []nativeEvent) int { got = append(got, es...); return len(es) }, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := []nativeEvent{mouse(0x8001, 32768, 65535, 0), mouse(0x800, 0, 0, 240), mouse(0x1000, 0, 0, -120)}
+	for _, c := range []uint16{'帧', 0xd83c, 0xdfac} {
+		want = append(want, keyboard(c, 4), keyboard(c, 6))
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatal(got)
+	}
+}
+
+func TestBadPackets(t *testing.T) {
+	var i Input
+	for _, msg := range []string{
+		`{}`, `null`, `{"type":"move","y":0}`, `{"type":"move","x":0.1,"y":1.01}`,
+		`{"type":"button","button":5,"down":true}`, `{"type":"key","scan":1}`,
+		`{"type":"key","scan":94,"extended":true,"down":true}`,
+		`{"type":"relative","dx":40000,"dy":0}`, `{"type":"text","text":"\u0000"}`,
+		`{"type":"text","text":"` + strings.Repeat("字", 513) + `"}`, string([]byte{0xff}),
+	} {
+		if err := i.apply([]byte(msg), nil, nil); err != errInput {
+			t.Fatal("accepted invalid packet")
+		}
+	}
+}
+
+func TestConsent(t *testing.T) {
+	for _, g := range []grant{{false, false, true}, {true, true, false}, {true, false, true}} {
+		queue := make(chan any, 1)
+		go func() { r := (<-queue).(*request); r.resolve(g) }()
+		keys, audio, allow := approve("Mac", "1234", time.Second, queue, nil)
+		if keys != (g.ok && g.input) || audio != (g.ok && g.audio) || allow != g.ok {
+			t.Fatal("incorrect grant")
+		}
+	}
+	queue := make(chan any, 1)
+	if k, a, ok := approve("Mac", "1234", 5*time.Millisecond, queue, nil); k || a || ok {
+		t.Fatal("approval after timeout")
+	}
+	late := (<-queue).(*request)
+	late.resolve(grant{true, true, true})
+	if (<-late.result).ok {
+		t.Fatal("late grant")
+	}
+	closed := make(chan struct{})
+	close(closed)
+	if k, a, ok := approve("Mac", "1234", time.Second, nil, closed); k || a || ok {
+		t.Fatal("approved after closing")
+	}
+}

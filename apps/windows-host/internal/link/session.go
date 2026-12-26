@@ -1,0 +1,288 @@
+package link
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net"
+	"net/netip"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/pion/ice/v4"
+	"github.com/pion/rtcp"
+	"github.com/pion/rtp"
+	"github.com/pion/rtp/codecs"
+	"github.com/pion/webrtc/v4"
+	"github.com/pion/webrtc/v4/pkg/media"
+)
+
+const lease = 1250 * time.Millisecond
+const channelName = "framedesk.v1"
+
+type session struct {
+	*Host
+	pc         *webrtc.PeerConnection
+	video      *webrtc.TrackLocalStaticRTP
+	audio      *webrtc.TrackLocalStaticSample
+	ready      chan *webrtc.DataChannel
+	packets    chan []byte
+	opened     atomic.Bool
+	keyframe   atomic.Bool
+	allowInput bool
+	q          Quality
+}
+
+// One ordered reliable channel. The bounded queue fails closed rather than
+// losing a release or allowing stale messages to outlive the input lease.
+func (s *session) accept(ch *webrtc.DataChannel) {
+	if ch.Label() != channelName || !ch.Ordered() || ch.MaxRetransmits() != nil || ch.MaxPacketLifeTime() != nil || !s.opened.CompareAndSwap(false, true) {
+		s.cancel(errors.New("控制通道不兼容"))
+		return
+	}
+	ch.OnOpen(func() {
+		select {
+		case s.ready <- ch:
+		case <-s.ctx.Done():
+		}
+	})
+	ch.OnClose(func() { s.cancel(errors.New("会话已断开")) })
+	ch.OnMessage(func(m webrtc.DataChannelMessage) {
+		if len(m.Data) > 8192 || !m.IsString {
+			s.cancel(errors.New("无效的控制消息"))
+			return
+		}
+		select {
+		case <-s.ctx.Done():
+		case s.packets <- m.Data:
+		default:
+			s.cancel(errors.New("输入队列已满，已断开"))
+		}
+	})
+}
+
+func (h *Host) negotiate(req offer, remote netip.Addr, input, audio bool) (ans answer, run func(), err error) {
+	var cfg webrtc.SettingEngine
+	cfg.SetNetworkTypes([]webrtc.NetworkType{webrtc.NetworkTypeUDP4})
+	cfg.SetIncludeLoopbackCandidate(h.addr.IsLoopback())
+	cfg.SetIPFilter(func(ip net.IP) bool { return ip.Equal(h.addr.AsSlice()) })
+	cfg.SetRemoteIPFilter(func(ip net.IP) bool { return ip.Equal(remote.AsSlice()) })
+	cfg.SetICEMulticastDNSMode(ice.MulticastDNSModeDisabled)
+	cfg.SetICETimeouts(4*time.Second, 8*time.Second, 1*time.Second)
+	api := webrtc.NewAPI(webrtc.WithSettingEngine(cfg))
+	pc, e := api.NewPeerConnection(webrtc.Configuration{})
+	if e != nil {
+		return ans, nil, e
+	}
+	defer func() {
+		if err != nil {
+			pc.Close()
+		}
+	}()
+	s := &session{Host: h, pc: pc, q: req.Quality, allowInput: input, ready: make(chan *webrtc.DataChannel, 1), packets: make(chan []byte, 96)}
+	pc.OnConnectionStateChange(func(state webrtc.PeerConnectionState) {
+		switch state {
+		case webrtc.PeerConnectionStateClosed, webrtc.PeerConnectionStateFailed, webrtc.PeerConnectionStateDisconnected:
+			h.cancel(errors.New("对端已断开"))
+		}
+	})
+	pc.OnDataChannel(s.accept)
+	s.video, e = webrtc.NewTrackLocalStaticRTP(webrtc.RTPCodecCapability{
+		MimeType: webrtc.MimeTypeH264, ClockRate: 90000, SDPFmtpLine: "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f"}, "screen", "framedesk")
+	if e != nil {
+		return ans, nil, e
+	}
+	if err = s.attach(s.video); err != nil {
+		return
+	}
+	if audio {
+		s.audio, err = webrtc.NewTrackLocalStaticSample(webrtc.RTPCodecCapability{
+			MimeType: webrtc.MimeTypeOpus, ClockRate: 48000, Channels: 2, SDPFmtpLine: "minptime=10;useinbandfec=1;stereo=1"}, "system", "framedesk")
+		if err != nil {
+			return
+		}
+		if err = s.attach(s.audio); err != nil {
+			return
+		}
+	}
+	if e = pc.SetRemoteDescription(webrtc.SessionDescription{Type: webrtc.SDPTypeOffer, SDP: req.SDP}); e != nil {
+		return ans, nil, errors.New("无法识别主控端会话")
+	}
+	a, e := pc.CreateAnswer(nil)
+	if e != nil {
+		return ans, nil, e
+	}
+	complete := webrtc.GatheringCompletePromise(pc)
+	if e = pc.SetLocalDescription(a); e != nil {
+		return ans, nil, e
+	}
+	select {
+	case <-complete:
+	case <-time.After(5 * time.Second):
+		return ans, nil, errors.New("收集局域网地址超时")
+	case <-h.ctx.Done():
+		return ans, nil, h.ctx.Err()
+	}
+	return answer{pc.LocalDescription().SDP, input, audio}, s.run, nil
+}
+func (s *session) attach(track webrtc.TrackLocal) error {
+	sender, e := s.pc.AddTrack(track)
+	if e != nil {
+		return e
+	}
+	go func() {
+		for {
+			packets, _, err := sender.ReadRTCP()
+			if err != nil {
+				return
+			}
+			for _, packet := range packets {
+				switch packet.(type) {
+				case *rtcp.PictureLossIndication, *rtcp.FullIntraRequest:
+					s.keyframe.Store(true)
+				}
+			}
+		}
+	}()
+	return nil
+}
+func (s *session) run() {
+	defer s.pc.Close()
+	var ch *webrtc.DataChannel
+	select {
+	case <-s.ctx.Done():
+		return
+	case <-time.After(15 * time.Second):
+		s.cancel(errors.New("WebRTC 超时，请检查局域网 UDP 与防火墙"))
+		return
+	case ch = <-s.ready:
+	}
+	if s.ctx.Err() != nil {
+		return
+	}
+	info := "仅观看"
+	if s.allowInput {
+		info = "允许键鼠操作"
+	}
+	if s.audio != nil {
+		info += "  ·  共享系统声音"
+	}
+	s.ui.Connected(info)
+	notify := func(kind, msg string) {
+		b, _ := json.Marshal(map[string]any{"type": kind, "message": msg})
+		if s.ctx.Err() == nil {
+			_ = ch.SendText(string(b))
+		}
+	}
+	var wg sync.WaitGroup
+	if s.audio != nil {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			err := s.stream.Audio(s.ctx, func(data []byte, d time.Duration) error {
+				if s.ctx.Err() != nil {
+					return s.ctx.Err()
+				}
+				return s.audio.WriteSample(media.Sample{Data: data, Duration: d})
+			})
+			if err != nil && s.ctx.Err() == nil {
+				notify("audioError", err.Error())
+			}
+		}()
+	}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		err := s.sendFrames(notify)
+		if s.ctx.Err() == nil {
+			if err == nil {
+				err = errors.New("画面采集已停止")
+			}
+			notify("error", err.Error())
+			s.cancel(err)
+		}
+	}()
+	// Release immediately on termination, even if the encoder needs time to stop.
+	err := s.control(ch)
+	s.cancel(err)
+	s.input.Release()
+	wg.Wait()
+}
+
+func (s *session) sendFrames(notify func(string, string)) error {
+	// Timestamp the current access unit at the current clock position. Using
+	// the previous frame's duration would introduce jitter after a static image.
+	p := rtp.NewPacketizer(1180, 96, 0, &codecs.H264Payloader{}, rtp.NewRandomSequencer(), 90000)
+	start := time.Now()
+	s.keyframe.Store(true)
+	return s.stream.Video(s.ctx, s.q, &s.keyframe, func(data []byte, _ time.Duration) error {
+		timestamp := uint32(time.Since(start).Microseconds() * 90 / 1000)
+		for _, packet := range p.Packetize(data, 0) {
+			if s.ctx.Err() != nil {
+				return s.ctx.Err()
+			}
+			packet.Timestamp += timestamp
+			if err := s.video.WriteRTP(packet); err != nil {
+				return err
+			}
+		}
+		return nil
+	}, func(info string) { notify("media", info) })
+}
+
+func (s *session) control(ch *webrtc.DataChannel) error {
+	tick := time.NewTicker(100 * time.Millisecond)
+	defer tick.Stop()
+	deadline := time.Now().Add(lease)
+	active := false
+	for {
+		var b []byte
+		select {
+		case <-s.ctx.Done():
+			return context.Cause(s.ctx)
+		case <-tick.C:
+		case b = <-s.packets:
+		}
+		if s.ctx.Err() != nil {
+			return context.Cause(s.ctx)
+		}
+		if !time.Now().Before(deadline) {
+			return errors.New("心跳超时，已释放键鼠并断开")
+		}
+		if b == nil {
+			continue
+		}
+		var data struct {
+			Type string
+			Seq  uint64
+		}
+		if json.Unmarshal(b, &data) != nil {
+			return errors.New("控制消息格式错误")
+		}
+		switch data.Type {
+		case "ping":
+			deadline = time.Now().Add(lease)
+			pong, _ := json.Marshal(map[string]any{"type": "pong", "seq": data.Seq})
+			if ch.BufferedAmount() > 65536 || ch.SendText(string(pong)) != nil {
+				return errors.New("控制通道阻塞")
+			}
+		case "activate":
+			active = s.allowInput
+		case "pause":
+			active = false
+			s.input.Release()
+		case "release":
+			s.input.Release()
+		case "bye":
+			return errors.New("主控端已断开")
+		default:
+			if !active {
+				return errors.New("未授权的键鼠消息，已断开")
+			}
+			if err := s.input.Apply(b); err != nil {
+				return err
+			}
+		}
+	}
+}

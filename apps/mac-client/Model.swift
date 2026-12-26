@@ -1,0 +1,122 @@
+import SwiftUI
+
+enum Page: String, CaseIterable {
+    case home = "连接工作站", quality = "画面与声音", keys = "键盘与鼠标", help = "连接指南"
+    var symbol: String {
+        switch self {
+        case .home: return "display"
+        case .quality: return "slider.horizontal.3"
+        case .keys: return "keyboard"
+        case .help: return "questionmark.circle"
+        }
+    }
+}
+enum Preset: String, CaseIterable, Codable {
+    case fast = "极速", normal = "均衡", clear = "高清", design = "专业设计", animate = "动画制作", custom = "自定义"
+    var quality: Quality {
+        switch self {
+        case .fast: return Quality(Width:1280,Height:720,FPS:60,Kbps:8000)
+        case .normal,.custom: return Quality()
+        case .clear: return Quality(Width:2560,Height:1440,FPS:60,Kbps:36000)
+        case .design: return Quality(Width:3840,Height:2160,FPS:30,Kbps:52000)
+        case .animate: return Quality(Width:1920,Height:1080,FPS:60,Kbps:32000)
+        }
+    }
+    var detail: String {
+        switch self {
+        case .fast:return "优先降低传输负载，适合带宽有限的网络。"
+        case .normal:return "兼顾文字清晰度与响应速度，适合日常操作。"
+        case .clear:return "保留更多纹理和界面细节，需要更高带宽。"
+        case .design:return "优先保留空间分辨率，适合检查曲线和静态细节。"
+        case .animate:return "为连续旋转和时间轴操作增加码率，使用 60 fps 目标。"
+        case .custom:return "分别指定传输尺寸上限、帧率与目标码率。"
+        }
+    }
+}
+let mappings = ["Mac 习惯","Windows 键位","专业 3D","自定义"]
+struct Options: Codable {
+    var preset = Preset.normal
+    var custom = Quality()
+    var audio = true
+    var mode = 2
+    var sensitivity = 1.0
+    var commandCtrl = true
+    var optionCtrl = false
+    var quality: Quality { preset == .custom ? custom : preset.quality }
+}
+
+final class Model: ObservableObject {
+    @Published var page = Page.home
+    @Published var address = ""
+    @Published var code = ""
+    @Published var notification = ""
+    @Published var problem = false
+    @Published var session: Session?
+    @Published var options = Options() {
+        didSet {
+            if let bytes = try? JSONEncoder().encode(options) { UserDefaults.standard.set(bytes, forKey:"options") }
+            if let session { apply(session.surface.input) }
+        }
+    }
+    @Published var recent = UserDefaults.standard.stringArray(forKey:"recent") ?? []
+    init() {
+        if let data = UserDefaults.standard.data(forKey:"options"),
+           let v = try? JSONDecoder().decode(Options.self,from:data),
+           mappings.indices.contains(v.mode), v.custom.valid { options = v }
+    }
+    func apply(_ input: RemoteInput) {
+        input.mode = options.mode
+        input.sensitivity = options.sensitivity
+        input.commandAsControl = options.commandCtrl
+        input.optionAsControl = options.optionCtrl
+    }
+    func splitInvite(_ text: String) {
+        if let sep = text.firstIndex(of:"#") {
+            address = String(text[..<sep]).trimmingCharacters(in:.whitespacesAndNewlines)
+            code = String(text[text.index(after:sep)...]).trimmingCharacters(in:.whitespacesAndNewlines)
+        }
+    }
+    func pasted() {
+        guard let text = NSPasteboard.general.string(forType:.string),
+              let invite = try? Invitation(address:text,code:"") else {
+            show("剪贴板中没有可用的完整邀请，请在 Windows 端点击“复制完整邀请”。",error:true)
+            return
+        }
+        address = invite.endpoint
+        code = invite.pin
+        show("已粘贴邀请，请核对主机地址。")
+    }
+    func show(_ text:String,error:Bool=false) {problem = error; notification = text}
+    func start() {
+        guard session == nil else {return}
+        guard options.quality.valid else {show("请先在画面设置中检查自定义参数。",error:true);return}
+        do {
+            let invite = try Invitation(address:address,code:code)
+            guard let connection = Session(invite:invite,quality:options.quality,audio:options.audio) else {
+                show("无法使用 Metal 显示画面。",error:true);return
+            }
+            apply(connection.surface.input)
+            connection.onStage = { [weak self, weak connection] stage in
+                guard let self, let connection, self.session === connection else {return}
+                if stage == .live {
+                    self.recent = Array(([invite.endpoint] + self.recent.filter{$0 != invite.endpoint}).prefix(4))
+                    UserDefaults.standard.set(self.recent,forKey:"recent")
+                } else if stage == .ended {
+                    self.session = nil
+                    self.page = .home
+                    self.code = ""
+                    self.show(connection.reason.isEmpty ? "已断开连接" : connection.reason,error:!connection.reason.isEmpty)
+                }
+            }
+            session = connection
+            show("")
+            address = invite.endpoint
+            code = ""
+            connection.start()
+        } catch {show(error.localizedDescription,error:true)}
+    }
+    func forget() {
+        recent = []
+        UserDefaults.standard.removeObject(forKey:"recent")
+    }
+}
