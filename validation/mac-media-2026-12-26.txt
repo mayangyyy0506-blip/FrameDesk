@@ -1,0 +1,10 @@
+GPU Apple M4
+screen points=(1470.0, 956.0) scale=2.0 maxFPS=60
+main mode pixels=2940x1912 Hz=60.0
+H.264 hardware API=true
+PASS H.264 1920x1080 single frame HW NV12 Metal Y/Y/Cb/Cr=[64, 192, 128, 128]
+PASS H.264 3840x2160 single frame HW NV12 Metal Y/Y/Cb/Cr=[64, 192, 128, 128]
+HEVC hardware API=true
+PASS HEVC 1920x1080 single frame HW NV12 Metal Y/Y/Cb/Cr=[64, 192, 128, 128]
+PASS HEVC 3840x2160 single frame HW NV12 Metal Y/Y/Cb/Cr=[64, 192, 128, 128]
+AV1 hardware API=true

@@ -1,0 +1,13 @@
+.DS_Store
+.build/
+DerivedData/
+*.xcuserstate
+xcuserdata/
+out/
+local/
+*.log
+*.pfx
+*.p12
+*.key
+.env
+__pycache__/
