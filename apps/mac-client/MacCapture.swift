@@ -29,10 +29,19 @@ final class MacCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         super.init()
     }
 
-    func start() {
+    private var stopped = false
+
+    func start(retriesLeft: Int = 2) {
+        stopped = false
         SCShareableContent.getExcludingDesktopWindows(false, onScreenWindowsOnly: false) { [weak self] content, error in
-            guard let self else { return }
+            guard let self, !self.stopped else { return }
             if let error {
+                if retriesLeft > 0 {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+                        self?.start(retriesLeft: retriesLeft - 1)
+                    }
+                    return
+                }
                 self.onError?("无法获取 Mac 屏幕（请检查屏幕录制权限）：\(error.localizedDescription)")
                 return
             }
@@ -56,8 +65,15 @@ final class MacCapture: NSObject, SCStreamOutput, SCStreamDelegate {
                     try? stream.addStreamOutput(self, type: .audio, sampleHandlerQueue: self.audioQueue)
                 }
                 stream.startCapture { [weak self] err in
-                    guard let self else { return }
+                    guard let self, !self.stopped else { return }
                     if let err {
+                        if retriesLeft > 0 {
+                            self.stream = nil
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+                                self?.start(retriesLeft: retriesLeft - 1)
+                            }
+                            return
+                        }
                         self.onError?("启动 Mac 屏幕采集失败：\(err.localizedDescription)")
                     } else {
                         self.onInfo?("\(cfg.width)x\(cfg.height) / \(self.quality.FPS) fps / ScreenCaptureKit / H.264 VideoToolbox")
@@ -112,6 +128,7 @@ final class MacCapture: NSObject, SCStreamOutput, SCStreamDelegate {
     }
 
     func stop() {
+        stopped = true
         let s = stream
         stream = nil
         s?.stopCapture(completionHandler: nil)

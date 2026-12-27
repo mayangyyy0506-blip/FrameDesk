@@ -38,9 +38,9 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         #endif
     }
-    func windowWillClose(_ notification:Notification) { model.session?.finish(); model.host.stopListening() }
+    func windowWillClose(_ notification:Notification) { model.cancelReconnectAndExit(); model.host.stopListening() }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender:NSApplication)->Bool {true}
-    func applicationWillTerminate(_ notification: Notification) {model.session?.finish(); model.host.stopListening()}
+    func applicationWillTerminate(_ notification: Notification) { model.cancelReconnectAndExit(); model.host.stopListening() }
     private func configureMenu() {
         let menu = NSMenu()
         func group(_ name:String)->NSMenu{

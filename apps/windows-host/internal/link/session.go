@@ -6,6 +6,8 @@ import (
 	"errors"
 	"net"
 	"net/netip"
+	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -20,8 +22,18 @@ import (
 	"github.com/pion/webrtc/v4/pkg/media"
 )
 
-const lease = 1100 * time.Millisecond
+const defaultLease = 15 * time.Second
+const inputSafeRelease = 1500 * time.Millisecond
 const channelName = "framedesk.v1"
+
+func sessionLease() time.Duration {
+	if raw := os.Getenv("FRAMEDESK_LEASE_MS"); raw != "" {
+		if ms, err := strconv.Atoi(raw); err == nil && ms >= 400 && ms <= 60000 {
+			return time.Duration(ms) * time.Millisecond
+		}
+	}
+	return defaultLease
+}
 
 type session struct {
 	*Host
@@ -81,7 +93,7 @@ func (h *Host) negotiate(ctx context.Context, cancel context.CancelCauseFunc, re
 	cfg.SetIPFilter(func(ip net.IP) bool { return ip.Equal(h.addr.AsSlice()) })
 	cfg.SetRemoteIPFilter(func(ip net.IP) bool { return ip.Equal(remote.AsSlice()) })
 	cfg.SetICEMulticastDNSMode(ice.MulticastDNSModeDisabled)
-	cfg.SetICETimeouts(4*time.Second, 8*time.Second, 1*time.Second)
+	cfg.SetICETimeouts(8*time.Second, 15*time.Second, 2*time.Second)
 	api := webrtc.NewAPI(webrtc.WithSettingEngine(cfg))
 	pc, e := api.NewPeerConnection(webrtc.Configuration{})
 	if e != nil {
@@ -106,11 +118,29 @@ func (h *Host) negotiate(ctx context.Context, cancel context.CancelCauseFunc, re
 	}
 	s.drawCursor.Store(true)
 	s.privacyActive.Store(adapt.PrivacyActive)
+	var discMu sync.Mutex
+	var discTimer *time.Timer
 	pc.OnConnectionStateChange(func(state webrtc.PeerConnectionState) {
+		discMu.Lock()
+		if discTimer != nil && state == webrtc.PeerConnectionStateConnected {
+			discTimer.Stop()
+			discTimer = nil
+		}
 		switch state {
-		case webrtc.PeerConnectionStateClosed, webrtc.PeerConnectionStateFailed, webrtc.PeerConnectionStateDisconnected:
+		case webrtc.PeerConnectionStateDisconnected:
+			if discTimer == nil {
+				discTimer = time.AfterFunc(10*time.Second, func() {
+					s.cancel(errors.New("对端网络连接超时"))
+				})
+			}
+		case webrtc.PeerConnectionStateClosed, webrtc.PeerConnectionStateFailed:
+			if discTimer != nil {
+				discTimer.Stop()
+				discTimer = nil
+			}
 			s.cancel(errors.New("对端已断开"))
 		}
+		discMu.Unlock()
 	})
 	pc.OnDataChannel(s.accept)
 	s.video, e = webrtc.NewTrackLocalStaticRTP(webrtc.RTPCodecCapability{
@@ -248,6 +278,13 @@ func (s *session) run() string {
 	}()
 	// Release immediately on termination, even if the encoder needs time to stop.
 	err := s.control(ch)
+	if err != nil && (err.Error() == "已停止共享" || err.Error() == "已停止服务") {
+		if ch != nil && ch.ReadyState() == webrtc.DataChannelStateOpen {
+			b, _ := json.Marshal(map[string]any{"type": "bye", "reason": "peer_stopped"})
+			_ = ch.SendText(string(b))
+			time.Sleep(30 * time.Millisecond)
+		}
+	}
 	s.cancel(err)
 	s.input.Release()
 	wg.Wait()
@@ -316,10 +353,15 @@ func (s *session) sendFrames(notify func(string, string)) error {
 			restoring = true
 			continue
 		}
-		// Automatically reopen capture when Windows changes desktop mode/resolution (DXGI_ERROR_ACCESS_LOST).
-		if err != nil && s.ctx.Err() == nil && reopens < 3 && strings.Contains(err.Error(), "Desktop changed") {
+		// Automatically reopen capture during display mode/resolution settling or transient DXGI loss.
+		if err != nil && s.ctx.Err() == nil && reopens < 8 && isTransientCaptureErr(err.Error()) {
 			reopens++
-			time.Sleep(150 * time.Millisecond)
+			backoff := time.Duration(200+reopens*50) * time.Millisecond
+			select {
+			case <-time.After(backoff):
+			case <-s.ctx.Done():
+				return s.ctx.Err()
+			}
 			continue
 		}
 		return err
@@ -327,10 +369,29 @@ func (s *session) sendFrames(notify func(string, string)) error {
 	return s.ctx.Err()
 }
 
+func isTransientCaptureErr(msg string) bool {
+	for _, token := range []string{
+		"Desktop changed",
+		"DXGI desktop duplication",
+		"Find adapter",
+		"Desktop texture",
+		"Encoder produced no frames",
+		"Access denied",
+		"access lost",
+	} {
+		if strings.Contains(msg, token) {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *session) control(ch *webrtc.DataChannel) error {
 	tick := time.NewTicker(40 * time.Millisecond)
 	defer tick.Stop()
-	deadline := time.Now().Add(lease)
+	leaseDur := sessionLease()
+	lastPing := time.Now()
+	releasedForGap := false
 	active := false
 	lastShape := ""
 	var lastClipSeq uint32
@@ -370,8 +431,14 @@ func (s *session) control(ch *webrtc.DataChannel) error {
 		if s.ctx.Err() != nil {
 			return context.Cause(s.ctx)
 		}
-		if !time.Now().Before(deadline) {
+		gap := time.Since(lastPing)
+		if gap >= leaseDur {
 			return errors.New("心跳超时，已释放键鼠并断开")
+		}
+		if gap >= inputSafeRelease && !releasedForGap {
+			// Safely release any stuck keys/buttons during a transient stall without dropping the session!
+			s.input.Release()
+			releasedForGap = true
 		}
 		if b == nil {
 			continue
@@ -391,11 +458,14 @@ func (s *session) control(ch *webrtc.DataChannel) error {
 		}
 		switch data.Type {
 		case "ping":
-			deadline = time.Now().Add(lease)
+			lastPing = time.Now()
+			releasedForGap = false
 			pong, _ := json.Marshal(map[string]any{"type": "pong", "seq": data.Seq})
 			if ch.BufferedAmount() > 65536 || ch.SendText(string(pong)) != nil {
 				return errors.New("控制通道阻塞")
 			}
+		case "keyframe":
+			s.keyframe.Store(true)
 		case "privacy":
 			if data.Enabled == nil {
 				return errors.New("控制消息格式错误")

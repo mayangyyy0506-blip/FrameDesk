@@ -189,6 +189,8 @@ type Session struct {
 	controlling   atomic.Bool
 	liveFired     atomic.Bool
 	ended         atomic.Bool
+	userClosed    atomic.Bool
+	peerStopped   atomic.Bool
 	lastPong      atomic.Int64
 }
 
@@ -216,8 +218,16 @@ func (s *Session) Close(reason string) {
 	if reason == "" {
 		reason = "已断开连接"
 	}
+	s.userClosed.Store(true)
 	_ = s.SendJSON(map[string]any{"type": "bye"})
 	s.cancel(errors.New(reason))
+}
+
+func (s *Session) UserClosed() bool  { return s.userClosed.Load() }
+func (s *Session) PeerStopped() bool { return s.peerStopped.Load() }
+
+func (s *Session) RequestKeyframe() {
+	_ = s.SendJSON(map[string]any{"type": "keyframe"})
 }
 
 func (s *Session) Controlling() bool { return s.controlling.Load() }
@@ -414,7 +424,7 @@ func (s *Session) finish(reason string) {
 func (s *Session) run() {
 	var cfg webrtc.SettingEngine
 	cfg.SetNetworkTypes([]webrtc.NetworkType{webrtc.NetworkTypeUDP4})
-	cfg.SetICETimeouts(4*time.Second, 8*time.Second, 1*time.Second)
+	cfg.SetICETimeouts(8*time.Second, 15*time.Second, 2*time.Second)
 	if addr, err := netip.ParseAddr(s.target.Host); err == nil && addr.IsLoopback() {
 		cfg.SetIncludeLoopbackCandidate(true)
 	}
@@ -549,6 +559,9 @@ func (s *Session) run() {
 			if s.cb.OnMetaChange != nil {
 				s.cb.OnMetaChange()
 			}
+		case "bye":
+			s.peerStopped.Store(true)
+			s.finish("对方已主动停止共享")
 		case "error":
 			if msg.Message != "" {
 				s.finish(msg.Message)
@@ -558,11 +571,29 @@ func (s *Session) run() {
 		}
 	})
 
+	var discMu sync.Mutex
+	var discTimer *time.Timer
 	pc.OnConnectionStateChange(func(state webrtc.PeerConnectionState) {
+		discMu.Lock()
+		if discTimer != nil && state == webrtc.PeerConnectionStateConnected {
+			discTimer.Stop()
+			discTimer = nil
+		}
 		switch state {
-		case webrtc.PeerConnectionStateClosed, webrtc.PeerConnectionStateFailed, webrtc.PeerConnectionStateDisconnected:
+		case webrtc.PeerConnectionStateDisconnected:
+			if discTimer == nil {
+				discTimer = time.AfterFunc(10*time.Second, func() {
+					s.finish("局域网连接已中断")
+				})
+			}
+		case webrtc.PeerConnectionStateClosed, webrtc.PeerConnectionStateFailed:
+			if discTimer != nil {
+				discTimer.Stop()
+				discTimer = nil
+			}
 			s.finish("局域网连接已中断")
 		}
+		discMu.Unlock()
 	})
 
 	pc.OnTrack(func(track *webrtc.TrackRemote, _ *webrtc.RTPReceiver) {
@@ -626,7 +657,7 @@ func (s *Session) run() {
 		return
 	}
 
-	// Heartbeat loop
+	// Heartbeat loop (15s tolerance for smooth Virtual Desktop / Space residency)
 	tick := time.NewTicker(250 * time.Millisecond)
 	defer tick.Stop()
 	for {
@@ -636,7 +667,7 @@ func (s *Session) run() {
 			return
 		case now := <-tick.C:
 			_ = s.SendJSON(map[string]any{"type": "ping", "seq": uint64(now.UnixMicro())})
-			if last := s.lastPong.Load(); last > 0 && time.Since(time.Unix(0, last)) > 3500*time.Millisecond {
+			if last := s.lastPong.Load(); last > 0 && time.Since(time.Unix(0, last)) > 15*time.Second {
 				s.finish("对方没有响应")
 				return
 			}
@@ -740,10 +771,44 @@ func extractFingerprint(sdp string) (digits, full string, err error) {
 	return strings.Join([]string{fp[:4], fp[4:8], fp[8:12], fp[12:16]}, " "), fp, nil
 }
 
+func isRetryableHandshakeErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "未能连接") ||
+		strings.Contains(msg, "连接已中断") ||
+		strings.Contains(msg, "活跃连接")
+}
+
 func Handshake(ctx context.Context, target Target, store *trust.Store, sdp, sdpFP string, quality link.Quality, audio bool, screenW, screenH int) (HandshakeResult, error) {
+	var lastErr error
+	for attempt := 0; attempt < 3; attempt++ {
+		if attempt > 0 {
+			backoff := time.Duration(350*attempt) * time.Millisecond
+			select {
+			case <-time.After(backoff):
+			case <-ctx.Done():
+				return HandshakeResult{}, ctx.Err()
+			}
+		}
+		res, err := handshakeOnce(ctx, target, store, sdp, sdpFP, quality, audio, screenW, screenH)
+		if err == nil {
+			return res, nil
+		}
+		lastErr = err
+		if !isRetryableHandshakeErr(err) {
+			return HandshakeResult{}, err
+		}
+	}
+	return HandshakeResult{}, lastErr
+}
+
+func handshakeOnce(ctx context.Context, target Target, store *trust.Store, sdp, sdpFP string, quality link.Quality, audio bool, screenW, screenH int) (HandshakeResult, error) {
 	var certHash string
 	var certMu sync.Mutex
 	tr := &http.Transport{
+		DisableKeepAlives: true,
 		TLSClientConfig: &tls.Config{
 			MinVersion:         tls.VersionTLS13,
 			InsecureSkipVerify: true, // Pinning enforced explicitly in VerifyPeerCertificate + Ed25519 challenge!

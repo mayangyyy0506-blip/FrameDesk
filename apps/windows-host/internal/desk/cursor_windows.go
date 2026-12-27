@@ -107,3 +107,20 @@ func WriteClipboardText(text string) {
 	}
 	_ = clip(0, text)
 }
+
+var setThreadExecState = kernel32.NewProc("SetThreadExecutionState")
+
+// SetKeepAwake prevents Windows from sleeping or turning off the display
+// pipeline while a resident remote session is active.
+func SetKeepAwake(on bool) {
+	const (
+		esContinuous      = 0x80000000
+		esSystemRequired  = 0x00000001
+		esDisplayRequired = 0x00000002
+	)
+	if on {
+		setThreadExecState.Call(esContinuous | esSystemRequired | esDisplayRequired)
+	} else {
+		setThreadExecState.Call(esContinuous)
+	}
+}

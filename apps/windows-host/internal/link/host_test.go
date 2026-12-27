@@ -218,10 +218,17 @@ func TestClipboardSync(t *testing.T) {
 	h.SetDeskSync(DeskSync{WriteClipboard: func(s string) { written = s }})
 	s := session{Host: h, ctx: ctx, cancel: cancel, allowInput: true, packets: make(chan []byte, 4), resize: make(chan Quality, 1)}
 	s.packets <- []byte(`{"type":"clipboard","text":"hello 璐线"}`)
+	s.packets <- []byte(`{"type":"keyframe"}`)
 	s.packets <- []byte(`{"type":"bye"}`)
 	_ = s.control(nil)
 	if written != "hello 璐线" {
 		t.Fatalf("expected clipboard write, got %q", written)
+	}
+	if !s.keyframe.Load() {
+		t.Fatal("keyframe command did not arm keyframe flag")
+	}
+	if !isTransientCaptureErr("桌面采集中断 · DXGI desktop duplication") || isTransientCaptureErr("invalid codec") {
+		t.Fatal("transient capture error classification failed")
 	}
 }
 

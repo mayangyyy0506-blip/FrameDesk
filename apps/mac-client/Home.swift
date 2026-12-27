@@ -180,7 +180,7 @@ private struct ConnectionForm: View {
                         Spacer()
                     }
                     Button {
-                        model.host.stopActiveSession("本机主动停止共享")
+                        model.host.stopActiveSession("本机主动停止共享", userStopped: true)
                     } label: {
                         HStack(spacing: 8) {
                             Image(systemName: "power")

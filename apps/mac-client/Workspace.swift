@@ -41,12 +41,13 @@ struct Workspace: View {
             }
             .allowsHitTesting(false)
 
-            // Connecting / Approval waiting view with BIG RED cancel button
+            // Connecting / Approval / Auto-Reconnecting waiting view with BIG RED cancel button
             if session.stage != .live {
                 Color(nsColor: .windowBackgroundColor)
                 VStack(spacing: 22) {
                     Image(nsImage: Brand.logo)
-                    Text(title).font(.system(size: 24, weight: .bold))
+                    Text(!model.reconnectingMessage.isEmpty ? model.reconnectingMessage : title)
+                        .font(.system(size: 24, weight: .bold))
                     Text(session.peerName == session.target.endpoint ? session.target.endpoint : "\(session.peerName)  ·  \(session.target.endpoint)")
                         .font(.body.monospaced()).foregroundStyle(.secondary)
                     if session.stage == .approving {
@@ -68,7 +69,10 @@ struct Workspace: View {
                         ProgressView().controlSize(.small)
                     }
                     Button {
-                        session.finish("已取消连接")
+                        if session.surface.window?.styleMask.contains(.fullScreen) == true {
+                            session.surface.window?.toggleFullScreen(nil)
+                        }
+                        model.cancelReconnectAndExit("已取消连接")
                     } label: {
                         HStack(spacing: 8) {
                             Image(systemName: "xmark.circle.fill")
@@ -132,6 +136,36 @@ struct Workspace: View {
                 orbController.reposition()
                 focus()
             }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didChangeOcclusionStateNotification)) { note in
+            guard let win = note.object as? NSWindow, win === session.surface.window else { return }
+            updateSpaceResidency(window: win)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
+            guard let win = session.surface.window else { return }
+            updateSpaceResidency(window: win, forceBackground: true)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            guard let win = session.surface.window else { return }
+            updateSpaceResidency(window: win)
+        }
+    }
+
+    private func updateSpaceResidency(window: NSWindow, forceBackground: Bool = false) {
+        guard session.stage == .live else { return }
+        let visible = !forceBackground && NSApp.isActive && window.occlusionState.contains(.visible)
+        if !visible {
+            session.setBackgroundResident(true)
+            orbController.setHiddenForSpaceSwitch(true)
+            restorePresentationOptions()
+        } else {
+            session.setBackgroundResident(false)
+            orbController.setHiddenForSpaceSwitch(false)
+            if window.styleMask.contains(.fullScreen) {
+                NSApp.presentationOptions = [.fullScreen, .autoHideMenuBar, .autoHideDock]
+            }
+            window.makeKey()
+            focus()
         }
     }
 

@@ -25,6 +25,7 @@ type AudioPlayer struct {
 	pcmBuf  [5760 * 2]C.short
 	volBits atomic.Uint32
 	muted   atomic.Bool
+	bgMuted atomic.Bool
 }
 
 func OpenAudioPlayer() (*AudioPlayer, error) {
@@ -58,11 +59,12 @@ func (p *AudioPlayer) Volume() float32 {
 	return math.Float32frombits(p.volBits.Load())
 }
 
-func (p *AudioPlayer) SetMuted(m bool) { p.muted.Store(m) }
-func (p *AudioPlayer) Muted() bool     { return p.muted.Load() }
+func (p *AudioPlayer) SetMuted(m bool)           { p.muted.Store(m) }
+func (p *AudioPlayer) Muted() bool               { return p.muted.Load() }
+func (p *AudioPlayer) SetBackgroundMuted(m bool) { p.bgMuted.Store(m) }
 
 func (p *AudioPlayer) effectiveVolume() float32 {
-	if p.muted.Load() {
+	if p.muted.Load() || p.bgMuted.Load() {
 		return 0
 	}
 	return p.Volume()

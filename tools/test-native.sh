@@ -12,6 +12,7 @@ swiftc -swift-version 5 -target arm64-apple-macosx14.0 -F "$rtc" -framework WebR
 for mode in live wrong deny watch timeout switch trust; do
 echo "Native test $mode"
 export FRAMEDESK_MODE="$mode"
+if [[ "$mode" == "timeout" ]]; then export FRAMEDESK_LEASE_MS=1100; else unset FRAMEDESK_LEASE_MS; fi
 rm -rf "$dir/invite" "$dir/digits" "$dir/ended" "$dir/revoked" "$dir/host-state" "$dir/mac-state"
 (cd apps/windows-host; go test -v -run '^TestNativePeer$' -count=1 ./internal/link) &
 server=$!

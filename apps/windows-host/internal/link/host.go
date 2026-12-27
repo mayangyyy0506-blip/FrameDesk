@@ -104,6 +104,7 @@ type DeskSync struct {
 	ClipboardSeq   func() uint32
 	ReadClipboard  func() string
 	WriteClipboard func(string)
+	KeepAwake      func(bool)
 }
 
 type Host struct {
@@ -426,14 +427,31 @@ func (h *Host) handlePair(w http.ResponseWriter, r *http.Request, remote netip.A
 		return
 	}
 
-	h.mu.Lock()
-	if h.sessionBusy || (h.extBusy != nil && h.extBusy()) {
+	// If a previous session is finishing display restoration, wait briefly (up to 1.2s)
+	// before rejecting with 409 busy so rapid reconnects & auto-retries succeed cleanly.
+	acquired := false
+	for attempt := 0; attempt < 30; attempt++ {
+		h.mu.Lock()
+		if !h.sessionBusy && (h.extBusy == nil || !h.extBusy()) {
+			h.sessionBusy = true
+			acquired = true
+			h.mu.Unlock()
+			break
+		}
 		h.mu.Unlock()
+		select {
+		case <-r.Context().Done():
+			return
+		case <-h.ctx.Done():
+			writeJSONError(w, 409, "busy")
+			return
+		case <-time.After(40 * time.Millisecond):
+		}
+	}
+	if !acquired {
 		writeJSONError(w, 409, "busy")
 		return
 	}
-	h.sessionBusy = true
-	h.mu.Unlock()
 
 	transferred := false
 	dispPrepared := false
@@ -533,6 +551,10 @@ func (h *Host) handlePair(w http.ResponseWriter, r *http.Request, remote netip.A
 	h.running.Add(1)
 	go func() {
 		defer h.running.Done()
+		if h.sync.KeepAwake != nil {
+			h.sync.KeepAwake(true)
+			defer h.sync.KeepAwake(false)
+		}
 		reason := run()
 		if dispPrepared && h.disp != nil {
 			h.disp.Restore()

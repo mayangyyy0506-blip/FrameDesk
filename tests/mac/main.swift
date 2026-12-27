@@ -184,8 +184,8 @@ connection.onStage = { stage in
         connection.send(RemoteKeys.packet(17,true))
         if mode == "timeout" {
             DispatchQueue.main.asyncAfter(deadline:.now()+0.75){
-                // Block the test viewer's event loop to simulate missing heartbeats.
-                Thread.sleep(forTimeInterval:2.2)
+                // Pause the background heartbeat timer to simulate true network loss.
+                connection.suppressHeartbeatForTest = true
                 success = true
             }
             return

@@ -39,6 +39,9 @@ final class Session: NSObject, ObservableObject {
         didSet { surface.fillMode = fillMode }
     }
     var onStage: ((Stage) -> Void)?
+    private(set) var wasLive = false
+    private(set) var endedByUserOrPeer = false
+    var suppressHeartbeatForTest = false
     let target: ConnectTarget
     let store: TrustStore
     let surface: Surface
@@ -55,6 +58,10 @@ final class Session: NSObject, ObservableObject {
     private var audioTrack: RTCAudioTrack?
     private var pairing: Pairing?
     private var clock: Timer?
+    private let pingQueue = DispatchQueue(label: "luxian.session.ping", qos: .userInteractive)
+    private var pingTimer: DispatchSourceTimer?
+    private var activityToken: NSObjectProtocol?
+    private var disconnectGraceWork: DispatchWorkItem?
     private var deadline: Double = 0
     private var lastFrame: Double = 0
     private var lastEcho: Double = 0
@@ -65,6 +72,8 @@ final class Session: NSObject, ObservableObject {
     private var totalDisplay = 0.0
     private var didSend = false
     private var userPaused = false
+    private var userVolume: Double = 1.0
+    private var backgroundMuted = false
     private var lastClipCount = NSPasteboard.general.changeCount
     private var lastClipText = ""
     private var lastClipCheck: Double = 0
@@ -136,9 +145,22 @@ final class Session: NSObject, ObservableObject {
         }
         dc = channel
         channel.delegate = self
+        // Prevent macOS App Nap & idle sleep so Space switching keeps the session alive indefinitely.
+        activityToken = ProcessInfo.processInfo.beginActivity(
+            options: [.userInitiated, .latencyCritical, .idleSystemSleepDisabled],
+            reason: "LuXian active remote desktop session"
+        )
         let timer = Timer(timeInterval:0.25,repeats:true) { [weak self] _ in self?.timerFired() }
         clock = timer
         RunLoop.main.add(timer,forMode:.common)
+        // Dedicated background heartbeat timer immune to fullscreen animation / Space transition main-thread pauses.
+        let pt = DispatchSource.makeTimerSource(queue: pingQueue)
+        pt.schedule(deadline: .now() + 0.25, repeating: 0.25, leeway: .milliseconds(25))
+        pt.setEventHandler { [weak self] in
+            self?.sendBackgroundPing()
+        }
+        pingTimer = pt
+        pt.resume()
         change(.preparing,timeout:10)
         peer.offer(for:constraints) { [weak self] offer,_ in
             DispatchQueue.main.async {
@@ -178,7 +200,13 @@ final class Session: NSObject, ObservableObject {
             guard let self, let pc = self.pc else { return }
             self.pairing = nil
             switch result {
-            case .failure(let error): self.finish(error.rawValue)
+            case .failure(let error):
+                switch error {
+                case .mismatch, .identityMismatch, .untrusted, .inviteClosed, .denied:
+                    self.endedByUserOrPeer = true
+                default: break
+                }
+                self.finish(error.rawValue)
             case .success(let answer):
                 if !answer.DeviceName.isEmpty { self.peerName = answer.DeviceName }
                 if answer.Trusted && self.target.requestTrust {
@@ -222,13 +250,40 @@ final class Session: NSObject, ObservableObject {
         }
     }
     func volume(_ gain: Double) {
-        guard canHear else {return}
-        audioTrack?.source.volume = min(1,max(0,gain))
+        userVolume = min(1, max(0, gain))
+        applyAudioGain()
     }
+
+    func setBackgroundResident(_ background: Bool) {
+        guard stage == .live else { return }
+        if background {
+            if !backgroundMuted {
+                backgroundMuted = true
+                applyAudioGain()
+            }
+            surface.input.releaseAll()
+        } else {
+            lastFrame = CACurrentMediaTime()
+            if backgroundMuted {
+                backgroundMuted = false
+                applyAudioGain()
+            }
+            send(["type": "keyframe"])
+            surface.video.needsDisplay = true
+        }
+    }
+
+    private func applyAudioGain() {
+        guard canHear else { return }
+        audioTrack?.source.volume = backgroundMuted ? 0 : userVolume
+    }
+
     private func ready() {
         if stage == .connecting && lastFrame > 0 && dc?.readyState == .open {
             deadline = CACurrentMediaTime()
+            wasLive = true
             stage = .live
+            applyAudioGain()
             if canControl && !switching && !userPaused {
                 setControl(true)
             }
@@ -276,8 +331,17 @@ final class Session: NSObject, ObservableObject {
         guard stage == .live else { return }
         send(["type":"privacy", "enabled":on])
     }
-    func finish(_ message: String = "") {
+    func finish(_ message: String = "", userInitiated: Bool = false) {
         guard stage != .ended else {return}
+        if userInitiated { endedByUserOrPeer = true }
+        disconnectGraceWork?.cancel()
+        disconnectGraceWork = nil
+        pingTimer?.cancel()
+        pingTimer = nil
+        if let token = activityToken {
+            ProcessInfo.processInfo.endActivity(token)
+            activityToken = nil
+        }
         clock?.invalidate()
         clock = nil
         surface.input.enabled = false
@@ -296,6 +360,14 @@ final class Session: NSObject, ObservableObject {
         reason = message
         change(.ended)
     }
+    private func sendBackgroundPing() {
+        guard !suppressHeartbeatForTest, let channel = dc, channel.readyState == .open else { return }
+        let seq = UInt64(CACurrentMediaTime() * 1_000_000)
+        guard let data = try? JSONSerialization.data(withJSONObject: ["type": "ping", "seq": seq]) else { return }
+        if channel.bufferedAmount <= 65536 {
+            _ = channel.sendData(RTCDataBuffer(data: data, isBinary: false))
+        }
+    }
     func send(_ packet: [String:Any]) {
         guard let channel = dc, channel.readyState == .open,
               let data = try? JSONSerialization.data(withJSONObject:packet) else {return}
@@ -307,13 +379,16 @@ final class Session: NSObject, ObservableObject {
         let now = CACurrentMediaTime()
         if stage != .live && now > deadline {finish("连接超时，请核对防火墙和局域网权限");return}
         guard dc?.readyState == .open else {return}
-        send(["type":"ping","seq":UInt64(now*1000000)])
-        if lastEcho > 0 && now-lastEcho > 3 {finish("工作站没有响应");return}
+        if lastEcho > 0 && now - lastEcho > 15 { finish("工作站没有响应"); return }
         if switching && now-changedAt > 20 {
             finish("切换画质超时，请降低目标后重新连接");return
         }
-        if stage == .live && !switching && now-lastFrame > 15 && surface.window?.occlusionState.contains(.visible)==true {
-            finish("画面已中断，已释放控制");return
+        // Only monitor frame stall while visibly foregrounded (never kill a Space-occluded resident session!).
+        let visible = !backgroundMuted && (surface.window?.occlusionState.contains(.visible) == true)
+        if !visible {
+            lastFrame = now
+        } else if stage == .live && !switching && now - lastFrame > 25 {
+            finish("画面已中断，已释放控制"); return
         }
         if stage == .live && canControl && now - lastClipCheck >= 0.35 {
             lastClipCheck = now
@@ -388,8 +463,27 @@ extension Session: RTCPeerConnectionDelegate, RTCDataChannelDelegate {
         if state == .complete { DispatchQueue.main.async { [weak self] in self?.gathered() } }
     }
     func peerConnection(_ p:RTCPeerConnection,didChange state:RTCIceConnectionState) {
-        if state == .failed || state == .disconnected || state == .closed {
-            DispatchQueue.main.async { [weak self] in self?.finish("局域网连接已中断") }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.stage != .ended else { return }
+            switch state {
+            case .connected, .completed:
+                self.disconnectGraceWork?.cancel()
+                self.disconnectGraceWork = nil
+            case .disconnected:
+                // Transient Wi-Fi/roaming hiccup: wait 10s for ICE self-healing before ending.
+                if self.disconnectGraceWork == nil {
+                    let work = DispatchWorkItem { [weak self] in
+                        self?.finish("局域网连接已中断")
+                    }
+                    self.disconnectGraceWork = work
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 10, execute: work)
+                }
+            case .failed, .closed:
+                self.disconnectGraceWork?.cancel()
+                self.disconnectGraceWork = nil
+                self.finish("局域网连接已中断")
+            default: break
+            }
         }
     }
     func peerConnection(_ p:RTCPeerConnection,didGenerate c:RTCIceCandidate) {}
@@ -456,6 +550,9 @@ extension Session: RTCPeerConnectionDelegate, RTCDataChannelDelegate {
                     }
                 }
             case "audioError": self.audioNote = text;self.canHear = false
+            case "bye":
+                self.endedByUserOrPeer = true
+                self.finish("对方已主动停止共享")
             case "error": self.finish(text)
             default:break
             }

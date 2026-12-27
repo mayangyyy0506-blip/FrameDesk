@@ -23,9 +23,10 @@ private final class FloatingChildPanel: NSPanel {
         hasShadow = true
         isFloatingPanel = true
         becomesKeyOnlyIfNeeded = allowKey
-        hidesOnDeactivate = false
+        hidesOnDeactivate = true
         level = .floating
-        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
+        // Strictly bind orb & menu to the remote Space (never bleed onto Mac Desktop Spaces!).
+        collectionBehavior = [.fullScreenAuxiliary, .transient]
         isMovable = false
     }
     override var canBecomeKey: Bool { allowKey }
@@ -314,6 +315,18 @@ final class MacOrbController: ObservableObject {
         focusCanvas()
     }
 
+    func setHiddenForSpaceSwitch(_ hidden: Bool) {
+        guard let op = orbPanel else { return }
+        if hidden {
+            if expanded { collapse(reDock: true) }
+            op.orderOut(nil)
+            menuPanel?.orderOut(nil)
+        } else {
+            reposition()
+            op.orderFront(nil)
+        }
+    }
+
     func focusCanvas() {
         guard let parent = parentWindow, let session else { return }
         parent.makeKey()
@@ -457,7 +470,7 @@ private struct OrbMenuView: View {
             Button {
                 controller.collapse()
                 if controller.isFullScreen { session.surface.window?.toggleFullScreen(nil) }
-                session.finish()
+                model.cancelReconnectAndExit("已断开连接")
             } label: {
                 HStack(spacing: 8) {
                     Image(systemName: "power").font(.system(size: 14, weight: .bold))

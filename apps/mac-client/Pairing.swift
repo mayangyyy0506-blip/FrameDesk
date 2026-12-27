@@ -179,6 +179,9 @@ final class Pairing: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     private var step = 0 // 1 = challenge, 2 = pair
     private var certHash = ""
     private var response = Data()
+    private var attempt = 0
+    private var retryWork: DispatchWorkItem?
+    private var cancelled = false
 
     init(target: ConnectTarget, store: TrustStore) {
         self.target = target
@@ -196,7 +199,15 @@ final class Pairing: NSObject, URLSessionDataDelegate, @unchecked Sendable {
         self.screenHeight = screenHeight
         self.privacy = privacy
         self.onFinish = completion
+        self.attempt = 0
+        self.cancelled = false
+        startAttempt()
+    }
 
+    private func startAttempt() {
+        guard !cancelled else { return }
+        session?.invalidateAndCancel()
+        certHash = ""
         let config = URLSessionConfiguration.ephemeral
         config.tlsMinimumSupportedProtocolVersion = .TLSv13
         config.timeoutIntervalForRequest = 58
@@ -217,6 +228,7 @@ final class Pairing: NSObject, URLSessionDataDelegate, @unchecked Sendable {
         var req = URLRequest(url: target.url("/challenge"))
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue("close", forHTTPHeaderField: "Connection")
         req.httpBody = Data("{}".utf8)
         session.dataTask(with: req).resume()
     }
@@ -243,17 +255,33 @@ final class Pairing: NSObject, URLSessionDataDelegate, @unchecked Sendable {
         var req = URLRequest(url: target.url("/pair"))
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue("close", forHTTPHeaderField: "Connection")
         req.httpBody = try? JSONEncoder().encode(payload)
         session.dataTask(with: req).resume()
     }
 
     func cancel() {
+        cancelled = true
+        retryWork?.cancel()
+        retryWork = nil
         onFinish = nil
         session?.invalidateAndCancel()
         session = nil
     }
 
     private func finish(_ result: Result<Answer, PairError>) {
+        if case .failure(let err) = result, !cancelled, (err == .offline || err == .busy), attempt < 2 {
+            attempt += 1
+            let delay = Double(attempt) * 0.35
+            session?.invalidateAndCancel()
+            session = nil
+            let work = DispatchWorkItem { [weak self] in
+                self?.startAttempt()
+            }
+            retryWork = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+            return
+        }
         let callback = onFinish
         cancel()
         callback?(result)

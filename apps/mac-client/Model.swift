@@ -73,8 +73,12 @@ final class Model: ObservableObject {
     @Published var notification = ""
     @Published var problem = false
     @Published var session: Session?
+    @Published var reconnectingMessage = ""
     @Published var localAddresses: [String] = []
     @Published var selectedLocalIP = ""
+    private var retryWork: DispatchWorkItem?
+    private var retryCount = 0
+    private var activeTarget: ConnectTarget?
     @Published var options = Options() {
         didSet {
             if let bytes = try? JSONEncoder().encode(options) { UserDefaults.standard.set(bytes, forKey:"options") }
@@ -199,7 +203,29 @@ final class Model: ObservableObject {
         show("已撤销对 \(device.name) 的信任，下次连接需重新输入控制码。")
     }
 
-    private func launch(target: ConnectTarget) {
+    func cancelReconnectAndExit(_ message: String = "已断开连接") {
+        retryWork?.cancel()
+        retryWork = nil
+        retryCount = 0
+        activeTarget = nil
+        reconnectingMessage = ""
+        if let s = session {
+            s.finish(message, userInitiated: true)
+        }
+        session = nil
+        page = .home
+        code = ""
+        show(message, error: false)
+    }
+
+    private func launch(target: ConnectTarget, isRetry: Bool = false) {
+        retryWork?.cancel()
+        retryWork = nil
+        if !isRetry {
+            retryCount = 0
+            reconnectingMessage = ""
+        }
+        activeTarget = target
         guard let connection = Session(target: target, store: trustStore, quality: options.quality, audio: options.audio) else {
             show("无法使用 Metal 显示画面。", error: true)
             return
@@ -208,9 +234,47 @@ final class Model: ObservableObject {
         connection.onStage = { [weak self, weak connection] stage in
             guard let self, let connection, self.session === connection else { return }
             if stage == .live {
+                self.retryCount = 0
+                self.reconnectingMessage = ""
                 self.recent = Array(([target.endpoint] + self.recent.filter { $0 != target.endpoint }).prefix(4))
                 UserDefaults.standard.set(self.recent, forKey: "recent")
             } else if stage == .ended {
+                let inTest = ProcessInfo.processInfo.environment["FRAMEDESK_MODE"] != nil
+                if !inTest && !connection.endedByUserOrPeer {
+                    // Case 1: First-click transient startup glitch -> seamless silent retry up to 2 times.
+                    if !connection.wasLive && self.retryCount < 2 {
+                        self.retryCount += 1
+                        let attempt = self.retryCount
+                        self.reconnectingMessage = "正在自动重试建立连接（第 \(attempt) 次）…"
+                        let work = DispatchWorkItem { [weak self] in
+                            guard let self, self.activeTarget != nil else { return }
+                            self.launch(target: target, isRetry: true)
+                        }
+                        self.retryWork = work
+                        DispatchQueue.main.asyncAfter(deadline: .now() + Double(attempt) * 0.4, execute: work)
+                        return
+                    }
+                    // Case 2: Resident trusted session hit unexpected Wi-Fi blip/sleep -> silent auto-reconnect!
+                    if connection.wasLive && target.isTrusted {
+                        self.retryCount += 1
+                        let attempt = self.retryCount
+                        let delays = [1.0, 2.0, 4.0, 6.0]
+                        let wait = delays[min(attempt - 1, delays.count - 1)]
+                        self.reconnectingMessage = "网络波动，正在无感自动重连（第 \(attempt) 次）…"
+                        let work = DispatchWorkItem { [weak self] in
+                            guard let self, self.activeTarget != nil else { return }
+                            self.launch(target: target, isRetry: true)
+                        }
+                        self.retryWork = work
+                        DispatchQueue.main.asyncAfter(deadline: .now() + wait, execute: work)
+                        return
+                    }
+                }
+                self.retryWork?.cancel()
+                self.retryWork = nil
+                self.retryCount = 0
+                self.activeTarget = nil
+                self.reconnectingMessage = ""
                 self.session = nil
                 self.page = .home
                 self.code = ""

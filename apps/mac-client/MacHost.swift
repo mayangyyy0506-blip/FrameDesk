@@ -79,6 +79,9 @@ final class MacHost: NSObject, ObservableObject {
     private var inputActive = false
     private var leaseTimer: Timer?
     private var lastPing: Double = 0
+    private var releasedForGap = false
+    private var activityToken: NSObjectProtocol?
+    private var disconnectGraceWork: DispatchWorkItem?
     private var inviteTimer: Timer?
     private var lastClipCount = NSPasteboard.general.changeCount
     private var lastClipText = ""
@@ -90,7 +93,7 @@ final class MacHost: NSObject, ObservableObject {
         super.init()
         self.displayManager.recoverPending()
         self.displayManager.onEmergencyBreakout = { [weak self] in
-            self?.stopActiveSession("Mac 本机按下急停热键（Control+Option+F10），已恢复亮屏并断开")
+            self?.stopActiveSession("Mac 本机按下急停热键（Control+Option+F10），已恢复亮屏并断开", userStopped: true)
         }
     }
 
@@ -186,10 +189,19 @@ final class MacHost: NSObject, ObservableObject {
         }
     }
 
-    func stopActiveSession(_ reason: String = "已断开连接") {
+    func stopActiveSession(_ reason: String = "已断开连接", userStopped: Bool = false) {
         DispatchQueue.main.async {
+            if userStopped {
+                self.sendControl(["type": "bye", "reason": "peer_stopped"])
+            }
+            self.disconnectGraceWork?.cancel()
+            self.disconnectGraceWork = nil
             self.leaseTimer?.invalidate()
             self.leaseTimer = nil
+            if let token = self.activityToken {
+                ProcessInfo.processInfo.endActivity(token)
+                self.activityToken = nil
+            }
             self.injector.releaseAll()
             self.capture?.stop()
             self.capture = nil
@@ -512,9 +524,18 @@ final class MacHost: NSObject, ObservableObject {
             sendHTTP(conn, status: 200, body: data)
             DispatchQueue.main.async {
                 if !self.headlessTestMode {
-                    self.capture?.start()
+                    self.activityToken = ProcessInfo.processInfo.beginActivity(
+                        options: [.userInitiated, .latencyCritical, .idleSystemSleepDisabled, .idleDisplaySleepDisabled],
+                        reason: "LuXian Mac controlled host resident session"
+                    )
+                    // Wait 300ms for macOS display mode switch to settle before starting ScreenCaptureKit.
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+                        guard let self, self.pc != nil else { return }
+                        self.capture?.start()
+                    }
                 }
                 self.lastPing = CACurrentMediaTime()
+                self.releasedForGap = false
                 self.lastClipCount = NSPasteboard.general.changeCount
                 self.lastClipText = ""
                 self.lastClipCheck = self.lastPing
@@ -522,9 +543,16 @@ final class MacHost: NSObject, ObservableObject {
                 self.leaseTimer = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { [weak self] _ in
                     guard let self, self.pc != nil else { return }
                     let now = CACurrentMediaTime()
-                    if self.dc != nil && now - self.lastPing > 2.5 {
-                        self.stopActiveSession("心跳超时，已释放键鼠并断开")
-                        return
+                    if self.dc != nil {
+                        let gap = now - self.lastPing
+                        if gap > 15.0 {
+                            self.stopActiveSession("心跳超时，已释放键鼠并断开")
+                            return
+                        }
+                        if gap > 1.5 && !self.releasedForGap {
+                            self.injector.releaseAll()
+                            self.releasedForGap = true
+                        }
                     }
                     if !self.headlessTestMode && self.dc?.readyState == .open && now - self.lastClipCheck >= 0.35 {
                         self.lastClipCheck = now
@@ -562,8 +590,26 @@ extension MacHost: RTCPeerConnectionDelegate, RTCDataChannelDelegate {
     func peerConnection(_ peerConnection: RTCPeerConnection, didGenerate candidate: RTCIceCandidate) {}
     func peerConnection(_ peerConnection: RTCPeerConnection, didRemove candidates: [RTCIceCandidate]) {}
     func peerConnection(_ peerConnection: RTCPeerConnection, didChange newState: RTCIceConnectionState) {
-        if newState == .disconnected || newState == .failed || newState == .closed {
-            stopActiveSession("对端已断开")
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.pc != nil else { return }
+            switch newState {
+            case .connected, .completed:
+                self.disconnectGraceWork?.cancel()
+                self.disconnectGraceWork = nil
+            case .disconnected:
+                if self.disconnectGraceWork == nil {
+                    let work = DispatchWorkItem { [weak self] in
+                        self?.stopActiveSession("对端网络连接超时")
+                    }
+                    self.disconnectGraceWork = work
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 10, execute: work)
+                }
+            case .failed, .closed:
+                self.disconnectGraceWork?.cancel()
+                self.disconnectGraceWork = nil
+                self.stopActiveSession("对端已断开")
+            default: break
+            }
         }
     }
     func peerConnection(_ peerConnection: RTCPeerConnection, didOpen dataChannel: RTCDataChannel) {
@@ -589,7 +635,10 @@ extension MacHost: RTCPeerConnectionDelegate, RTCDataChannelDelegate {
             switch type {
             case "ping":
                 self.lastPing = CACurrentMediaTime()
+                self.releasedForGap = false
                 if let seq = msg["seq"] { self.sendControl(["type": "pong", "seq": seq]) }
+            case "keyframe":
+                self.capture?.refreshExclusions()
             case "activate":
                 self.inputActive = self.allowInput
                 self.capture?.setShowCursor(!self.inputActive)

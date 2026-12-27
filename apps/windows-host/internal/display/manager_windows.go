@@ -166,7 +166,7 @@ func (c *winController) Prepare(targetW, targetH int, privacy bool) AdaptResult 
 		}
 		if changed {
 			changeDisplaySettingsEx.Call(0, 0, 0, 0, 0)
-			time.Sleep(150 * time.Millisecond)
+			time.Sleep(300 * time.Millisecond)
 		}
 	}
 
@@ -194,7 +194,7 @@ func (c *winController) Prepare(targetW, targetH int, privacy bool) AdaptResult 
 					if r == 0 {
 						res.Width = best.Width
 						res.Height = best.Height
-						time.Sleep(150 * time.Millisecond)
+						time.Sleep(300 * time.Millisecond)
 					}
 				}
 			}

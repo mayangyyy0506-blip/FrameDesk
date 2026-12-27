@@ -72,6 +72,7 @@ func main() {
 			ClipboardSeq:   desk.ClipboardSequence,
 			ReadClipboard:  desk.ReadClipboardText,
 			WriteClipboard: desk.WriteClipboardText,
+			KeepAwake:      desk.SetKeepAwake,
 		})
 		h.SetExternalBusy(clientBusy.Load)
 		active = h
