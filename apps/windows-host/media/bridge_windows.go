@@ -5,7 +5,7 @@ package media
 /*
 #cgo CXXFLAGS: -std=c++17 -O2
 #cgo CFLAGS: -I${SRCDIR}/../../../.build/deps/opus-1.5.2/include
-#cgo LDFLAGS: -L${SRCDIR}/../../../.build/deps/opus-1.5.2/include/../.libs -lopus -ld3d11 -ldxgi -ldxguid -lmfplat -lmfuuid -lmf -lole32 -loleaut32 -luuid -luser32 -lgdi32 -lksuser -lstrmiids
+#cgo LDFLAGS: -L${SRCDIR}/../../../.build/deps/opus-1.5.2/include/../.libs -lopus -ld3d11 -ldxgi -ldxguid -lmfplat -lmfuuid -lmf -lole32 -loleaut32 -luuid -luser32 -lgdi32 -lksuser -lstrmiids -lwinmm
 #include <opus.h>
 #include "media.h"
 */

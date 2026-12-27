@@ -588,21 +588,23 @@ func (o *floatingOrb) rebuildItems() {
 	o.items = append(o.items, menuItem{rect: o.volTrack, kind: "vol"})
 	y += 28
 
-	// 4. Quality & Resolution (never cancels control)
-	add(18, "画质与分辨率（实时切换不掉鼠标）", "section", false, nil)
+	// 4. Quality & Resolution (never cancels control) + 120fps ultra-smooth preset
+	add(18, "画质与帧率（实时切换不掉鼠标）", "section", false, nil)
 	qNative := st.nativeQ
+	q120 := link.Quality{Width: qNative.Width, Height: qNative.Height, FPS: 120, Kbps: max(45000, qNative.Kbps)}
 	q2k := link.Quality{Width: 2560, Height: 1440, FPS: 60, Kbps: 36000}
 	q1080 := link.Quality{Width: 1920, Height: 1080, FPS: 60, Kbps: 22000}
 	q4k := link.Quality{Width: 3840, Height: 2160, FPS: 60, Kbps: 48000}
 	qFast := link.Quality{Width: 1280, Height: 720, FPS: 60, Kbps: 8000}
 	addRow3(30,
-		"原生高清", st.quality == qNative, func() { o.actions.onSetQuality(qNative); o.refresh() },
-		"2K 60帧", st.quality == q2k, func() { o.actions.onSetQuality(q2k); o.refresh() },
+		"原生 60帧", st.quality == qNative, func() { o.actions.onSetQuality(qNative); o.refresh() },
+		"120帧 丝滑", st.quality == q120, func() { o.actions.onSetQuality(q120); o.refresh() },
 		"4K 超清", st.quality == q4k, func() { o.actions.onSetQuality(q4k); o.refresh() },
 	)
-	addRow2(30,
-		"1080p 均衡", st.quality == q1080, func() { o.actions.onSetQuality(q1080); o.refresh() },
-		"720p 流畅", st.quality == qFast, func() { o.actions.onSetQuality(qFast); o.refresh() },
+	addRow3(30,
+		"2K 60帧", st.quality == q2k, func() { o.actions.onSetQuality(q2k); o.refresh() },
+		"1080p", st.quality == q1080, func() { o.actions.onSetQuality(q1080); o.refresh() },
+		"720p流畅", st.quality == qFast, func() { o.actions.onSetQuality(qFast); o.refresh() },
 	)
 
 	// 5. Display & Privacy

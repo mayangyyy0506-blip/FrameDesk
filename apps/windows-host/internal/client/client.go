@@ -156,14 +156,16 @@ type HandshakeResult struct {
 }
 
 type SessionCallbacks struct {
-	OnDigits     func(digits string)
-	OnLive       func(peerName string, canControl bool)
-	OnFrame      func(annexB []byte)
-	OnAudioOpus  func(opus []byte)
-	OnAudioPCM   func(pcm []byte)
-	OnMetaChange func()
-	OnNotice     func(text string)
-	OnEnded      func(reason string)
+	OnDigits      func(digits string)
+	OnLive        func(peerName string, canControl bool)
+	OnFrame       func(annexB []byte)
+	OnAudioOpus   func(opus []byte)
+	OnAudioPCM    func(pcm []byte)
+	OnCursorShape func(shape string)
+	OnClipboard   func(text string)
+	OnMetaChange  func()
+	OnNotice      func(text string)
+	OnEnded       func(reason string)
 }
 
 type Session struct {
@@ -369,6 +371,13 @@ func (s *Session) SendRelease() {
 	_ = s.SendJSON(map[string]any{"type": "release"})
 }
 
+func (s *Session) SendClipboard(text string) {
+	if len(text) == 0 || len(text) > 6000 {
+		return
+	}
+	_ = s.SendJSON(map[string]any{"type": "clipboard", "text": text})
+}
+
 func (s *Session) SendJSON(v any) error {
 	s.mu.Lock()
 	ch := s.dc
@@ -478,6 +487,8 @@ func (s *Session) run() {
 		var msg struct {
 			Type        string `json:"type"`
 			Message     string `json:"message"`
+			Shape       string `json:"shape"`
+			Text        string `json:"text"`
 			Enabled     *bool  `json:"enabled"`
 			ExactAspect *bool  `json:"exactAspect"`
 		}
@@ -487,6 +498,14 @@ func (s *Session) run() {
 		switch msg.Type {
 		case "pong":
 			s.lastPong.Store(time.Now().UnixNano())
+		case "cursorShape":
+			if msg.Shape != "" && s.cb.OnCursorShape != nil {
+				s.cb.OnCursorShape(msg.Shape)
+			}
+		case "clipboard":
+			if len(msg.Text) > 0 && len(msg.Text) <= 6000 && s.cb.OnClipboard != nil {
+				s.cb.OnClipboard(msg.Text)
+			}
 		case "media":
 			s.mu.Lock()
 			s.mediaInfo = msg.Message

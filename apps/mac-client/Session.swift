@@ -65,6 +65,9 @@ final class Session: NSObject, ObservableObject {
     private var totalDisplay = 0.0
     private var didSend = false
     private var userPaused = false
+    private var lastClipCount = NSPasteboard.general.changeCount
+    private var lastClipText = ""
+    private var lastClipCheck: Double = 0
 
     init?(target: ConnectTarget, store: TrustStore, quality: Quality, audio: Bool) {
         guard let surface = Surface(frameSize: .zero) else {return nil}
@@ -206,6 +209,11 @@ final class Session: NSObject, ObservableObject {
         guard pc != nil else {return}
         if let track = receiver.track as? RTCVideoTrack, videoTrack == nil {
             videoTrack = track
+            // Enable zero-buffer low-latency playout on LAN if supported by WebRTC receiver.
+            let sel = NSSelectorFromString("setPlayoutDelayHint:")
+            if receiver.responds(to: sel) {
+                receiver.setValue(NSNumber(value: 0.0), forKey: "playoutDelayHint")
+            }
             track.add(surface.sink)
         }
         if let track = receiver.track as? RTCAudioTrack {
@@ -306,6 +314,17 @@ final class Session: NSObject, ObservableObject {
         }
         if stage == .live && !switching && now-lastFrame > 15 && surface.window?.occlusionState.contains(.visible)==true {
             finish("画面已中断，已释放控制");return
+        }
+        if stage == .live && canControl && now - lastClipCheck >= 0.35 {
+            lastClipCheck = now
+            let pb = NSPasteboard.general
+            if pb.changeCount != lastClipCount {
+                lastClipCount = pb.changeCount
+                if let str = pb.string(forType: .string), !str.isEmpty, str.utf8.count <= 6000, str != lastClipText {
+                    lastClipText = str
+                    send(["type": "clipboard", "text": str])
+                }
+            }
         }
         tick += 1
         if tick%4 == 0 {
@@ -415,6 +434,18 @@ extension Session: RTCPeerConnectionDelegate, RTCDataChannelDelegate {
                 self.privacyNote = text
             case "display":
                 if let exact = msg["exactAspect"] as? Bool { self.exactAspect = exact }
+            case "cursorShape":
+                if let shape = msg["shape"] as? String {
+                    self.surface.input.remoteCursorShape = shape
+                }
+            case "clipboard":
+                if let clip = msg["text"] as? String, !clip.isEmpty, clip.utf8.count <= 6000, clip != self.lastClipText {
+                    self.lastClipText = clip
+                    let pb = NSPasteboard.general
+                    pb.clearContents()
+                    pb.setString(clip, forType: .string)
+                    self.lastClipCount = pb.changeCount
+                }
             case "inputNotice":
                 if !text.isEmpty {
                     self.qualityNote = text

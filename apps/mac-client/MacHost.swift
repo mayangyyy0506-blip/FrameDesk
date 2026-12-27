@@ -80,6 +80,9 @@ final class MacHost: NSObject, ObservableObject {
     private var leaseTimer: Timer?
     private var lastPing: Double = 0
     private var inviteTimer: Timer?
+    private var lastClipCount = NSPasteboard.general.changeCount
+    private var lastClipText = ""
+    private var lastClipCheck: Double = 0
 
     init(store: TrustStore) {
         self.store = store
@@ -512,11 +515,27 @@ final class MacHost: NSObject, ObservableObject {
                     self.capture?.start()
                 }
                 self.lastPing = CACurrentMediaTime()
+                self.lastClipCount = NSPasteboard.general.changeCount
+                self.lastClipText = ""
+                self.lastClipCheck = self.lastPing
                 self.leaseTimer?.invalidate()
                 self.leaseTimer = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { [weak self] _ in
                     guard let self, self.pc != nil else { return }
-                    if self.dc != nil && CACurrentMediaTime() - self.lastPing > 2.5 {
+                    let now = CACurrentMediaTime()
+                    if self.dc != nil && now - self.lastPing > 2.5 {
                         self.stopActiveSession("心跳超时，已释放键鼠并断开")
+                        return
+                    }
+                    if !self.headlessTestMode && self.dc?.readyState == .open && now - self.lastClipCheck >= 0.35 {
+                        self.lastClipCheck = now
+                        let pb = NSPasteboard.general
+                        if pb.changeCount != self.lastClipCount {
+                            self.lastClipCount = pb.changeCount
+                            if let str = pb.string(forType: .string), !str.isEmpty, str.utf8.count <= 6000, str != self.lastClipText {
+                                self.lastClipText = str
+                                self.sendControl(["type": "clipboard", "text": str])
+                            }
+                        }
                     }
                 }
             }
@@ -597,6 +616,16 @@ extension MacHost: RTCPeerConnectionDelegate, RTCDataChannelDelegate {
                     let (active, note) = self.displayManager.setPrivacy(enabled)
                     self.capture?.refreshExclusions()
                     self.sendControl(["type": "privacy", "enabled": active, "message": note])
+                }
+            case "clipboard":
+                if self.allowInput, let clip = msg["text"] as? String, !clip.isEmpty, clip.utf8.count <= 6000, clip != self.lastClipText {
+                    self.lastClipText = clip
+                    if !self.headlessTestMode {
+                        let pb = NSPasteboard.general
+                        pb.clearContents()
+                        pb.setString(clip, forType: .string)
+                        self.lastClipCount = pb.changeCount
+                    }
                 }
             case "bye":
                 self.stopActiveSession("主控端已断开")

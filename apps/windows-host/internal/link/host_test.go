@@ -210,6 +210,21 @@ func TestQuality(t *testing.T) {
 	}
 }
 
+func TestClipboardSync(t *testing.T) {
+	var written string
+	p := &loopProbe{}
+	ctx, cancel := context.WithCancelCause(context.Background())
+	h := &Host{input: p}
+	h.SetDeskSync(DeskSync{WriteClipboard: func(s string) { written = s }})
+	s := session{Host: h, ctx: ctx, cancel: cancel, allowInput: true, packets: make(chan []byte, 4), resize: make(chan Quality, 1)}
+	s.packets <- []byte(`{"type":"clipboard","text":"hello 璐线"}`)
+	s.packets <- []byte(`{"type":"bye"}`)
+	_ = s.control(nil)
+	if written != "hello 璐线" {
+		t.Fatalf("expected clipboard write, got %q", written)
+	}
+}
+
 func TestLocalVideoCheck(t *testing.T) {
 	p := &loopProbe{frame: []byte{1}}
 	ctx, cancel := context.WithCancel(context.Background())

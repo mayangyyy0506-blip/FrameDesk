@@ -173,9 +173,22 @@ final class RemoteInput: NSView, NSTextInputClient {
     var onUnlock: (() -> Void)?
     var onTopCenterHover: ((Bool) -> Void)?
     var onToggleFullscreen: (() -> Void)?
-    var fillMode = true
+    var onCanvasClick: (() -> Void)?
+    var fillMode = false
     var isButtonHeld: Bool { state.dragging }
+    var remoteCursorShape: String = "arrow" {
+        didSet {
+            if oldValue != remoteCursorShape && !locked {
+                applyCursorShape()
+            }
+        }
+    }
     private var inTopCenter = false
+    private var trackingAreaRef: NSTrackingArea?
+    private var buttonDownAt: [Int: Double] = [:]
+    private var delayedUpWork: [Int: DispatchWorkItem] = [:]
+    private var delayedUpPackets: [Int: [[String: Any]]] = [:]
+    private let minClickDwell: Double = 0.016 // 16ms dwell guarantees MacBook Trackpad tap-to-click registers in games & Win32 UI
     var videoSize: CGSize = .zero {
         didSet { if oldValue != .zero && videoSize != oldValue { releaseAll() } }
     }
@@ -225,6 +238,49 @@ final class RemoteInput: NSView, NSTextInputClient {
     required init?(coder: NSCoder) {
         super.init(coder: coder)
         wantsLayer = true
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let old = trackingAreaRef { removeTrackingArea(old) }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .mouseMoved, .cursorUpdate, .activeInKeyWindow, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        trackingAreaRef = area
+    }
+
+    override func cursorUpdate(with event: NSEvent) {
+        if !locked && enabled {
+            applyCursorShape()
+        } else {
+            super.cursorUpdate(with: event)
+        }
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        if enabled && !locked { applyCursorShape() }
+    }
+
+    private func applyCursorShape() {
+        guard !locked else { return }
+        Self.nsCursor(for: remoteCursorShape).set()
+    }
+
+    static func nsCursor(for shape: String) -> NSCursor {
+        switch shape {
+        case "ibeam": return .iBeam
+        case "hand": return .pointingHand
+        case "crosshair": return .crosshair
+        case "resizeNS": return .resizeUpDown
+        case "resizeEW": return .resizeLeftRight
+        case "move": return .openHand
+        case "notAllowed": return .operationNotAllowed
+        default: return .arrow
+        }
     }
 
     private var active: Bool {
@@ -277,6 +333,10 @@ final class RemoteInput: NSView, NSTextInputClient {
     }
 
     func releaseAll() {
+        for (_, work) in delayedUpWork { work.cancel() }
+        delayedUpWork.removeAll()
+        delayedUpPackets.removeAll()
+        buttonDownAt.removeAll()
         timer?.invalidate()
         timer = nil
         pending = nil
@@ -417,7 +477,8 @@ final class RemoteInput: NSView, NSTextInputClient {
     }
 
     func reconcileMouseButtons() {
-        guard enabled, state.dragging else { return }
+        // Don't prematurely reconcile while a MacBook Trackpad tap-to-click dwell timer is completing.
+        guard enabled, state.dragging, delayedUpWork.isEmpty else { return }
         let mask = NSEvent.pressedMouseButtons
         for packet in state.reconcileButtons(pressedMask: mask) {
             send?(packet)
@@ -462,15 +523,29 @@ final class RemoteInput: NSView, NSTextInputClient {
         if let packet = movement.take("relative") { send?(packet) }
     }
 
+    private func flushDelayedUp(for button: Int) {
+        if let work = delayedUpWork.removeValue(forKey: button) {
+            work.cancel()
+        }
+        if let pkts = delayedUpPackets.removeValue(forKey: button) {
+            for pkt in pkts { send?(pkt) }
+        }
+    }
+
     private func mouseButton(_ event: NSEvent, down: Bool) {
+        if down {
+            onCanvasClick?()
+        }
         if down && enabled {
             if window?.isKeyWindow == false { window?.makeKey() }
             if window?.firstResponder !== self { window?.makeFirstResponder(self) }
         }
+        let btnNum = event.buttonNumber
         if !down && !active {
             // Always release a held remote button even if focus/responder changed mid-click.
+            flushDelayedUp(for: btnNum)
             if enabled && state.dragging {
-                for packet in state.button(event.buttonNumber, down: false, middle: false) {
+                for packet in state.button(btnNum, down: false, middle: false) {
                     send?(packet)
                 }
             }
@@ -486,14 +561,47 @@ final class RemoteInput: NSView, NSTextInputClient {
         }
         flush()
         modifiers(event.modifierFlags)
-        let packets = state.button(event.buttonNumber, down: down,
-                                   middle: mode == 2 && event.modifierFlags.contains(.function))
-        for var packet in packets {
-            if let clickPoint {
-                packet["x"] = clickPoint.x
-                packet["y"] = clickPoint.y
+        if down {
+            // If a rapid double-tap arrives while the first tap's 16ms dwell is pending, flush the first up first!
+            flushDelayedUp(for: btnNum)
+            buttonDownAt[btnNum] = CACurrentMediaTime()
+            let packets = state.button(btnNum, down: true,
+                                       middle: mode == 2 && event.modifierFlags.contains(.function))
+            for var packet in packets {
+                if let clickPoint {
+                    packet["x"] = clickPoint.x
+                    packet["y"] = clickPoint.y
+                }
+                send?(packet)
             }
-            send?(packet)
+            return
+        }
+
+        // Button UP: honor 16ms minimum dwell for MacBook Trackpad light tap-to-click so Windows/games never miss 1-3ms taps.
+        var packets = state.button(btnNum, down: false,
+                                   middle: mode == 2 && event.modifierFlags.contains(.function))
+        for idx in packets.indices {
+            if let clickPoint {
+                packets[idx]["x"] = clickPoint.x
+                packets[idx]["y"] = clickPoint.y
+            }
+        }
+        guard !packets.isEmpty else { return }
+        let elapsed = CACurrentMediaTime() - (buttonDownAt.removeValue(forKey: btnNum) ?? 0)
+        if elapsed >= 0 && elapsed < minClickDwell {
+            let delay = minClickDwell - elapsed
+            delayedUpPackets[btnNum] = packets
+            let work = DispatchWorkItem { [weak self] in
+                guard let self else { return }
+                self.delayedUpWork.removeValue(forKey: btnNum)
+                if let pkts = self.delayedUpPackets.removeValue(forKey: btnNum) {
+                    for pkt in pkts { self.send?(pkt) }
+                }
+            }
+            delayedUpWork[btnNum] = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+        } else {
+            for pkt in packets { send?(pkt) }
         }
     }
 
@@ -516,8 +624,9 @@ final class RemoteInput: NSView, NSTextInputClient {
         }
         flush()
         modifiers(event.modifierFlags)
-        // NSEvent already incorporates the user's natural scrolling preference.
-        let scale: Double = event.hasPreciseScrollingDeltas ? 3 : 120
+        // NSEvent already incorporates Mac's natural scrolling direction.
+        // Boost precise trackpad deltas (3 -> 8) so Windows pages & lists scroll smoothly without lag.
+        let scale: Double = event.hasPreciseScrollingDeltas ? 8 : 120
         wheel.add(-event.scrollingDeltaX * scale, event.scrollingDeltaY * scale)
         if let packet = wheel.take("wheel") { send?(packet) }
     }

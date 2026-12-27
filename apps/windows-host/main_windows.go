@@ -67,6 +67,12 @@ func main() {
 			return err
 		}
 		h.SetDisplay(disp)
+		h.SetDeskSync(link.DeskSync{
+			CursorShape:    desk.CurrentCursorShape,
+			ClipboardSeq:   desk.ClipboardSequence,
+			ReadClipboard:  desk.ReadClipboardText,
+			WriteClipboard: desk.WriteClipboardText,
+		})
 		h.SetExternalBusy(clientBusy.Load)
 		active = h
 		activeIP = ip

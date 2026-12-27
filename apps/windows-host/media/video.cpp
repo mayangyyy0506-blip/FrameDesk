@@ -5,6 +5,7 @@
 #include <mferror.h>
 #include <icodecapi.h>
 #include <codecapi.h>
+#include <mmsystem.h>
 #include <chrono>
 #include <deque>
 #include <thread>
@@ -14,8 +15,14 @@ namespace {
 using Clock = std::chrono::steady_clock;
 using namespace std::chrono_literals;
 
+struct TimerResolution {
+    TimerResolution() { timeBeginPeriod(1); }
+    ~TimerResolution() { timeEndPeriod(1); }
+};
+
 struct Foundation {
     Apartment apartment;
+    TimerResolution timerRes;
     Foundation() { check(MFStartup(MF_VERSION), "Media Foundation startup"); }
     ~Foundation() { MFShutdown(); }
 };
@@ -115,7 +122,9 @@ struct Encoder {
         set(CODECAPI_AVEncCommonRealTime, 1, true);
         set(CODECAPI_AVEncCommonRateControlMode, eAVEncCommonRateControlMode_CBR);
         set(CODECAPI_AVEncMPVDefaultBPictureCount, 0);
-        set(CODECAPI_AVEncMPVGOPSize, fps*2);
+        // Long GOP eliminates periodic 2-second keyframe spikes; PLI triggers instant IDR on packet loss.
+        set(CODECAPI_AVEncMPVGOPSize, fps * 10);
+        set(CODECAPI_AVEncCommonQualityVsSpeed, 45);
         auto format = [&](const GUID &subtype) {
             ComPtr<IMFMediaType> type;
             check(MFCreateMediaType(&type), "Create video format");
@@ -130,10 +139,16 @@ struct Encoder {
             type->SetUINT32(MF_MT_VIDEO_PRIMARIES, MFVideoPrimaries_BT709);
             return type;
         };
-        auto out = format(MFVideoFormat_H264);
-        out->SetUINT32(MF_MT_AVG_BITRATE, UINT32(kbps)*1000);
-        out->SetUINT32(MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_Base);
-        check(codec->SetOutputType(0, out.Get(), 0), "H.264 output configuration");
+        // Prefer High -> Main -> Base H.264 profile (CABAC gives dramatically sharper desktop text).
+        HRESULT outHR = E_FAIL;
+        for (UINT32 prof : {UINT32(eAVEncH264VProfile_High), UINT32(eAVEncH264VProfile_Main), UINT32(eAVEncH264VProfile_Base)}) {
+            auto out = format(MFVideoFormat_H264);
+            out->SetUINT32(MF_MT_AVG_BITRATE, UINT32(kbps) * 1000);
+            out->SetUINT32(MF_MT_MPEG2_PROFILE, prof);
+            outHR = codec->SetOutputType(0, out.Get(), 0);
+            if (SUCCEEDED(outHR)) break;
+        }
+        check(outHR, "H.264 output configuration");
         auto in = format(MFVideoFormat_NV12);
         in->SetUINT32(MF_MT_DEFAULT_STRIDE, cap.width);
         check(codec->SetInputType(0, in.Get(), 0), "NV12 input configuration");
@@ -274,18 +289,19 @@ struct Video {
         auto now = Clock::now();
         if (now-produced > 4s) throw Failure("Encoder produced no frames for 4 seconds");
         if (now < next || (enc.events && enc.inputs==0)) {
-            std::this_thread::sleep_for(1ms);
+            auto wait = (now < next) ? std::min<long long>(2, std::chrono::duration_cast<std::chrono::milliseconds>(next - now).count()) : 1LL;
+            std::this_thread::sleep_for(std::chrono::milliseconds(std::max<long long>(1, wait)));
             return 0;
         }
-        if (!capture.update(force || now-submitted >= 200ms, drawCursor)) {
-            std::this_thread::sleep_for(1ms);
+        // Event-driven DXGI wait (up to 4ms) wakes immediately on desktop/game frame arrival with zero 15ms jitter.
+        if (!capture.update(force || now-submitted >= 200ms, drawCursor, force ? 0 : 4)) {
             return 0;
         }
         enc.feed(capture,force,now);
         force=false;
         submitted=now;
         auto period=std::chrono::nanoseconds(1000000000/fps);
-        next = std::max(next+period,now+period/2);
+        next = std::max(next+period,now+period/4);
         enc.poll();
         int n=enc.take(dst,capacity);
         if (n) produced=Clock::now();

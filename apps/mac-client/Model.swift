@@ -13,10 +13,10 @@ enum Page: String, CaseIterable {
     }
 }
 enum Preset: String, CaseIterable, Codable {
-    case native = "原生高清", fast = "极速", normal = "1080p", clear = "2K 高清", design = "4K 超清", animate = "高码率", custom = "自定义"
+    case native = "原生高清", ultra120 = "120帧 丝滑", fast = "极速", normal = "1080p", clear = "2K 高清", design = "4K 超清", animate = "高码率", custom = "自定义"
     var quality: Quality {
         switch self {
-        case .native:
+        case .native, .ultra120:
             let screen = NSScreen.main ?? NSScreen.screens.first
             let scale = screen?.backingScaleFactor ?? 2.0
             let safeTop = screen?.safeAreaInsets.top ?? 0
@@ -28,8 +28,10 @@ enum Preset: String, CaseIterable, Codable {
                 h = Int((Double(h) * s).rounded()) & ~1
             }
             w = max(1280, w); h = max(720, h)
-            let kbps = (w * h >= 3840 * 2000) ? 48000 : ((w * h >= 2500 * 1300) ? 36000 : 24000)
-            return Quality(Width: w, Height: h, FPS: 60, Kbps: kbps)
+            let fps = self == .ultra120 ? 120 : 60
+            let baseKbps = (w * h >= 3840 * 2000) ? 48000 : ((w * h >= 2500 * 1300) ? 36000 : 24000)
+            let kbps = self == .ultra120 ? max(48000, baseKbps + 12000) : baseKbps
+            return Quality(Width: w, Height: h, FPS: fps, Kbps: kbps)
         case .fast: return Quality(Width:1280,Height:720,FPS:60,Kbps:8000)
         case .normal,.custom: return Quality()
         case .clear: return Quality(Width:2560,Height:1440,FPS:60,Kbps:36000)
@@ -39,7 +41,8 @@ enum Preset: String, CaseIterable, Codable {
     }
     var detail: String {
         switch self {
-        case .native:return "按本机显示器物理像素自动适配，画面点对点锐利清晰、绝不模糊拉伸。"
+        case .native:return "按本机显示器物理像素自动适配 60fps，画面点对点锐利清晰、绝不模糊拉伸。"
+        case .ultra120:return "原生高清 + 120fps 高刷超丝滑模式，适合高刷显示器与动作游戏。"
         case .fast:return "优先降低传输负载，适合带宽有限的网络。"
         case .normal:return "兼顾文字清晰度与响应速度，适合日常操作。"
         case .clear:return "保留更多纹理和界面细节，适合 2K 显示器。"

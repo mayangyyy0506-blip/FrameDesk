@@ -132,10 +132,10 @@ struct Capture {
         check(surface->ReleaseDC(nullptr), "Release cursor drawing surface");
     }
 
-    bool update(bool repeat, bool drawCursor) {
+    bool update(bool repeat, bool drawCursor, UINT waitMs = 4) {
         DXGI_OUTDUPL_FRAME_INFO info{};
         ComPtr<IDXGIResource> resource;
-        HRESULT hr = duplication->AcquireNextFrame(0, &info, &resource);
+        HRESULT hr = duplication->AcquireNextFrame(waitMs, &info, &resource);
         if (hr == DXGI_ERROR_WAIT_TIMEOUT) {
             if (!hasImage) return false;
             if (drawCursor != lastDrawCursor) {

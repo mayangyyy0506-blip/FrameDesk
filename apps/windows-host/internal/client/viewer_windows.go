@@ -12,6 +12,7 @@ import (
 	"time"
 	"unsafe"
 
+	"framedesk/internal/desk"
 	"framedesk/internal/link"
 	"framedesk/internal/trust"
 	"framedesk/media"
@@ -47,6 +48,7 @@ var (
 	fillRectW          = user32.NewProc("FillRect")
 	drawTextW          = user32.NewProc("DrawTextW")
 	loadCursorW        = user32.NewProc("LoadCursorW")
+	setCursorW         = user32.NewProc("SetCursor")
 	getAsyncKeyStateW  = user32.NewProc("GetAsyncKeyState")
 	createSolidBrushW  = gdi32.NewProc("CreateSolidBrush")
 	createFontW        = gdi32.NewProc("CreateFontW")
@@ -62,6 +64,7 @@ const (
 	wmViewerEnd    = 0x8012
 	wmViewerMeta   = 0x8013
 	wmViewerNotice = 0x8014
+	wmViewerCursor = 0x8015
 )
 
 type vRect struct{ left, top, right, bottom int32 }
@@ -152,8 +155,14 @@ func RunViewerWindow(parent context.Context, target Target, store *trust.Store, 
 		audioPlayer  *media.AudioPlayer
 		orb          *floatingOrb
 		nativeQ      link.Quality
+		activeCursor atomic.Uintptr
+		lastClipSeq  uint32
+		lastClipText string
+		lastClipPoll time.Time
 	)
 	fillMode.Store(false)
+	activeCursor.Store(cursor)
+	lastClipSeq = desk.ClipboardSequence()
 
 	anyButtonHeld := func() bool {
 		for _, down := range heldButtons {
@@ -285,18 +294,41 @@ func RunViewerWindow(parent context.Context, target Target, store *trust.Store, 
 			}
 		case wmViewerNotice:
 			invalidateRectW.Call(h, 0, 0)
+		case wmViewerCursor:
+			if c := activeCursor.Load(); c != 0 && !relativeLock {
+				setCursorW.Call(c)
+			}
+		case 0x0020: // WM_SETCURSOR
+			if live.Load() && !relativeLock && (lp&0xffff) == 1 { // HTCLIENT
+				if c := activeCursor.Load(); c != 0 {
+					setCursorW.Call(c)
+					return 1
+				}
+			}
+			r, _, _ := defWindowProcW.Call(h, uintptr(id), wp, lp)
+			return r
 		case wmViewerEnd:
 			releaseRelative()
 			if orb != nil {
 				orb.show(false)
 			}
 			destroyWindowW.Call(h)
-		case 0x0113: // WM_TIMER (4ms flush + orb tick)
+		case 0x0113: // WM_TIMER (4ms flush + orb tick + 350ms clipboard sync)
 			if pendingMove && time.Since(lastMoveSent) >= 4*time.Millisecond {
 				flushPendingMove()
 			}
 			if live.Load() && orb != nil {
 				orb.tick()
+			}
+			if live.Load() && sess != nil && time.Since(lastClipPoll) >= 350*time.Millisecond {
+				lastClipPoll = time.Now()
+				if seq := desk.ClipboardSequence(); seq != 0 && seq != lastClipSeq {
+					lastClipSeq = seq
+					if txt := desk.ReadClipboardText(); txt != "" && txt != lastClipText {
+						lastClipText = txt
+						sess.SendClipboard(txt)
+					}
+				}
 			}
 		case 0x0200: // WM_MOUSEMOVE
 			if !live.Load() || sess == nil {
@@ -667,6 +699,19 @@ func RunViewerWindow(parent context.Context, target Target, store *trust.Store, 
 			if audioPlayer != nil {
 				audioPlayer.PlayPCM16(pcm)
 			}
+		},
+		OnCursorShape: func(shape string) {
+			if hCur, _, _ := loadCursorW.Call(0, desk.CursorResourceID(shape)); hCur != 0 {
+				activeCursor.Store(hCur)
+				postMessageW.Call(hwnd, wmViewerCursor, 0, 0)
+			}
+		},
+		OnClipboard: func(text string) {
+			statusMu.Lock()
+			lastClipText = text
+			statusMu.Unlock()
+			desk.WriteClipboardText(text)
+			lastClipSeq = desk.ClipboardSequence()
 		},
 		OnMetaChange: func() {
 			postMessageW.Call(hwnd, wmViewerMeta, 0, 0)

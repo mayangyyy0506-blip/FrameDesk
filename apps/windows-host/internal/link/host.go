@@ -99,6 +99,13 @@ type UI struct {
 	TrustedChanged func()
 }
 
+type DeskSync struct {
+	CursorShape    func() string
+	ClipboardSeq   func() uint32
+	ReadClipboard  func() string
+	WriteClipboard func(string)
+}
+
 type Host struct {
 	addr     netip.Addr
 	prefix   netip.Prefix
@@ -111,6 +118,7 @@ type Host struct {
 	input    Input
 	stream   Media
 	disp     display.Controller
+	sync     DeskSync
 	extBusy  func() bool
 
 	mu          sync.Mutex
@@ -123,6 +131,7 @@ type Host struct {
 }
 
 func (h *Host) SetDisplay(d display.Controller) { h.disp = d }
+func (h *Host) SetDeskSync(s DeskSync)          { h.sync = s }
 func (h *Host) SetExternalBusy(fn func() bool)  { h.extBusy = fn }
 func (h *Host) Active() bool {
 	h.mu.Lock()

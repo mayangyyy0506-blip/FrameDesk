@@ -328,16 +328,43 @@ func (s *session) sendFrames(notify func(string, string)) error {
 }
 
 func (s *session) control(ch *webrtc.DataChannel) error {
-	tick := time.NewTicker(100 * time.Millisecond)
+	tick := time.NewTicker(40 * time.Millisecond)
 	defer tick.Stop()
 	deadline := time.Now().Add(lease)
 	active := false
+	lastShape := ""
+	var lastClipSeq uint32
+	if s.sync.ClipboardSeq != nil {
+		lastClipSeq = s.sync.ClipboardSeq()
+	}
+	lastClipText := ""
+	clipCheckAt := time.Now()
 	for {
 		var b []byte
 		select {
 		case <-s.ctx.Done():
 			return context.Cause(s.ctx)
 		case <-tick.C:
+			if ch != nil && ch.ReadyState() == webrtc.DataChannelStateOpen {
+				if active && s.sync.CursorShape != nil {
+					if shape := s.sync.CursorShape(); shape != "" && shape != lastShape {
+						lastShape = shape
+						msg, _ := json.Marshal(map[string]any{"type": "cursorShape", "shape": shape})
+						_ = ch.SendText(string(msg))
+					}
+				}
+				if s.sync.ClipboardSeq != nil && s.sync.ReadClipboard != nil && time.Since(clipCheckAt) >= 350*time.Millisecond {
+					clipCheckAt = time.Now()
+					if seq := s.sync.ClipboardSeq(); seq != 0 && seq != lastClipSeq {
+						lastClipSeq = seq
+						if txt := s.sync.ReadClipboard(); txt != "" && txt != lastClipText && len(txt) <= 6000 {
+							lastClipText = txt
+							msg, _ := json.Marshal(map[string]any{"type": "clipboard", "text": txt})
+							_ = ch.SendText(string(msg))
+						}
+					}
+				}
+			}
 		case b = <-s.packets:
 		}
 		if s.ctx.Err() != nil {
@@ -357,6 +384,7 @@ func (s *session) control(ch *webrtc.DataChannel) error {
 			Enabled *bool
 			Width   int
 			Height  int
+			Text    string
 		}
 		if json.Unmarshal(b, &data) != nil {
 			return errors.New("控制消息格式错误")
@@ -423,6 +451,14 @@ func (s *session) control(ch *webrtc.DataChannel) error {
 			s.input.Release()
 		case "release":
 			s.input.Release()
+		case "clipboard":
+			if s.allowInput && len(data.Text) > 0 && len(data.Text) <= 6000 && s.sync.WriteClipboard != nil {
+				lastClipText = data.Text
+				s.sync.WriteClipboard(data.Text)
+				if s.sync.ClipboardSeq != nil {
+					lastClipSeq = s.sync.ClipboardSeq()
+				}
+			}
 		case "bye":
 			return errors.New("主控端已断开")
 		default:

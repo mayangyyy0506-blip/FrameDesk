@@ -1,195 +1,470 @@
+import AppKit
 import SwiftUI
+import Combine
 
 enum OrbEdge {
     case left, right, top, bottom
 }
 
-/// Edge-docking floating orb menu for Mac remote sessions.
-/// Docks half-hidden to any screen edge, pops out smoothly after 0.25s hover
-/// (preventing accidental triggers during gaming), and expands a full control panel.
-struct FloatingOrbOverlay: View {
+/// Non-activating borderless floating NSPanel that never steals focus from the
+/// remote desktop canvas while still delivering instant trackpad taps/clicks.
+private final class FloatingChildPanel: NSPanel {
+    let allowKey: Bool
+    init(contentRect: NSRect, allowKey: Bool) {
+        self.allowKey = allowKey
+        super.init(
+            contentRect: contentRect,
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        isOpaque = false
+        backgroundColor = .clear
+        hasShadow = true
+        isFloatingPanel = true
+        becomesKeyOnlyIfNeeded = allowKey
+        hidesOnDeactivate = false
+        level = .floating
+        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
+        isMovable = false
+    }
+    override var canBecomeKey: Bool { allowKey }
+    override var canBecomeMain: Bool { false }
+}
+
+/// Pure AppKit orb view: 100% native MacBook Trackpad tap, drag, and hover handling
+/// with zero SwiftUI overlay above the video Surface.
+private final class OrbCanvasView: NSView {
+    var controlling = true { didSet { needsDisplay = true } }
+    var docked = true { didSet { needsDisplay = true } }
+    var expanded = false { didSet { needsDisplay = true } }
+    var edge: OrbEdge = .right { didSet { needsDisplay = true } }
+
+    var onHoverChange: ((Bool) -> Void)?
+    var onDragStart: ((NSPoint) -> Void)?
+    var onDragMove: ((NSPoint) -> Void)?
+    var onDragEnd: ((NSPoint, Bool) -> Void)?
+
+    private var tracking: NSTrackingArea?
+    private var downScreen: NSPoint = .zero
+    private var didDrag = false
+
+    override var isOpaque: Bool { false }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let old = tracking { removeTrackingArea(old) }
+        let area = NSTrackingArea(
+            rect: bounds.insetBy(dx: -4, dy: -4),
+            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        tracking = area
+    }
+
+    override func mouseEntered(with event: NSEvent) { onHoverChange?(true) }
+    override func mouseExited(with event: NSEvent) { onHoverChange?(false) }
+
+    override func mouseDown(with event: NSEvent) {
+        downScreen = NSEvent.mouseLocation
+        didDrag = false
+        onDragStart?(downScreen)
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        let cur = NSEvent.mouseLocation
+        if hypot(cur.x - downScreen.x, cur.y - downScreen.y) >= 6 {
+            didDrag = true
+            onDragMove?(cur)
+        }
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        let cur = NSEvent.mouseLocation
+        onDragEnd?(cur, didDrag)
+        didDrag = false
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        NSColor.clear.setFill()
+        dirtyRect.fill()
+
+        let ring = controlling
+            ? NSColor(srgbRed: 0.18, green: 0.39, blue: 0.94, alpha: 1)
+            : NSColor(srgbRed: 0.96, green: 0.56, blue: 0.12, alpha: 1)
+
+        if docked && !expanded {
+            let rect = bounds.insetBy(dx: 1.5, dy: 1.5)
+            let radius = min(rect.width, rect.height) * 0.5
+            let path = NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius)
+            NSColor(srgbRed: 0.11, green: 0.15, blue: 0.22, alpha: 0.90).setFill()
+            path.fill()
+            ring.withAlphaComponent(0.9).setStroke()
+            path.lineWidth = 1.6
+            path.stroke()
+
+            let horiz = edge == .top || edge == .bottom
+            let hw: CGFloat = horiz ? 24 : 3.5
+            let hh: CGFloat = horiz ? 3.5 : 24
+            let grip = NSRect(x: bounds.midX - hw / 2, y: bounds.midY - hh / 2, width: hw, height: hh)
+            NSColor.white.withAlphaComponent(0.82).setFill()
+            NSBezierPath(roundedRect: grip, xRadius: 1.75, yRadius: 1.75).fill()
+            return
+        }
+
+        let rect = bounds.insetBy(dx: 2.5, dy: 2.5)
+        let circle = NSBezierPath(ovalIn: rect)
+        NSColor(srgbRed: 0.10, green: 0.14, blue: 0.22, alpha: 0.96).setFill()
+        circle.fill()
+        ring.setStroke()
+        circle.lineWidth = 2.6
+        circle.stroke()
+
+        let text = expanded ? "×" : "璐"
+        let font = expanded ? NSFont.systemFont(ofSize: 22, weight: .bold) : NSFont.systemFont(ofSize: 18, weight: .bold)
+        let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor.white]
+        let sz = (text as NSString).size(withAttributes: attrs)
+        let pt = NSPoint(x: bounds.midX - sz.width / 2, y: bounds.midY - sz.height / 2)
+        (text as NSString).draw(at: pt, withAttributes: attrs)
+    }
+}
+
+/// Manages the native AppKit floating orb panel and expanded SwiftUI control panel
+/// attached as child windows of the Mac remote desktop window.
+final class MacOrbController: ObservableObject {
+    @Published var volume: Double = 1.0
+    @Published var muted: Bool = false
+    @Published var textMode: Bool = false
+    @Published var expandedMetrics: Bool = false
+    @Published var isFullScreen: Bool = false
+
+    private weak var parentWindow: NSWindow?
+    private weak var model: Model?
+    private weak var session: Session?
+    private var orbPanel: FloatingChildPanel?
+    private var menuPanel: FloatingChildPanel?
+    private var orbView: OrbCanvasView?
+    private var cancellables: Set<AnyCancellable> = []
+    private var observers: [NSObjectProtocol] = []
+
+    private var edge: OrbEdge = .right
+    private var ratio: CGFloat = 0.55 // AppKit y=0 is bottom; 0.55 = near vertical center
+    private var docked = true
+    private var expanded = false
+    private var dragging = false
+    private var dragOriginPanel: NSPoint = .zero
+    private var dragOriginMouse: NSPoint = .zero
+    private var hoverWork: DispatchWorkItem?
+    private var hideWork: DispatchWorkItem?
+
+    private let orbSize: CGFloat = 52
+    private let peekW: CGFloat = 16
+    private let peekH: CGFloat = 64
+    private let panelW: CGFloat = 300
+    private var panelH: CGFloat { expandedMetrics ? 560 : 510 }
+
+    func attach(to window: NSWindow, model: Model, session: Session) {
+        if parentWindow === window && orbPanel != nil { return }
+        detach()
+        self.parentWindow = window
+        self.model = model
+        self.session = session
+        self.isFullScreen = window.styleMask.contains(.fullScreen)
+
+        let ov = OrbCanvasView(frame: NSRect(x: 0, y: 0, width: peekW, height: peekH))
+        ov.controlling = session.controlling
+        ov.docked = true
+        ov.expanded = false
+        ov.edge = edge
+        self.orbView = ov
+
+        let op = FloatingChildPanel(contentRect: NSRect(x: 0, y: 0, width: peekW, height: peekH), allowKey: false)
+        op.contentView = ov
+        self.orbPanel = op
+
+        let menuView = OrbMenuView(model: model, session: session, controller: self)
+        let hosting = FirstClickHostingView(rootView: menuView)
+        hosting.sizingOptions = []
+        let mp = FloatingChildPanel(contentRect: NSRect(x: 0, y: 0, width: panelW, height: panelH), allowKey: true)
+        mp.contentView = hosting
+        self.menuPanel = mp
+
+        ov.onHoverChange = { [weak self] inside in self?.handleHover(inside) }
+        ov.onDragStart = { [weak self] mousePt in
+            guard let self, let op = self.orbPanel else { return }
+            self.hoverWork?.cancel()
+            self.hideWork?.cancel()
+            self.dragOriginMouse = mousePt
+            if self.docked {
+                self.docked = false
+                self.reposition()
+            }
+            self.dragOriginPanel = op.frame.origin
+        }
+        ov.onDragMove = { [weak self] mousePt in
+            guard let self, let op = self.orbPanel, let parent = self.parentWindow else { return }
+            if !self.dragging {
+                self.dragging = true
+                if self.expanded { self.collapse(reDock: false) }
+            }
+            let pf = parent.frame
+            let dx = mousePt.x - self.dragOriginMouse.x
+            let dy = mousePt.y - self.dragOriginMouse.y
+            let nx = min(max(pf.minX, self.dragOriginPanel.x + dx), pf.maxX - self.orbSize)
+            let ny = min(max(pf.minY, self.dragOriginPanel.y + dy), pf.maxY - self.orbSize)
+            op.setFrame(NSRect(x: nx, y: ny, width: self.orbSize, height: self.orbSize), display: true)
+        }
+        ov.onDragEnd = { [weak self] mousePt, dragged in
+            guard let self else { return }
+            if dragged {
+                self.dragging = false
+                self.snapToNearestEdge(mousePt)
+                self.docked = true
+                self.reposition()
+                self.focusCanvas()
+            } else {
+                self.dragging = false
+                self.toggleExpanded()
+            }
+        }
+
+        window.addChildWindow(op, ordered: .above)
+        reposition()
+        op.orderFront(nil)
+
+        session.$controlling.receive(on: RunLoop.main).sink { [weak self] ctl in
+            self?.orbView?.controlling = ctl
+        }.store(in: &cancellables)
+        $expandedMetrics.receive(on: RunLoop.main).sink { [weak self] _ in
+            DispatchQueue.main.async { self?.reposition() }
+        }.store(in: &cancellables)
+
+        let nc = NotificationCenter.default
+        for name in [NSWindow.didResizeNotification, NSWindow.didMoveNotification,
+                     NSWindow.didEnterFullScreenNotification, NSWindow.didExitFullScreenNotification] {
+            let obs = nc.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
+                guard let self, let w = self.parentWindow else { return }
+                self.isFullScreen = w.styleMask.contains(.fullScreen)
+                self.reposition()
+            }
+            observers.append(obs)
+        }
+    }
+
+    func detach() {
+        hoverWork?.cancel()
+        hideWork?.cancel()
+        cancellables.removeAll()
+        for obs in observers { NotificationCenter.default.removeObserver(obs) }
+        observers.removeAll()
+        if let parent = parentWindow {
+            if let mp = menuPanel { parent.removeChildWindow(mp) }
+            if let op = orbPanel { parent.removeChildWindow(op) }
+        }
+        menuPanel?.orderOut(nil)
+        menuPanel?.close()
+        menuPanel = nil
+        orbPanel?.orderOut(nil)
+        orbPanel?.close()
+        orbPanel = nil
+        orbView = nil
+        parentWindow = nil
+        expanded = false
+        docked = true
+    }
+
+    func toggleExpanded() {
+        if expanded {
+            collapse(reDock: true)
+        } else {
+            expand()
+        }
+    }
+
+    func expand() {
+        guard let parent = parentWindow, let mp = menuPanel else { return }
+        hoverWork?.cancel()
+        hideWork?.cancel()
+        expanded = true
+        docked = false
+        orbView?.expanded = true
+        orbView?.docked = false
+        reposition()
+        if mp.parent == nil {
+            parent.addChildWindow(mp, ordered: .above)
+        }
+        mp.orderFront(nil)
+    }
+
+    func collapse(reDock: Bool = true) {
+        hoverWork?.cancel()
+        hideWork?.cancel()
+        expanded = false
+        if reDock { docked = true }
+        orbView?.expanded = false
+        orbView?.docked = docked
+        if let parent = parentWindow, let mp = menuPanel {
+            parent.removeChildWindow(mp)
+            mp.orderOut(nil)
+        }
+        reposition()
+        focusCanvas()
+    }
+
+    func focusCanvas() {
+        guard let parent = parentWindow, let session else { return }
+        parent.makeKey()
+        if session.controlling {
+            parent.makeFirstResponder(session.surface.input)
+        }
+    }
+
+    private func handleHover(_ inside: Bool) {
+        guard !dragging else { return }
+        if inside {
+            hideWork?.cancel()
+            if docked && !expanded {
+                hoverWork?.cancel()
+                let work = DispatchWorkItem { [weak self] in
+                    guard let self, !self.dragging else { return }
+                    self.docked = false
+                    self.orbView?.docked = false
+                    self.reposition()
+                }
+                hoverWork = work
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: work)
+            }
+        } else {
+            hoverWork?.cancel()
+            if !expanded && !docked {
+                hideWork?.cancel()
+                let work = DispatchWorkItem { [weak self] in
+                    guard let self, !self.expanded, !self.dragging else { return }
+                    self.docked = true
+                    self.orbView?.docked = true
+                    self.reposition()
+                }
+                hideWork = work
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.55, execute: work)
+            }
+        }
+    }
+
+    private func snapToNearestEdge(_ pt: NSPoint) {
+        guard let pf = parentWindow?.frame else { return }
+        let dL = abs(pt.x - pf.minX)
+        let dR = abs(pf.maxX - pt.x)
+        let dB = abs(pt.y - pf.minY)
+        let dT = abs(pf.maxY - pt.y)
+        let m = min(dL, dR, dB, dT)
+        if m == dR {
+            edge = .right
+            ratio = clamp((pt.y - pf.minY) / max(1, pf.height), min: 0.08, max: 0.92)
+        } else if m == dL {
+            edge = .left
+            ratio = clamp((pt.y - pf.minY) / max(1, pf.height), min: 0.08, max: 0.92)
+        } else if m == dT {
+            edge = .top
+            ratio = clamp((pt.x - pf.minX) / max(1, pf.width), min: 0.08, max: 0.92)
+        } else {
+            edge = .bottom
+            ratio = clamp((pt.x - pf.minX) / max(1, pf.width), min: 0.08, max: 0.92)
+        }
+        orbView?.edge = edge
+    }
+
+    func reposition() {
+        guard let parent = parentWindow, let op = orbPanel else { return }
+        let pf = parent.frame
+        guard pf.width >= 120 && pf.height >= 120 else { return }
+
+        let isDocked = docked && !expanded && !dragging
+        let horiz = edge == .top || edge == .bottom
+        let w = isDocked ? (horiz ? peekH : peekW) : orbSize
+        let h = isDocked ? (horiz ? peekW : peekH) : orbSize
+        let margin: CGFloat = isDocked ? 0 : 12
+
+        var ox: CGFloat
+        var oy: CGFloat
+        switch edge {
+        case .right:
+            ox = pf.maxX - w - margin
+            oy = pf.minY + (pf.height - h) * ratio
+        case .left:
+            ox = pf.minX + margin
+            oy = pf.minY + (pf.height - h) * ratio
+        case .top:
+            ox = pf.minX + (pf.width - w) * ratio
+            oy = pf.maxY - h - margin
+        case .bottom:
+            ox = pf.minX + (pf.width - w) * ratio
+            oy = pf.minY + margin
+        }
+        ox = clamp(ox, min: pf.minX, max: pf.maxX - w)
+        oy = clamp(oy, min: pf.minY, max: pf.maxY - h)
+
+        op.setFrame(NSRect(x: ox, y: oy, width: w, height: h), display: true)
+        orbView?.frame = NSRect(x: 0, y: 0, width: w, height: h)
+        orbView?.docked = isDocked
+        orbView?.expanded = expanded
+        orbView?.edge = edge
+        orbView?.needsDisplay = true
+
+        if expanded, let mp = menuPanel {
+            let mh = panelH
+            var mx: CGFloat
+            var my: CGFloat
+            switch edge {
+            case .right:
+                mx = ox - panelW - 10
+                my = oy + h / 2 - mh / 2
+            case .left:
+                mx = ox + w + 10
+                my = oy + h / 2 - mh / 2
+            case .top:
+                mx = ox + w / 2 - panelW / 2
+                my = oy - mh - 10
+            case .bottom:
+                mx = ox + w / 2 - panelW / 2
+                my = oy + h + 10
+            }
+            mx = clamp(mx, min: pf.minX + 10, max: max(pf.minX + 10, pf.maxX - panelW - 10))
+            my = clamp(my, min: pf.minY + 10, max: max(pf.minY + 10, pf.maxY - mh - 10))
+            mp.setFrame(NSRect(x: mx, y: my, width: panelW, height: mh), display: true)
+        }
+    }
+
+    private func clamp(_ v: CGFloat, min lo: CGFloat, max hi: CGFloat) -> CGFloat {
+        Swift.min(hi, Swift.max(lo, v))
+    }
+}
+
+private final class FirstClickHostingView<Content: View>: NSHostingView<Content> {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+}
+
+private struct OrbMenuView: View {
     @ObservedObject var model: Model
     @ObservedObject var session: Session
-    @Binding var volume: Double
-    @Binding var muted: Bool
-    @Binding var textMode: Bool
-    @Binding var expandedMetrics: Bool
-    @Binding var isFullScreen: Bool
-
-    @State private var edge: OrbEdge = .right
-    @State private var ratio: CGFloat = 0.45
-    @State private var docked = true
-    @State private var open = false
-    @State private var dragging = false
-    @State private var dragPos: CGPoint = .zero
-    @State private var hoverWork: DispatchWorkItem?
-    @State private var hideWork: DispatchWorkItem?
-    @State private var hoveringOrb = false
-    @State private var hoveringPanel = false
-
-    private let orbSize: CGFloat = 50
-    private let peekW: CGFloat = 14
-    private let peekH: CGFloat = 62
-    private let panelW: CGFloat = 292
+    @ObservedObject var controller: MacOrbController
 
     var body: some View {
-        GeometryReader { geo in
-            let size = geo.size
-            let pos = dragging ? dragPos : anchoredPosition(in: size)
-
-            ZStack {
-                // Tap outside panel to collapse and return keyboard/mouse focus to remote canvas
-                if open {
-                    Color.black.opacity(0.001)
-                        .contentShape(Rectangle())
-                        .onTapGesture {
-                            collapse()
-                        }
-                }
-
-                // Expanded control panel
-                if open {
-                    panel
-                        .frame(width: panelW)
-                        .position(panelPosition(orbPos: pos, in: size))
-                        .onHover { inside in
-                            hoveringPanel = inside
-                            if inside { hideWork?.cancel() }
-                        }
-                        .transition(.scale(scale: 0.94).combined(with: .opacity))
-                }
-
-                // Floating Orb / Edge Handle
-                orbView
-                    .position(pos)
-                    .gesture(
-                        DragGesture(minimumDistance: 0, coordinateSpace: .local)
-                            .onChanged { value in
-                                let dist = hypot(value.translation.width, value.translation.height)
-                                if dist > 5 {
-                                    if !dragging {
-                                        dragging = true
-                                        docked = false
-                                        open = false
-                                        hoverWork?.cancel()
-                                        hideWork?.cancel()
-                                    }
-                                    dragPos = CGPoint(
-                                        x: min(max(orbSize / 2, value.location.x), size.width - orbSize / 2),
-                                        y: min(max(orbSize / 2, value.location.y), size.height - orbSize / 2)
-                                    )
-                                }
-                            }
-                            .onEnded { value in
-                                let dist = hypot(value.translation.width, value.translation.height)
-                                if dragging && dist > 5 {
-                                    snapToEdge(point: dragPos, in: size)
-                                    dragging = false
-                                    withAnimation(.spring(response: 0.28, dampingFraction: 0.8)) {
-                                        docked = true
-                                    }
-                                    focusCanvas()
-                                } else {
-                                    dragging = false
-                                    withAnimation(.spring(response: 0.24, dampingFraction: 0.82)) {
-                                        open.toggle()
-                                        docked = !open
-                                    }
-                                    if !open { focusCanvas() }
-                                }
-                            }
-                    )
-                    .onHover { inside in
-                        hoveringOrb = inside
-                        if inside {
-                            hideWork?.cancel()
-                            if docked && !open {
-                                hoverWork?.cancel()
-                                let work = DispatchWorkItem {
-                                    withAnimation(.spring(response: 0.22, dampingFraction: 0.82)) {
-                                        docked = false
-                                    }
-                                }
-                                hoverWork = work
-                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: work)
-                            }
-                        } else {
-                            hoverWork?.cancel()
-                            if !open && !dragging {
-                                scheduleDock()
-                            }
-                        }
-                    }
-            }
-            .frame(width: size.width, height: size.height)
-        }
-        .ignoresSafeArea()
-    }
-
-    private var orbView: some View {
-        let isDockedVisual = docked && !open && !dragging
-        let horizontalEdge = edge == .top || edge == .bottom
-        let w = isDockedVisual ? (horizontalEdge ? peekH : peekW) : orbSize
-        let h = isDockedVisual ? (horizontalEdge ? peekW : peekH) : orbSize
-        let ringColor: Color = session.controlling ? blue : Color.orange
-
-        return ZStack {
-            if isDockedVisual {
-                Capsule()
-                    .fill(Color(red: 0.11, green: 0.14, blue: 0.21).opacity(0.88))
-                    .overlay(Capsule().stroke(ringColor.opacity(0.85), lineWidth: 1.5))
-                    .overlay(
-                        Capsule()
-                            .fill(Color.white.opacity(0.75))
-                            .frame(width: horizontalEdge ? 24 : 3.5, height: horizontalEdge ? 3.5 : 24)
-                    )
-                    .shadow(color: .black.opacity(0.35), radius: 6, y: 2)
-            } else {
-                Circle()
-                    .fill(
-                        LinearGradient(
-                            colors: [Color(red: 0.12, green: 0.16, blue: 0.25), Color(red: 0.08, green: 0.11, blue: 0.18)],
-                            startPoint: .topLeading, endPoint: .bottomTrailing
-                        )
-                    )
-                    .overlay(Circle().stroke(ringColor, lineWidth: 2.5))
-                    .shadow(color: .black.opacity(0.45), radius: 10, y: 4)
-                    .overlay(
-                        Group {
-                            if open {
-                                Image(systemName: "xmark")
-                                    .font(.system(size: 16, weight: .bold))
-                                    .foregroundStyle(.white)
-                            } else {
-                                Text("璐")
-                                    .font(.system(size: 18, weight: .bold, design: .rounded))
-                                    .foregroundStyle(.white)
-                            }
-                        }
-                    )
-            }
-        }
-        .frame(width: w, height: h)
-        .contentShape(Rectangle().inset(by: -6))
-    }
-
-    private var panel: some View {
-        VStack(alignment: .leading, spacing: 11) {
+        VStack(alignment: .leading, spacing: 10) {
             // 1. BIG RED DISCONNECT BUTTON AT TOP
             Button {
-                collapse()
-                if isFullScreen { session.surface.window?.toggleFullScreen(nil) }
+                controller.collapse()
+                if controller.isFullScreen { session.surface.window?.toggleFullScreen(nil) }
                 session.finish()
             } label: {
                 HStack(spacing: 8) {
-                    Image(systemName: "power")
-                        .font(.system(size: 14, weight: .bold))
-                    Text("结束远程（断开连接）")
-                        .font(.system(size: 14, weight: .bold))
+                    Image(systemName: "power").font(.system(size: 14, weight: .bold))
+                    Text("结束远程（断开连接）").font(.system(size: 14, weight: .bold))
                 }
                 .foregroundColor(.white)
-                .frame(maxWidth: .infinity)
-                .frame(height: 42)
+                .frame(maxWidth: .infinity).frame(height: 42)
                 .background(
                     LinearGradient(
                         colors: [Color(red: 0.88, green: 0.16, blue: 0.16), Color(red: 0.74, green: 0.10, blue: 0.12)],
@@ -205,7 +480,7 @@ struct FloatingOrbOverlay: View {
             if session.canControl {
                 Button {
                     session.setControl(!session.controlling, manual: true)
-                    focusCanvas()
+                    controller.focusCanvas()
                 } label: {
                     HStack {
                         Image(systemName: session.controlling ? "cursorarrow.click.2" : "eye.fill")
@@ -221,7 +496,7 @@ struct FloatingOrbOverlay: View {
 
                 Button {
                     session.setLock(!session.locked)
-                    collapse()
+                    controller.collapse()
                 } label: {
                     HStack {
                         Image(systemName: session.locked ? "lock.fill" : "gamecontroller.fill")
@@ -240,35 +515,36 @@ struct FloatingOrbOverlay: View {
                     .font(.system(size: 12)).foregroundStyle(.white.opacity(0.75))
             }
 
-            // 3. Audio controls (Mute + Slider)
-            sectionHeader("远端声音控制（\(muted ? "已静音" : "\(Int((volume * 100).rounded()))%")）")
+            // 3. Audio controls
+            sectionHeader("远端声音控制（\(controller.muted ? "已静音" : "\(Int((controller.volume * 100).rounded()))%")）")
             HStack(spacing: 10) {
                 Button {
-                    muted.toggle()
-                    session.volume(muted ? 0 : volume)
+                    controller.muted.toggle()
+                    session.volume(controller.muted ? 0 : controller.volume)
                 } label: {
-                    Image(systemName: (muted || volume <= 0.01) ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                    Image(systemName: (controller.muted || controller.volume <= 0.01) ? "speaker.slash.fill" : "speaker.wave.2.fill")
                         .font(.system(size: 14))
                         .foregroundColor(.white)
                         .frame(width: 32, height: 30)
-                        .background((muted || volume <= 0.01) ? Color.red.opacity(0.7) : blue.opacity(0.85), in: RoundedRectangle(cornerRadius: 8))
+                        .background((controller.muted || controller.volume <= 0.01) ? Color.red.opacity(0.7) : blue.opacity(0.85), in: RoundedRectangle(cornerRadius: 8))
                 }
                 .buttonStyle(.plain)
-                Slider(value: $volume, in: 0...1)
-                    .onChange(of: volume) { _, v in
-                        if v > 0.01 && muted { muted = false }
-                        session.volume(muted ? 0 : v)
+                Slider(value: $controller.volume, in: 0...1)
+                    .onChange(of: controller.volume) { _, v in
+                        if v > 0.01 && controller.muted { controller.muted = false }
+                        session.volume(controller.muted ? 0 : v)
                     }
             }
             .disabled(!session.canHear)
             .opacity(session.canHear ? 1 : 0.45)
 
-            // 4. Quality / Resolution (never cancels control)
-            sectionHeader("画质与分辨率（实时切换不掉鼠标）")
+            // 4. Quality & Frame Rate (includes 120fps ultra-smooth!)
+            sectionHeader("画质与帧率（实时切换不掉鼠标）")
             let presets: [(String, Quality)] = [
-                ("原生高清", Preset.native.quality),
-                ("2K 60帧", Preset.clear.quality),
+                ("原生 60帧", Preset.native.quality),
+                ("120帧 丝滑", Preset.ultra120.quality),
                 ("4K 超清", Preset.design.quality),
+                ("2K 60帧", Preset.clear.quality),
                 ("1080p", Preset.normal.quality),
                 ("720p流畅", Preset.fast.quality),
             ]
@@ -277,7 +553,7 @@ struct FloatingOrbOverlay: View {
                     let active = session.quality == item.1
                     Button {
                         session.adjust(item.1)
-                        focusCanvas()
+                        controller.focusCanvas()
                     } label: {
                         Text(item.0)
                             .font(.system(size: 11.5, weight: active ? .semibold : .medium))
@@ -298,7 +574,7 @@ struct FloatingOrbOverlay: View {
                     active: !session.fillMode
                 ) {
                     session.fillMode.toggle()
-                    focusCanvas()
+                    controller.focusCanvas()
                 }
                 pillButton(
                     title: session.privacyActive ? "隐私息屏：开" : "隐私息屏：关",
@@ -306,44 +582,44 @@ struct FloatingOrbOverlay: View {
                     active: session.privacyActive
                 ) {
                     session.setPrivacy(!session.privacyActive)
-                    focusCanvas()
+                    controller.focusCanvas()
                 }
             }
             HStack(spacing: 6) {
                 pillButton(
-                    title: isFullScreen ? "退出全屏" : "进入全屏",
-                    icon: isFullScreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
+                    title: controller.isFullScreen ? "退出全屏" : "进入全屏",
+                    icon: controller.isFullScreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
                     active: false
                 ) {
                     session.surface.window?.toggleFullScreen(nil)
-                    collapse()
+                    controller.collapse()
                 }
                 pillButton(
-                    title: expandedMetrics ? "隐藏延迟" : "\(session.metrics.shown) fps",
+                    title: controller.expandedMetrics ? "隐藏延迟" : "\(session.metrics.shown) fps",
                     icon: "chart.bar.xaxis",
-                    active: expandedMetrics
+                    active: controller.expandedMetrics
                 ) {
-                    expandedMetrics.toggle()
+                    controller.expandedMetrics.toggle()
                 }
             }
 
-            // 6. Shortcuts & Keymap
-            sectionHeader("快捷键与键位")
+            // 6. Shortcuts & Text Mode
+            sectionHeader("快捷键与剪贴板（文字自动同步）")
             HStack(spacing: 6) {
-                miniAction("Alt+Tab") { sendChord(0x38, 0x0f); collapse() }
-                miniAction("Win 键") { sendChord(0x15b); collapse() }
-                miniAction("任务管理") { sendChord(0x1d, 0x2a, 0x01); collapse() }
-                miniAction(textMode ? "实体键" : "文字") {
-                    textMode.toggle()
-                    session.surface.input.textMode = textMode
-                    focusCanvas()
+                miniAction("Alt+Tab") { sendChord(0x38, 0x0f); controller.collapse() }
+                miniAction("Win 键") { sendChord(0x15b); controller.collapse() }
+                miniAction("任务管理") { sendChord(0x1d, 0x2a, 0x01); controller.collapse() }
+                miniAction(controller.textMode ? "实体键" : "文字") {
+                    controller.textMode.toggle()
+                    session.surface.input.textMode = controller.textMode
+                    controller.focusCanvas()
                 }
             }
 
-            if expandedMetrics {
+            if controller.expandedMetrics {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("\(Int(session.size.width))×\(Int(session.size.height))  ·  RTT \(session.metrics.rtt)  ·  \(session.metrics.bitrate)")
-                    Text("解码 \(session.metrics.decoding)  ·  丢包 \(session.metrics.lost)  ·  丢帧 \(session.metrics.dropped)")
+                    Text("解码 \(session.metrics.decoding)  ·  上屏 \(session.metrics.presenting)  ·  丢包 \(session.metrics.lost)")
                 }
                 .font(.system(size: 10.5, design: .monospaced))
                 .foregroundColor(.white.opacity(0.76))
@@ -353,9 +629,9 @@ struct FloatingOrbOverlay: View {
             }
         }
         .padding(14)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(Color(red: 0.085, green: 0.11, blue: 0.17).opacity(0.96), in: RoundedRectangle(cornerRadius: 16))
         .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.white.opacity(0.14), lineWidth: 1))
-        .shadow(color: .black.opacity(0.55), radius: 22, y: 8)
         .environment(\.colorScheme, .dark)
     }
 
@@ -395,95 +671,6 @@ struct FloatingOrbOverlay: View {
         session.surface.input.releaseAll()
         for k in keys { session.send(RemoteKeys.packet(k, true)) }
         for k in keys.reversed() { session.send(RemoteKeys.packet(k, false)) }
-        focusCanvas()
-    }
-
-    private func anchoredPosition(in size: CGSize) -> CGPoint {
-        let isDockedVisual = docked && !open
-        let margin: CGFloat = isDockedVisual ? (peekW / 2) : (orbSize / 2 + 12)
-        switch edge {
-        case .right:
-            return CGPoint(x: size.width - margin, y: clamp(size.height * ratio, min: 48, max: max(48, size.height - 48)))
-        case .left:
-            return CGPoint(x: margin, y: clamp(size.height * ratio, min: 48, max: max(48, size.height - 48)))
-        case .top:
-            return CGPoint(x: clamp(size.width * ratio, min: 64, max: max(64, size.width - 64)), y: margin)
-        case .bottom:
-            return CGPoint(x: clamp(size.width * ratio, min: 64, max: max(64, size.width - 64)), y: size.height - margin)
-        }
-    }
-
-    private func panelPosition(orbPos: CGPoint, in size: CGSize) -> CGPoint {
-        let estH: CGFloat = expandedMetrics ? 530 : 480
-        var px = orbPos.x - panelW / 2 - orbSize / 2 - 14
-        var py = orbPos.y
-        switch edge {
-        case .left:
-            px = orbPos.x + panelW / 2 + orbSize / 2 + 14
-        case .right:
-            px = orbPos.x - panelW / 2 - orbSize / 2 - 14
-        case .top:
-            px = orbPos.x
-            py = orbPos.y + estH / 2 + orbSize / 2 + 14
-        case .bottom:
-            px = orbPos.x
-            py = orbPos.y - estH / 2 - orbSize / 2 - 14
-        }
-        px = clamp(px, min: panelW / 2 + 14, max: max(panelW / 2 + 14, size.width - panelW / 2 - 14))
-        py = clamp(py, min: estH / 2 + 14, max: max(estH / 2 + 14, size.height - estH / 2 - 14))
-        return CGPoint(x: px, y: py)
-    }
-
-    private func snapToEdge(point: CGPoint, in size: CGSize) {
-        let dL = point.x
-        let dR = size.width - point.x
-        let dT = point.y
-        let dB = size.height - point.y
-        let m = min(dL, dR, dT, dB)
-        if m == dR {
-            edge = .right
-            ratio = clamp(point.y / max(1, size.height), min: 0.08, max: 0.92)
-        } else if m == dL {
-            edge = .left
-            ratio = clamp(point.y / max(1, size.height), min: 0.08, max: 0.92)
-        } else if m == dT {
-            edge = .top
-            ratio = clamp(point.x / max(1, size.width), min: 0.08, max: 0.92)
-        } else {
-            edge = .bottom
-            ratio = clamp(point.x / max(1, size.width), min: 0.08, max: 0.92)
-        }
-    }
-
-    private func scheduleDock() {
-        hideWork?.cancel()
-        let work = DispatchWorkItem {
-            guard !hoveringOrb && !hoveringPanel && !open && !dragging else { return }
-            withAnimation(.spring(response: 0.25, dampingFraction: 0.84)) {
-                docked = true
-            }
-        }
-        hideWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.55, execute: work)
-    }
-
-    private func collapse() {
-        hoverWork?.cancel()
-        hideWork?.cancel()
-        withAnimation(.spring(response: 0.22, dampingFraction: 0.85)) {
-            open = false
-            docked = true
-        }
-        focusCanvas()
-    }
-
-    private func focusCanvas() {
-        if session.controlling {
-            session.surface.window?.makeFirstResponder(session.surface.input)
-        }
-    }
-
-    private func clamp(_ v: CGFloat, min lo: CGFloat, max hi: CGFloat) -> CGFloat {
-        Swift.min(hi, Swift.max(lo, v))
+        controller.focusCanvas()
     }
 }

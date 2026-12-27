@@ -9,21 +9,17 @@ private struct ScreenView: NSViewRepresentable {
 struct Workspace: View {
     @ObservedObject var model: Model
     @ObservedObject var session: Session
-    @State private var expandedMetrics = false
-    @State private var volume = 1.0
-    @State private var muted = false
-    @State private var textMode = false
-    @State private var isFullScreen = false
+    @StateObject private var orbController = MacOrbController()
     @State private var didAutoFullScreen = false
 
     var body: some View {
         ZStack {
-            // Pure full-bleed video canvas (no top bar obstructing browser tabs or games!)
+            // Pure full-bleed Metal video canvas with ZERO SwiftUI overlay blocking trackpad/mouse hitTest!
             ScreenView(surface: session.surface)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(Color.black)
 
-            // Non-blocking status toast (quality switch / relative lock / transient input notice)
+            // Non-blocking status toast
             VStack {
                 if session.switching || !session.qualityNote.isEmpty {
                     Text(session.switching ? "正在切换画质（鼠标控制保持开启）…" : session.qualityNote)
@@ -32,7 +28,6 @@ struct Workspace: View {
                         .padding(.vertical, 8).padding(.horizontal, 16)
                         .background(.black.opacity(0.82), in: Capsule())
                         .padding(.top, 18)
-                        .allowsHitTesting(false)
                 }
                 Spacer()
                 if session.locked {
@@ -42,22 +37,9 @@ struct Workspace: View {
                         .padding(.vertical, 7).padding(.horizontal, 16)
                         .background(.black.opacity(0.75), in: Capsule())
                         .padding(.bottom, 16)
-                        .allowsHitTesting(false)
                 }
             }
-
-            // Floating edge-docking orb menu (sole unified control entry in live session)
-            if session.stage == .live {
-                FloatingOrbOverlay(
-                    model: model,
-                    session: session,
-                    volume: $volume,
-                    muted: $muted,
-                    textMode: $textMode,
-                    expandedMetrics: $expandedMetrics,
-                    isFullScreen: $isFullScreen
-                )
-            }
+            .allowsHitTesting(false)
 
             // Connecting / Approval waiting view with BIG RED cancel button
             if session.stage != .live {
@@ -100,34 +82,67 @@ struct Workspace: View {
         }
         .background(Color.black)
         .onAppear {
-            isFullScreen = session.surface.window?.styleMask.contains(.fullScreen) == true
             session.surface.input.onToggleFullscreen = {
                 session.surface.window?.toggleFullScreen(nil)
             }
+            session.surface.input.onCanvasClick = {
+                orbController.collapse(reDock: true)
+            }
+            if session.stage == .live, let win = session.surface.window {
+                attachOrbIfNeeded(win)
+            }
+        }
+        .onDisappear {
+            orbController.detach()
+            restorePresentationOptions()
         }
         .onChange(of: session.stage) { _, newStage in
-            if newStage == .live && !didAutoFullScreen && ProcessInfo.processInfo.environment["FRAMEDESK_MODE"] == nil {
-                didAutoFullScreen = true
-                if let win = session.surface.window, !win.styleMask.contains(.fullScreen) {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-                        if session.stage == .live && !win.styleMask.contains(.fullScreen) {
-                            win.toggleFullScreen(nil)
+            if newStage == .live {
+                if let win = session.surface.window {
+                    attachOrbIfNeeded(win)
+                    if !didAutoFullScreen && ProcessInfo.processInfo.environment["FRAMEDESK_MODE"] == nil {
+                        didAutoFullScreen = true
+                        if !win.styleMask.contains(.fullScreen) {
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                                if session.stage == .live && !win.styleMask.contains(.fullScreen) {
+                                    win.toggleFullScreen(nil)
+                                }
+                            }
                         }
                     }
                 }
+            } else if newStage == .ended {
+                orbController.detach()
+                restorePresentationOptions()
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didEnterFullScreenNotification)) { note in
             if (note.object as? NSWindow) === session.surface.window {
-                isFullScreen = true
+                // Hide macOS menu bar & Dock in fullscreen for true native-PC immersion.
+                NSApp.presentationOptions = [.fullScreen, .autoHideMenuBar, .autoHideDock]
+                orbController.isFullScreen = true
+                orbController.reposition()
                 focus()
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didExitFullScreenNotification)) { note in
             if (note.object as? NSWindow) === session.surface.window {
-                isFullScreen = false
+                restorePresentationOptions()
+                orbController.isFullScreen = false
+                orbController.reposition()
                 focus()
             }
+        }
+    }
+
+    private func attachOrbIfNeeded(_ win: NSWindow) {
+        guard ProcessInfo.processInfo.environment["FRAMEDESK_MODE"] == nil else { return }
+        orbController.attach(to: win, model: model, session: session)
+    }
+
+    private func restorePresentationOptions() {
+        if !NSApp.presentationOptions.isEmpty {
+            NSApp.presentationOptions = []
         }
     }
 
