@@ -34,10 +34,20 @@ mv "$stage/WebRTC" "$framework/Versions/A/WebRTC"
 chmod +x "$framework/Versions/A/WebRTC"
 swiftc -swift-version 5 -target arm64-apple-macosx14.0 -O -F "$rtc" -framework WebRTC \
   -Xlinker -rpath -Xlinker @executable_path/../Frameworks apps/mac-client/*.swift -o "$content/MacOS/LuXian"
-SIGN_ID="${LUXIAN_SIGN_ID:--}"
+SIGN_ID="${LUXIAN_SIGN_ID:-}"
+SIGN_ARGS=()
+LOCAL_KC="$HOME/Library/Application Support/LuXian/signing.keychain-db"
+LOCAL_PW="$HOME/Library/Application Support/LuXian/signing.pass"
+if [[ -z "$SIGN_ID" && -f "$LOCAL_KC" && -f "$LOCAL_PW" ]]; then
+  security unlock-keychain -p "$(cat "$LOCAL_PW")" "$LOCAL_KC" >/dev/null 2>&1 || true
+  SIGN_ID="LuXian Local Dev Signing"
+  SIGN_ARGS=(--keychain "$LOCAL_KC")
+elif [[ -z "$SIGN_ID" ]]; then
+  SIGN_ID="-"
+fi
 echo "Signing 璐线.app with identity: $SIGN_ID"
-codesign --force --sign "$SIGN_ID" --timestamp=none "$framework"
-codesign --force --sign "$SIGN_ID" --timestamp=none "$app"
+codesign --force "${SIGN_ARGS[@]}" --sign "$SIGN_ID" --timestamp=none "$framework"
+codesign --force "${SIGN_ARGS[@]}" --sign "$SIGN_ID" --timestamp=none "$app"
 codesign --verify --deep --strict --verbose=2 "$app"
 ditto -c -k --keepParent --norsrc "$app" "$stage/LuXian-Mac-arm64.zip"
 
