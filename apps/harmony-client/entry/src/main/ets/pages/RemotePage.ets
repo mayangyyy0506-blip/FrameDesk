@@ -110,6 +110,7 @@ struct RemotePage {
   private useLocalIntercept: boolean = false;
   private wanFallbackUrl: string = '';
   private switchedToWAN: boolean = false;
+  private lanLoadTimer: number = -1;
   @State targetUrl: string = '';
   @State endpoint: string = '';
   @State probeText: string = '正在选择最优网络线路…';
@@ -142,7 +143,7 @@ struct RemotePage {
     try {
       await tcp.connect({
         address: { address: host, port: port, family: 1 },
-        timeout: 650
+        timeout: 500
       });
       tcp.close().catch(() => {});
       return true;
@@ -206,12 +207,38 @@ struct RemotePage {
       this.probeText = '局域网已就绪，正在进入…';
       const lanHash = baseHash.length > 0 ? `#${baseHash}` : '';
       this.targetUrl = `https://${ep}/mobile?native=1${lanHash}`;
+      // Hard 2.2s watchdog: if another Wi-Fi shares 192.168.1.x or TLS stalls, auto-switch to local WAN bundle!
+      this.clearLanLoadTimer();
+      this.lanLoadTimer = setTimeout(() => {
+        if (!this.exiting && !this.switchedToWAN && this.wanFallbackUrl.length > 0) {
+          this.switchToWANFallback();
+        }
+      }, 2200);
     } else {
       this.useLocalIntercept = true;
       this.switchedToWAN = true;
       this.probeText = '已切换 5G / 跨网直连通道…';
       this.targetUrl = this.wanFallbackUrl;
     }
+  }
+
+  private clearLanLoadTimer(): void {
+    if (this.lanLoadTimer !== -1) {
+      clearTimeout(this.lanLoadTimer);
+      this.lanLoadTimer = -1;
+    }
+  }
+
+  private switchToWANFallback(): void {
+    if (this.switchedToWAN || this.wanFallbackUrl.length === 0) {
+      return;
+    }
+    this.clearLanLoadTimer();
+    this.useLocalIntercept = true;
+    this.switchedToWAN = true;
+    try {
+      this.controller.loadUrl(this.wanFallbackUrl);
+    } catch {}
   }
 
   // Intercept Huawei Pura Max system right-swipe back so Mac/Windows restores screen in <50ms!
@@ -228,6 +255,7 @@ struct RemotePage {
   }
 
   aboutToDisappear(): void {
+    this.clearLanLoadTimer();
     if (!this.exiting) {
       this.exiting = true;
       this.triggerImmediateExit();
@@ -329,14 +357,11 @@ struct RemotePage {
           })
           .onErrorReceive((event) => {
             if (!this.switchedToWAN && this.wanFallbackUrl.length > 0 && event && event.request.isMainFrame()) {
-              this.useLocalIntercept = true;
-              this.switchedToWAN = true;
-              try {
-                this.controller.loadUrl(this.wanFallbackUrl);
-              } catch {}
+              this.switchToWANFallback();
             }
           })
           .onPageEnd(() => {
+            this.clearLanLoadTimer();
             this.onFoldMetricsUpdated();
           })
       }

@@ -52,6 +52,61 @@ type session struct {
 	allowInput    bool
 	q             Quality
 	resize        chan Quality
+	iceMu         sync.Mutex
+	localCands    []iceCandidateJSON
+}
+
+type iceCandidateJSON struct {
+	Candidate     string  `json:"candidate"`
+	SDPMid        *string `json:"sdpMid,omitempty"`
+	SDPMLineIndex *uint16 `json:"sdpMLineIndex,omitempty"`
+}
+
+func (h *Host) handleICE(raw []byte) (int, []byte) {
+	var body struct {
+		SessionID  string             `json:"SessionID"`
+		DevicePub  string             `json:"DevicePub"`
+		Since      int                `json:"Since"`
+		Candidates []iceCandidateJSON `json:"Candidates"`
+	}
+	if json.Unmarshal(raw, &body) != nil || body.SessionID == "" || body.DevicePub == "" {
+		return 400, []byte(`{"error":"bad_request"}`)
+	}
+	pub := strings.ToLower(strings.TrimSpace(body.DevicePub))
+	h.mu.Lock()
+	s := h.activeSession
+	match := s != nil && h.activeSessID != "" && h.activeSessID == body.SessionID && h.activePeerPub == pub
+	h.mu.Unlock()
+	if !match {
+		return 404, []byte(`{"error":"no_session"}`)
+	}
+	for _, c := range body.Candidates {
+		if strings.TrimSpace(c.Candidate) == "" {
+			continue
+		}
+		_ = s.pc.AddICECandidate(webrtc.ICECandidateInit{
+			Candidate:     c.Candidate,
+			SDPMid:        c.SDPMid,
+			SDPMLineIndex: c.SDPMLineIndex,
+		})
+	}
+	s.iceMu.Lock()
+	since := body.Since
+	if since < 0 {
+		since = 0
+	}
+	if since > len(s.localCands) {
+		since = len(s.localCands)
+	}
+	slice := make([]iceCandidateJSON, len(s.localCands)-since)
+	copy(slice, s.localCands[since:])
+	total := len(s.localCands)
+	s.iceMu.Unlock()
+	out, _ := json.Marshal(map[string]any{
+		"Candidates": slice,
+		"Total":      total,
+	})
+	return 200, out
 }
 
 // One ordered reliable channel. The bounded queue fails closed rather than
@@ -86,28 +141,34 @@ func (s *session) accept(ch *webrtc.DataChannel) {
 	})
 }
 
-func (h *Host) negotiate(ctx context.Context, cancel context.CancelCauseFunc, req offer, remote netip.Addr, isWAN, input, audio, trusted bool, peerLabel string, adapt display.AdaptResult) (ans answer, run func() string, err error) {
+func (h *Host) negotiate(ctx context.Context, cancel context.CancelCauseFunc, sessID string, req offer, remote netip.Addr, isWAN, input, audio, trusted bool, peerLabel string, adapt display.AdaptResult) (ans answer, run func() string, err error) {
 	var cfg webrtc.SettingEngine
 	var rtcCfg webrtc.Configuration
 	if isWAN {
-		cfg.SetNetworkTypes([]webrtc.NetworkType{webrtc.NetworkTypeUDP4, webrtc.NetworkTypeUDP6})
+		turnServers := h.resolveTurnServers()
+		if len(turnServers) > 0 {
+			cfg.SetNetworkTypes([]webrtc.NetworkType{
+				webrtc.NetworkTypeUDP4, webrtc.NetworkTypeUDP6,
+				webrtc.NetworkTypeTCP4, webrtc.NetworkTypeTCP6,
+			})
+		} else {
+			cfg.SetNetworkTypes([]webrtc.NetworkType{webrtc.NetworkTypeUDP4, webrtc.NetworkTypeUDP6})
+		}
 		cfg.SetICETimeouts(10*time.Second, 18*time.Second, 2*time.Second)
 		servers := []webrtc.ICEServer{
 			{URLs: []string{
 				"stun:stun.miwifi.com:3478",
 				"stun:stun.chat.bilibili.com:3478",
 				"stun:stun.hitv.com:3478",
+				"stun:stun.cloudflare.com:3478",
 				"stun:stun.syncthing.net:3478",
 			}},
 		}
-		h.mu.Lock()
-		rCfg := h.relay
-		h.mu.Unlock()
-		if rCfg.TurnURL != "" {
+		for _, ts := range turnServers {
 			servers = append(servers, webrtc.ICEServer{
-				URLs:       []string{rCfg.TurnURL},
-				Username:   rCfg.TurnUser,
-				Credential: rCfg.TurnPass,
+				URLs:       ts.URLs,
+				Username:   ts.Username,
+				Credential: ts.Credential,
 			})
 		}
 		rtcCfg.ICEServers = servers
@@ -143,6 +204,24 @@ func (h *Host) negotiate(ctx context.Context, cancel context.CancelCauseFunc, re
 	}
 	s.drawCursor.Store(true)
 	s.privacyActive.Store(adapt.PrivacyActive)
+	pc.OnICECandidate(func(c *webrtc.ICECandidate) {
+		if c == nil {
+			return
+		}
+		init := c.ToJSON()
+		s.iceMu.Lock()
+		if len(s.localCands) < 64 {
+			s.localCands = append(s.localCands, iceCandidateJSON{
+				Candidate:     init.Candidate,
+				SDPMid:        init.SDPMid,
+				SDPMLineIndex: init.SDPMLineIndex,
+			})
+		}
+		s.iceMu.Unlock()
+	})
+	h.mu.Lock()
+	h.activeSession = s
+	h.mu.Unlock()
 	var discMu sync.Mutex
 	var discTimer *time.Timer
 	pc.OnConnectionStateChange(func(state webrtc.PeerConnectionState) {
@@ -199,13 +278,21 @@ func (h *Host) negotiate(ctx context.Context, cancel context.CancelCauseFunc, re
 	}
 	select {
 	case <-complete:
-	case <-time.After(5 * time.Second):
-		return ans, nil, errors.New("收集局域网地址超时")
+	case <-time.After(func() time.Duration {
+		if isWAN {
+			return 3500 * time.Millisecond
+		}
+		return 5 * time.Second
+	}()):
+		if !isWAN {
+			return ans, nil, errors.New("收集局域网地址超时")
+		}
 	case <-ctx.Done():
 		return ans, nil, ctx.Err()
 	}
 	return answer{
 		SDP:               pc.LocalDescription().SDP,
+		SessionID:         sessID,
 		Input:             input,
 		Audio:             audio,
 		Trusted:           trusted,

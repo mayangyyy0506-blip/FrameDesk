@@ -3,8 +3,8 @@ import { fileIo } from '@kit.CoreFileKit';
 import { preferences } from '@kit.ArkData';
 import { common } from '@kit.AbilityKit';
 
-export const APP_NATIVE_VERSION = '0.1.0-alpha.13';
-export const APP_NATIVE_CODE = 10013;
+export const APP_NATIVE_VERSION = '0.1.0-alpha.14';
+export const APP_NATIVE_CODE = 10014;
 
 const PREF_OTA = 'luxian_ota_v1';
 const KEY_OTA_VER = 'ota_version';

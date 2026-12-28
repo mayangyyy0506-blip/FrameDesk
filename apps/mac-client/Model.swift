@@ -106,8 +106,10 @@ final class Model: ObservableObject {
     private var retryWork: DispatchWorkItem?
     private var retryCount = 0
     private var activeTarget: ConnectTarget?
+    private var initFinished = false
     @Published var options = Options() {
         didSet {
+            guard initFinished else { return }
             if let bytes = try? JSONEncoder().encode(options) { UserDefaults.standard.set(bytes, forKey:"options") }
             if let session { apply(session.surface.input) }
             host.ctrlAsCommand = options.winCtrlAsCommand
@@ -132,6 +134,7 @@ final class Model: ObservableObject {
         host.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }.store(in: &cancellables)
 
         refreshLocalAddresses()
+        initFinished = true
         if startHost && ProcessInfo.processInfo.environment["FRAMEDESK_MODE"] == nil,
            let first = localAddresses.first {
             selectedLocalIP = first

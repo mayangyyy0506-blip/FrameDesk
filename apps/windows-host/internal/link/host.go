@@ -39,10 +39,11 @@ type challengeResponse struct {
 	Sig        string
 	CertHash   string
 	RoomID     string
-	RelayURL   string `json:",omitempty"`
-	TurnURL    string `json:",omitempty"`
-	TurnUser   string `json:",omitempty"`
-	TurnPass   string `json:",omitempty"`
+	RelayURL   string          `json:",omitempty"`
+	TurnURL    string          `json:",omitempty"`
+	TurnUser   string          `json:",omitempty"`
+	TurnPass   string          `json:",omitempty"`
+	IceServers []IceServerJSON `json:",omitempty"`
 }
 
 type offer struct {
@@ -63,6 +64,7 @@ type offer struct {
 
 type answer struct {
 	SDP               string
+	SessionID         string `json:",omitempty"`
 	Input             bool
 	Audio             bool
 	Trusted           bool
@@ -137,8 +139,12 @@ type Host struct {
 	sessionBusy   bool
 	sessionStop   context.CancelCauseFunc
 	activePeerPub string
+	activeSession *session
+	activeSessID  string
 	relay         RelayConfig
 	relayStop     context.CancelFunc
+	turnCache     []IceServerJSON
+	turnCacheAt   time.Time
 }
 
 func (h *Host) SetDisplay(d display.Controller) { h.disp = d }
@@ -419,6 +425,12 @@ func (h *Host) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(status)
 		_, _ = w.Write(out)
+	case "/ice":
+		raw, _ := io.ReadAll(io.LimitReader(r.Body, 32768))
+		status, out := h.handleICE(raw)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		_, _ = w.Write(out)
 	default:
 		w.WriteHeader(404)
 	}
@@ -449,6 +461,7 @@ func (h *Host) buildChallengeJSON() (int, []byte) {
 	h.mu.Lock()
 	relay := h.relay
 	h.mu.Unlock()
+	turnServers := h.resolveTurnServers()
 	resp := challengeResponse{
 		Nonce:      nonce,
 		DeviceID:   h.store.DeviceID(),
@@ -460,9 +473,14 @@ func (h *Host) buildChallengeJSON() (int, []byte) {
 	}
 	if relay.Enabled && relay.RelayURL != "" {
 		resp.RelayURL = relay.RelayURL
-		resp.TurnURL = relay.TurnURL
-		resp.TurnUser = relay.TurnUser
-		resp.TurnPass = relay.TurnPass
+	}
+	if len(turnServers) > 0 {
+		resp.IceServers = turnServers
+		if len(turnServers[0].URLs) > 0 {
+			resp.TurnURL = turnServers[0].URLs[0]
+			resp.TurnUser = turnServers[0].Username
+			resp.TurnPass = turnServers[0].Credential
+		}
 	}
 	b, _ := json.Marshal(resp)
 	return 200, b
@@ -479,6 +497,8 @@ func (h *Host) dispatchProtocol(reqCtx context.Context, path string, raw []byte,
 	switch path {
 	case "/bye":
 		return h.handleBye(raw)
+	case "/ice":
+		return h.handleICE(raw)
 	case "/challenge":
 		return h.buildChallengeJSON()
 	case "/pair":
@@ -518,8 +538,11 @@ func (h *Host) processPair(reqCtx context.Context, raw []byte, remote netip.Addr
 		return 403, []byte(`{"error":"bad_signature"}`)
 	}
 
+	reqPubLower := strings.ToLower(strings.TrimSpace(req.DevicePub))
+	_, isTrustedPeer := h.store.Get(req.DevicePub)
+	takeoverTriggered := false
 	acquired := false
-	for attempt := 0; attempt < 30; attempt++ {
+	for attempt := 0; attempt < 40; attempt++ {
 		h.mu.Lock()
 		if !h.sessionBusy && (h.extBusy == nil || !h.extBusy()) {
 			h.sessionBusy = true
@@ -527,7 +550,15 @@ func (h *Host) processPair(reqCtx context.Context, raw []byte, remote netip.Addr
 			h.mu.Unlock()
 			break
 		}
+		var staleStop context.CancelCauseFunc
+		if !takeoverTriggered && h.sessionBusy && isTrustedPeer && h.activePeerPub == reqPubLower && h.sessionStop != nil {
+			takeoverTriggered = true
+			staleStop = h.sessionStop
+		}
 		h.mu.Unlock()
+		if staleStop != nil {
+			staleStop(errors.New("同设备发起新连接，接管旧会话"))
+		}
 		select {
 		case <-reqCtx.Done():
 			return 499, []byte(`{"error":"cancelled"}`)
@@ -551,6 +582,8 @@ func (h *Host) processPair(reqCtx context.Context, raw []byte, remote netip.Addr
 			h.sessionBusy = false
 			h.sessionStop = nil
 			h.activePeerPub = ""
+			h.activeSession = nil
+			h.activeSessID = ""
 			h.mu.Unlock()
 		}
 	}()
@@ -621,10 +654,14 @@ func (h *Host) processPair(reqCtx context.Context, raw []byte, remote netip.Addr
 		}
 	}
 
+	var sidBytes [16]byte
+	_, _ = rand.Read(sidBytes[:])
+	sessID := hex.EncodeToString(sidBytes[:])
 	sessCtx, sessCancel := context.WithCancelCause(h.ctx)
 	h.mu.Lock()
 	h.sessionStop = sessCancel
-	h.activePeerPub = strings.ToLower(req.DevicePub)
+	h.activePeerPub = reqPubLower
+	h.activeSessID = sessID
 	h.mu.Unlock()
 
 	var adapt display.AdaptResult
@@ -634,7 +671,7 @@ func (h *Host) processPair(reqCtx context.Context, raw []byte, remote netip.Addr
 		dispPrepared = true
 	}
 
-	a, run, err := h.negotiate(sessCtx, sessCancel, req, remote, isWAN, allowInput, allowAudio, mutualGranted, peerLabel, adapt)
+	a, run, err := h.negotiate(sessCtx, sessCancel, sessID, req, remote, isWAN, allowInput, allowAudio, mutualGranted, peerLabel, adapt)
 	if err != nil {
 		sessCancel(err)
 		return 422, []byte(`{"error":"negotiate"}`)
@@ -656,6 +693,8 @@ func (h *Host) processPair(reqCtx context.Context, raw []byte, remote netip.Addr
 		h.sessionBusy = false
 		h.sessionStop = nil
 		h.activePeerPub = ""
+		h.activeSession = nil
+		h.activeSessID = ""
 		h.mu.Unlock()
 		if h.ui.SessionEnded != nil {
 			h.ui.SessionEnded(reason)

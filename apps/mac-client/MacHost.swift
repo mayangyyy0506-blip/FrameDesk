@@ -83,6 +83,12 @@ final class MacHost: NSObject, ObservableObject {
     private var allowInput = false
     private var inputActive = false
     private var activePeerPub = ""
+    private var activeSessionID = ""
+    private var handshakeStartedAt: Double = 0
+    private var pendingPrivacy = false
+    private var hostIceCandidates: [[String: Any]] = []
+    private var cachedTurnServers: [[String: Any]] = []
+    private var cachedTurnFetchedAt: Date = .distantPast
     private var leaseTimer: Timer?
     private var lastPing: Double = 0
     private var releasedForGap = false
@@ -181,9 +187,19 @@ final class MacHost: NSObject, ObservableObject {
         stopRelay()
         let clean = url.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         self.relayURL = (enabled && (clean.hasPrefix("https://") || clean.hasPrefix("http://"))) ? clean : ""
-        self.turnURL = turnURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        self.turnUser = turnUser.trimmingCharacters(in: .whitespacesAndNewlines)
-        self.turnPass = turnPass.trimmingCharacters(in: .whitespacesAndNewlines)
+        let newTurnURL = turnURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        let newTurnUser = turnUser.trimmingCharacters(in: .whitespacesAndNewlines)
+        let newTurnPass = turnPass.trimmingCharacters(in: .whitespacesAndNewlines)
+        if newTurnURL != self.turnURL || newTurnUser != self.turnUser || newTurnPass != self.turnPass {
+            self.cachedTurnServers = []
+            self.cachedTurnFetchedAt = .distantPast
+        }
+        self.turnURL = newTurnURL
+        self.turnUser = newTurnUser
+        self.turnPass = newTurnPass
+        if self.turnURL.hasPrefix("https://") || self.turnURL.hasPrefix("http://") {
+            prefetchDynamicTurnServers()
+        }
         guard !headlessTestMode else {
             DispatchQueue.main.async { self.relayStatus = "" }
             return
@@ -218,14 +234,93 @@ final class MacHost: NSObject, ObservableObject {
         relayTask = nil
     }
 
+    private func prefetchDynamicTurnServers() {
+        let urlStr = self.turnURL
+        guard urlStr.hasPrefix("https://") || urlStr.hasPrefix("http://"),
+              let url = URL(string: urlStr) else { return }
+        let user = self.turnUser
+        let pass = self.turnPass
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 8
+        if !pass.isEmpty && user.isEmpty {
+            req.setValue("Bearer \(pass)", forHTTPHeaderField: "Authorization")
+        }
+        URLSession.shared.dataTask(with: req) { [weak self] data, _, _ in
+            guard let self, let data, let parsed = Self.parseTurnAPIResponse(data) else { return }
+            self.netQueue.async {
+                self.cachedTurnServers = parsed
+                self.cachedTurnFetchedAt = Date()
+            }
+        }.resume()
+    }
+
+    private static func parseTurnAPIResponse(_ data: Data) -> [[String: Any]]? {
+        guard let obj = try? JSONSerialization.jsonObject(with: data) else { return nil }
+        var rawList: [[String: Any]] = []
+        if let arr = obj as? [[String: Any]] {
+            rawList = arr
+        } else if let dict = obj as? [String: Any] {
+            if let arr = dict["iceServers"] as? [[String: Any]] { rawList = arr }
+            else if let arr = dict["ice_servers"] as? [[String: Any]] { rawList = arr }
+            else if let s = dict["iceServers"] as? [String: Any] { rawList = [s] }
+            else if dict["urls"] != nil { rawList = [dict] }
+        }
+        var out: [[String: Any]] = []
+        for item in rawList {
+            var urls: [String] = []
+            if let u = item["urls"] as? String, !u.isEmpty { urls = [u] }
+            else if let arr = item["urls"] as? [String] { urls = arr.filter { !$0.isEmpty } }
+            guard !urls.isEmpty else { continue }
+            var entry: [String: Any] = ["urls": urls]
+            if let u = item["username"] as? String, !u.isEmpty { entry["username"] = u }
+            if let c = item["credential"] as? String, !c.isEmpty { entry["credential"] = c }
+            out.append(entry)
+        }
+        return out.isEmpty ? nil : out
+    }
+
+    /// Returns configured TURN ICE server dicts (either fetched from Metered/Turnix API URL or direct turn:/turns: URI).
+    private func resolveTurnServerDicts() -> [[String: Any]] {
+        let raw = self.turnURL
+        guard !raw.isEmpty else { return [] }
+        if raw.hasPrefix("https://") || raw.hasPrefix("http://") {
+            if Date().timeIntervalSince(cachedTurnFetchedAt) > 240 || cachedTurnServers.isEmpty {
+                let sem = DispatchSemaphore(value: 0)
+                if let url = URL(string: raw) {
+                    var req = URLRequest(url: url)
+                    req.timeoutInterval = 3.5
+                    if !turnPass.isEmpty && turnUser.isEmpty {
+                        req.setValue("Bearer \(turnPass)", forHTTPHeaderField: "Authorization")
+                    }
+                    URLSession.shared.dataTask(with: req) { [weak self] data, _, _ in
+                        if let self, let data, let parsed = Self.parseTurnAPIResponse(data) {
+                            self.cachedTurnServers = parsed
+                            self.cachedTurnFetchedAt = Date()
+                        }
+                        sem.signal()
+                    }.resume()
+                    _ = sem.wait(timeout: .now() + 3.6)
+                }
+            }
+            return cachedTurnServers
+        }
+        let urls = raw.split(separator: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        guard !urls.isEmpty else { return [] }
+        var entry: [String: Any] = ["urls": urls]
+        if !turnUser.isEmpty { entry["username"] = turnUser }
+        if !turnPass.isEmpty { entry["credential"] = turnPass }
+        return [entry]
+    }
+
     private func startRelayLoop() {
         let base = self.relayURL
         let room = self.relayRoomID
         guard !base.isEmpty else { return }
         DispatchQueue.main.async { self.relayStatus = "正在连接外网穿透中继…" }
+        let htmlSnapshot = self.loadMobileAsset("index.html")
         relayTask = Task.detached(priority: .utility) { [weak self] in
             // Upload mobile HTML once so 5G phone can load it over Cloudflare trusted HTTPS
-            if let html = self?.loadMobileAsset("index.html"),
+            if let html = htmlSnapshot,
                let upURL = URL(string: "\(base)/r/\(room)/upload-mobile") {
                 var req = URLRequest(url: upURL)
                 req.httpMethod = "POST"
@@ -268,8 +363,8 @@ final class MacHost: NSObject, ObservableObject {
                                 _ = try? await URLSession.shared.data(for: rReq)
                             }
                         }
-                        self.netQueue.async {
-                            self.handleProtocolPOST(path: path, body: bodyData, remoteIP: "外网 5G/WAN", isWAN: true, reply: replyFn)
+                        self.netQueue.async { [weak self] in
+                            self?.handleProtocolPOST(path: path, body: bodyData, remoteIP: "外网 5G/WAN", isWAN: true, reply: replyFn)
                         }
                     } else {
                         try? await Task.sleep(nanoseconds: 2_000_000_000)
@@ -321,43 +416,55 @@ final class MacHost: NSObject, ObservableObject {
     }
 
     func stopActiveSession(_ reason: String = "已断开连接", userStopped: Bool = false) {
-        DispatchQueue.main.async {
-            // Restore Mac display & remove black privacy curtain FIRST (<10ms instant wake!)
-            self.displayManager.restore()
-            self.injector.releaseAll()
-            if userStopped {
-                self.sendControl(["type": "bye", "reason": "peer_stopped"])
+        if Thread.isMainThread {
+            stopActiveSessionOnMain(reason, userStopped: userStopped)
+        } else {
+            DispatchQueue.main.async {
+                self.stopActiveSessionOnMain(reason, userStopped: userStopped)
             }
-            self.disconnectGraceWork?.cancel()
-            self.disconnectGraceWork = nil
-            self.leaseTimer?.invalidate()
-            self.leaseTimer = nil
-            if let token = self.activityToken {
-                ProcessInfo.processInfo.endActivity(token)
-                self.activityToken = nil
-            }
-            self.capture?.stop()
-            self.capture = nil
-            self.videoSender = nil
-            self.audioDC?.close()
-            self.audioDC = nil
-            self.dc?.delegate = nil
-            self.dc?.close()
-            self.dc = nil
-            self.pc?.delegate = nil
-            self.pc?.close()
-            self.pc = nil
-            self.allowInput = false
-            self.inputActive = false
-            self.activePeer = ""
-            self.activePeerPub = ""
-            if let pending = self.pendingApproval {
-                self.pendingApproval = nil
-                pending.resolve(false, false, false, false)
-            }
-            if self.listening {
-                self.statusNote = reason
-            }
+        }
+    }
+
+    private func stopActiveSessionOnMain(_ reason: String, userStopped: Bool) {
+        // Restore Mac display & remove black privacy curtain FIRST (<10ms instant wake!)
+        self.displayManager.restore()
+        self.injector.releaseAll()
+        if userStopped {
+            self.sendControl(["type": "bye", "reason": "peer_stopped"])
+        }
+        self.disconnectGraceWork?.cancel()
+        self.disconnectGraceWork = nil
+        self.leaseTimer?.invalidate()
+        self.leaseTimer = nil
+        if let token = self.activityToken {
+            ProcessInfo.processInfo.endActivity(token)
+            self.activityToken = nil
+        }
+        self.capture?.stop()
+        self.capture = nil
+        self.videoSender = nil
+        self.audioDC?.close()
+        self.audioDC = nil
+        self.dc?.delegate = nil
+        self.dc?.close()
+        self.dc = nil
+        self.pc?.delegate = nil
+        self.pc?.close()
+        self.pc = nil
+        self.allowInput = false
+        self.inputActive = false
+        self.activePeer = ""
+        self.activePeerPub = ""
+        self.activeSessionID = ""
+        self.handshakeStartedAt = 0
+        self.pendingPrivacy = false
+        self.hostIceCandidates.removeAll()
+        if let pending = self.pendingApproval {
+            self.pendingApproval = nil
+            pending.resolve(false, false, false, false)
+        }
+        if self.listening {
+            self.statusNote = reason
         }
     }
 
@@ -546,8 +653,45 @@ final class MacHost: NSObject, ObservableObject {
             reply(200, Data("{\"ok\":true}".utf8))
             return
         }
+        if path == "/ice" {
+            guard let obj = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+                  let sid = obj["SessionID"] as? String, !sid.isEmpty,
+                  let pub = (obj["DevicePub"] as? String)?.lowercased(), !pub.isEmpty else {
+                reply(400, jsonErrorData("bad_request"))
+                return
+            }
+            let since = (obj["Since"] as? Int) ?? 0
+            let incoming = obj["Candidates"] as? [[String: Any]] ?? []
+            DispatchQueue.main.async {
+                guard let peer = self.pc,
+                      !self.activeSessionID.isEmpty,
+                      self.activeSessionID == sid,
+                      self.activePeerPub == pub else {
+                    reply(404, self.jsonErrorData("no_session"))
+                    return
+                }
+                for item in incoming {
+                    if let candStr = item["candidate"] as? String, !candStr.isEmpty {
+                        let mid = item["sdpMid"] as? String
+                        let idx = Int32((item["sdpMLineIndex"] as? Int) ?? 0)
+                        let ice = RTCIceCandidate(sdp: candStr, sdpMLineIndex: idx, sdpMid: mid)
+                        peer.add(ice) { _ in }
+                    }
+                }
+                let start = max(0, min(since, self.hostIceCandidates.count))
+                let slice = Array(self.hostIceCandidates[start...])
+                let respObj: [String: Any] = [
+                    "Candidates": slice,
+                    "Total": self.hostIceCandidates.count
+                ]
+                let data = (try? JSONSerialization.data(withJSONObject: respObj)) ?? Data("{}".utf8)
+                reply(200, data)
+            }
+            return
+        }
         if path == "/challenge" {
             let nonce = issueNonce()
+            let turnServers = resolveTurnServerDicts()
             var resp: [String: Any] = [
                 "Nonce": nonce,
                 "DeviceID": store.deviceID,
@@ -558,10 +702,14 @@ final class MacHost: NSObject, ObservableObject {
                 "RoomID": relayRoomID
             ]
             if !relayURL.isEmpty { resp["RelayURL"] = relayURL }
-            if !turnURL.isEmpty {
-                resp["TurnURL"] = turnURL
-                if !turnUser.isEmpty { resp["TurnUser"] = turnUser }
-                if !turnPass.isEmpty { resp["TurnPass"] = turnPass }
+            if !turnServers.isEmpty {
+                resp["IceServers"] = turnServers
+                if let first = turnServers.first,
+                   let urls = first["urls"] as? [String], let u = urls.first {
+                    resp["TurnURL"] = u
+                    if let usr = first["username"] as? String { resp["TurnUser"] = usr }
+                    if let pwd = first["credential"] as? String { resp["TurnPass"] = pwd }
+                }
             }
             let data = (try? JSONSerialization.data(withJSONObject: resp)) ?? Data()
             reply(200, data)
@@ -585,19 +733,34 @@ final class MacHost: NSObject, ObservableObject {
             reply(403, jsonErrorData("bad_signature"))
             return
         }
+        let resolvedTurnServers = isWAN ? resolveTurnServerDicts() : []
         DispatchQueue.main.async {
             guard self.allowIncoming else {
                 reply(403, self.jsonErrorData("disabled"))
                 return
             }
-            if self.isBusy || self.externalBusy?() == true {
+            if self.externalBusy?() == true {
                 reply(409, self.jsonErrorData("busy"))
                 return
             }
+            let offerPub = offer.DevicePub.lowercased()
+            let trustedPeer = self.store.device(pubKey: offer.DevicePub)
+            if self.isBusy {
+                // Allow same trusted peer to cleanly take over its own stale/zombie session,
+                // OR reclaim any stuck handshake (no DataChannel opened after 10s) — eliminates 409 lockouts!
+                let isSameTrusted = (trustedPeer != nil && !self.activePeerPub.isEmpty && self.activePeerPub == offerPub)
+                let isStaleHandshake = (self.pc != nil && self.dc == nil && self.handshakeStartedAt > 0 && (CACurrentMediaTime() - self.handshakeStartedAt) > 10.0)
+                if isSameTrusted || isStaleHandshake {
+                    self.stopActiveSessionOnMain("已接管新连接请求", userStopped: false)
+                } else {
+                    reply(409, self.jsonErrorData("busy"))
+                    return
+                }
+            }
             let peerName = offer.DeviceName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? ip : offer.DeviceName
-            if let trusted = self.store.device(pubKey: offer.DevicePub) {
+            if let trusted = trustedPeer {
                 self.store.touch(pubKey: offer.DevicePub, name: peerName, endpoint: isWAN ? trusted.endpoint : ip)
-                self.negotiateWebRTC(reply: reply, offer: offer, peerLabel: "已信任 · \(peerName)", allowInput: true, allowAudio: offer.Audio, mutualGranted: trusted.mutual, isWAN: isWAN)
+                self.negotiateWebRTC(reply: reply, offer: offer, peerLabel: "已信任 · \(peerName)", allowInput: true, allowAudio: offer.Audio, mutualGranted: trusted.mutual, isWAN: isWAN, extraTurnServers: resolvedTurnServers)
                 return
             }
             if offer.Mode == "trusted" {
@@ -627,7 +790,7 @@ final class MacHost: NSObject, ObservableObject {
                 if mutual {
                     self.store.trust(pubKey: offer.DevicePub, name: peerName, endpoint: isWAN ? "" : ip, mutual: true)
                 }
-                self.negotiateWebRTC(reply: reply, offer: offer, peerLabel: peerName, allowInput: allowIn, allowAudio: allowAu && offer.Audio, mutualGranted: mutual, isWAN: isWAN)
+                self.negotiateWebRTC(reply: reply, offer: offer, peerLabel: peerName, allowInput: allowIn, allowAudio: allowAu && offer.Audio, mutualGranted: mutual, isWAN: isWAN, extraTurnServers: resolvedTurnServers)
             }
         }
     }
@@ -671,20 +834,27 @@ final class MacHost: NSObject, ObservableObject {
     }
 
     private func negotiateWebRTC(reply: @escaping (Int, Data) -> Void, offer: IncomingOffer, peerLabel: String,
-                                 allowInput: Bool, allowAudio: Bool, mutualGranted: Bool, isWAN: Bool) {
+                                 allowInput: Bool, allowAudio: Bool, mutualGranted: Bool, isWAN: Bool,
+                                 extraTurnServers: [[String: Any]] = []) {
         let cfg = RTCConfiguration()
         cfg.sdpSemantics = .unifiedPlan
+        let hasTurn = !extraTurnServers.isEmpty
         if isWAN {
             var servers: [RTCIceServer] = [
                 RTCIceServer(urlStrings: [
                     "stun:stun.miwifi.com:3478",
                     "stun:stun.chat.bilibili.com:3478",
                     "stun:stun.hitv.com:3478",
+                    "stun:stun.cloudflare.com:3478",
                     "stun:stun.syncthing.net:3478"
                 ])
             ]
-            if !turnURL.isEmpty {
-                servers.append(RTCIceServer(urlStrings: [turnURL], username: turnUser.isEmpty ? nil : turnUser, credential: turnPass.isEmpty ? nil : turnPass))
+            for entry in extraTurnServers {
+                if let urls = entry["urls"] as? [String], !urls.isEmpty {
+                    let usr = entry["username"] as? String
+                    let pwd = entry["credential"] as? String
+                    servers.append(RTCIceServer(urlStrings: urls, username: usr, credential: pwd))
+                }
             }
             cfg.iceServers = servers
             cfg.tcpCandidatePolicy = .enabled
@@ -693,7 +863,7 @@ final class MacHost: NSObject, ObservableObject {
             cfg.tcpCandidatePolicy = .disabled
         }
         cfg.bundlePolicy = .maxBundle
-        cfg.continualGatheringPolicy = .gatherOnce
+        cfg.continualGatheringPolicy = isWAN ? .gatherContinually : .gatherOnce
         let constraints = RTCMediaConstraints(mandatoryConstraints: nil, optionalConstraints: nil)
         guard let peer = factory.peerConnection(with: cfg, constraints: constraints, delegate: self) else {
             reply(422, jsonErrorData("negotiate"))
@@ -705,6 +875,10 @@ final class MacHost: NSObject, ObservableObject {
         self.inputActive = false
         self.activePeer = peerLabel
         self.activePeerPub = offer.DevicePub.lowercased()
+        self.activeSessionID = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+        self.handshakeStartedAt = CACurrentMediaTime()
+        self.hostIceCandidates.removeAll()
+        self.pendingPrivacy = !self.headlessTestMode && (offer.Privacy ?? true)
 
         let videoSource = factory.videoSource(forScreenCast: true)
         let videoTrack = factory.videoTrack(with: videoSource, trackId: "screen")
@@ -779,16 +953,20 @@ final class MacHost: NSObject, ObservableObject {
                                 if let sender = self.videoSender {
                                     self.applyVideoEncoding(sender: sender, quality: offer.Quality)
                                 }
-                                var adapt = MacDisplayAdaptResult(width: offer.Quality.Width, height: offer.Quality.Height, exactAspect: true, privacyActive: false, privacyNote: "")
+                                var adapt = MacDisplayAdaptResult(width: offer.Quality.Width, height: offer.Quality.Height, exactAspect: true, privacyActive: self.pendingPrivacy, privacyNote: "")
                                 if !self.headlessTestMode {
-                                    let wantPrivacy = offer.Privacy ?? true
+                                    // Adapt display geometry now, but defer privacy black curtain until ICE connects
+                                    // so a failed WAN handshake NEVER leaves the Mac stuck on a black screen!
                                     adapt = self.displayManager.prepare(
                                         targetWidth: offer.ScreenWidth ?? offer.Quality.Width,
                                         targetHeight: offer.ScreenHeight ?? offer.Quality.Height,
-                                        privacy: wantPrivacy
+                                        privacy: isWAN ? false : self.pendingPrivacy
                                     )
+                                    if isWAN && self.pendingPrivacy {
+                                        adapt = MacDisplayAdaptResult(width: adapt.width, height: adapt.height, exactAspect: adapt.exactAspect, privacyActive: true, privacyNote: "已待命（连上即自动息屏）")
+                                    }
                                 }
-                                self.waitICEAndReply(peer: peer, reply: reply, allowInput: allowInput, allowAudio: allowAudio, mutualGranted: mutualGranted, adapt: adapt, isWAN: isWAN, attempts: isWAN ? 45 : 30)
+                                self.waitICEAndReply(peer: peer, reply: reply, allowInput: allowInput, allowAudio: allowAudio, mutualGranted: mutualGranted, adapt: adapt, isWAN: isWAN, expectRelay: hasTurn, attempts: isWAN ? 64 : 30)
                             }
                         }
                     }
@@ -799,18 +977,21 @@ final class MacHost: NSObject, ObservableObject {
 
     private func waitICEAndReply(peer: RTCPeerConnection, reply: @escaping (Int, Data) -> Void,
                                  allowInput: Bool, allowAudio: Bool, mutualGranted: Bool,
-                                 adapt: MacDisplayAdaptResult, isWAN: Bool = false, attempts: Int = 30) {
+                                 adapt: MacDisplayAdaptResult, isWAN: Bool = false, expectRelay: Bool = false, attempts: Int = 30) {
         guard self.pc === peer else { return }
         let curSDP = peer.localDescription?.sdp ?? ""
-        let wanReadyEarly = isWAN && attempts <= 30 && (curSDP.contains("typ srflx") || curSDP.contains("typ relay"))
+        let hasSrflx = curSDP.contains("typ srflx")
+        let hasRelay = curSDP.contains("typ relay")
+        let wanReadyEarly = isWAN && attempts <= 40 && hasSrflx && (!expectRelay || hasRelay)
         if peer.iceGatheringState == .complete || wanReadyEarly || attempts <= 0 {
             guard let sdp = peer.localDescription?.sdp else {
                 reply(422, jsonErrorData("negotiate"))
-                stopActiveSession("收集局域网地址超时")
+                stopActiveSession("收集网络地址超时")
                 return
             }
             let replyObj: [String: Any] = [
                 "SDP": sdp,
+                "SessionID": activeSessionID,
                 "Input": allowInput,
                 "Audio": allowAudio,
                 "Trusted": mutualGranted,
@@ -844,7 +1025,13 @@ final class MacHost: NSObject, ObservableObject {
                 self.leaseTimer = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { [weak self] _ in
                     guard let self, self.pc != nil else { return }
                     let now = CACurrentMediaTime()
-                    if self.dc != nil {
+                    if self.dc == nil {
+                        // Reclaim zombie WAN/LAN handshakes that never open DataChannel within 18s!
+                        if self.handshakeStartedAt > 0 && (now - self.handshakeStartedAt) > 18.0 {
+                            self.stopActiveSession("跨网通道握手超时，已自动恢复待机")
+                            return
+                        }
+                    } else {
                         let gap = now - self.lastPing
                         if gap > 15.0 {
                             self.stopActiveSession("心跳超时，已释放键鼠并断开")
@@ -871,7 +1058,7 @@ final class MacHost: NSObject, ObservableObject {
             return
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
-            self?.waitICEAndReply(peer: peer, reply: reply, allowInput: allowInput, allowAudio: allowAudio, mutualGranted: mutualGranted, adapt: adapt, isWAN: isWAN, attempts: attempts - 1)
+            self?.waitICEAndReply(peer: peer, reply: reply, allowInput: allowInput, allowAudio: allowAudio, mutualGranted: mutualGranted, adapt: adapt, isWAN: isWAN, expectRelay: expectRelay, attempts: attempts - 1)
         }
     }
 
@@ -888,15 +1075,30 @@ extension MacHost: RTCPeerConnectionDelegate, RTCDataChannelDelegate {
     func peerConnection(_ peerConnection: RTCPeerConnection, didRemove stream: RTCMediaStream) {}
     func peerConnectionShouldNegotiate(_ peerConnection: RTCPeerConnection) {}
     func peerConnection(_ peerConnection: RTCPeerConnection, didChange newState: RTCIceGatheringState) {}
-    func peerConnection(_ peerConnection: RTCPeerConnection, didGenerate candidate: RTCIceCandidate) {}
+    func peerConnection(_ peerConnection: RTCPeerConnection, didGenerate candidate: RTCIceCandidate) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.pc === peerConnection else { return }
+            if self.hostIceCandidates.count < 64 {
+                self.hostIceCandidates.append([
+                    "candidate": candidate.sdp,
+                    "sdpMid": candidate.sdpMid ?? "0",
+                    "sdpMLineIndex": Int(candidate.sdpMLineIndex)
+                ])
+            }
+        }
+    }
     func peerConnection(_ peerConnection: RTCPeerConnection, didRemove candidates: [RTCIceCandidate]) {}
     func peerConnection(_ peerConnection: RTCPeerConnection, didChange newState: RTCIceConnectionState) {
         DispatchQueue.main.async { [weak self] in
-            guard let self, self.pc != nil else { return }
+            guard let self, self.pc === peerConnection else { return }
             switch newState {
             case .connected, .completed:
                 self.disconnectGraceWork?.cancel()
                 self.disconnectGraceWork = nil
+                if !self.headlessTestMode && self.pendingPrivacy && !self.displayManager.isPrivacyActive {
+                    _ = self.displayManager.setPrivacy(true)
+                    self.capture?.refreshExclusions()
+                }
                 self.capture?.pushLatestFrameNow()
             case .disconnected:
                 if self.disconnectGraceWork == nil {
@@ -916,10 +1118,14 @@ extension MacHost: RTCPeerConnectionDelegate, RTCDataChannelDelegate {
     }
     func peerConnection(_ peerConnection: RTCPeerConnection, didOpen dataChannel: RTCDataChannel) {
         DispatchQueue.main.async {
-            guard dataChannel.label == "framedesk.v1" else { return }
+            guard self.pc === peerConnection, dataChannel.label == "framedesk.v1" else { return }
             self.dc = dataChannel
             dataChannel.delegate = self
             self.lastPing = CACurrentMediaTime()
+            if !self.headlessTestMode && self.pendingPrivacy && !self.displayManager.isPrivacyActive {
+                _ = self.displayManager.setPrivacy(true)
+                self.capture?.refreshExclusions()
+            }
             self.capture?.pushLatestFrameNow()
         }
     }

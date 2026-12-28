@@ -1,9 +1,9 @@
 import Foundation
 
-/// Zero-config MQTT 3.1.1 over WSS (TLS) signaling transport for LuXian MacHost.
-/// Runs with zero user accounts and zero manual server setup: connects automatically
-/// to public TLS WebSocket MQTT brokers (EMQX primary + HiveMQ fallback) so a phone
-/// on 5G or any remote Wi-Fi can discover and handshake with this Mac seamlessly.
+/// Zero-config Dual-Active MQTT 3.1.1 over WSS (TLS) signaling transport for LuXian MacHost.
+/// Connects SIMULTANEOUSLY to ALL public TLS WebSocket MQTT brokers (EMQX + HiveMQ) with
+/// independent PINGRESP dead-socket watchdogs and request-ID deduplication so a single
+/// broker idle-disconnect can NEVER cause broker split-brain between Mac and phone.
 /// Every payload remains Ed25519 end-to-end signed and verified by MacHost.
 final class MQTTSignalingRelay {
     static let defaultBrokers = [
@@ -16,14 +16,16 @@ final class MQTTSignalingRelay {
     private let onRequest: (_ path: String, _ body: Data, _ reply: @escaping (Int, Data) -> Void) -> Void
 
     private let queue = DispatchQueue(label: "luxian.mqtt.relay")
-    private let session: URLSession
-    private var ws: URLSessionWebSocketTask?
-    private var pingTimer: DispatchSourceTimer?
-    private var reconnectWork: DispatchWorkItem?
+    private var workers: [BrokerWorker] = []
     private var stopped = false
-    private var brokerIndex = 0
-    private var backoffSec: Double = 1.5
-    private var rxBuffer = Data()
+
+    // Request deduplication & cached replies so dual-broker racing executes onRequest EXACTLY ONCE
+    private struct InFlightOrDone {
+        let createdAt: Date
+        var reply: (Int, Data)?
+        var extraReplyCallbacks: [(Int, Data) -> Void]
+    }
+    private var seenRequests: [String: InFlightOrDone] = [:]
 
     init(
         roomID: String,
@@ -33,17 +35,28 @@ final class MQTTSignalingRelay {
         self.roomID = roomID.lowercased()
         self.onStatus = onStatus
         self.onRequest = onRequest
-        let cfg = URLSessionConfiguration.ephemeral
-        cfg.waitsForConnectivity = true
-        cfg.timeoutIntervalForRequest = 20
-        self.session = URLSession(configuration: cfg)
     }
 
     func start() {
         queue.async { [weak self] in
             guard let self else { return }
             self.stopped = false
-            self.connectNext()
+            self.stopWorkersLocked()
+            self.onStatus("正在连接双活跨网穿透通道…")
+            for (idx, broker) in Self.defaultBrokers.enumerated() {
+                let worker = BrokerWorker(
+                    index: idx,
+                    urlString: broker,
+                    roomID: self.roomID,
+                    queue: self.queue,
+                    onStateChange: { [weak self] in self?.publishStatusLocked() },
+                    onPublish: { [weak self] body, replyOnWorker in
+                        self?.handleWorkerPublishLocked(body: body, replyOnWorker: replyOnWorker)
+                    }
+                )
+                self.workers.append(worker)
+                worker.start()
+            }
         }
     }
 
@@ -51,155 +64,279 @@ final class MQTTSignalingRelay {
         queue.async { [weak self] in
             guard let self else { return }
             self.stopped = true
-            self.reconnectWork?.cancel()
-            self.reconnectWork = nil
-            self.pingTimer?.cancel()
-            self.pingTimer = nil
-            self.ws?.cancel(with: .normalClosure, reason: nil)
-            self.ws = nil
-            self.session.invalidateAndCancel()
+            self.stopWorkersLocked()
+            self.seenRequests.removeAll()
         }
     }
 
-    private func connectNext() {
+    private func stopWorkersLocked() {
+        for w in workers { w.stop() }
+        workers.removeAll()
+    }
+
+    private func publishStatusLocked() {
         guard !stopped else { return }
-        pingTimer?.cancel()
-        pingTimer = nil
-        ws?.cancel(with: .goingAway, reason: nil)
-        ws = nil
-        rxBuffer.removeAll(keepingCapacity: false)
-
-        let urlStr = Self.defaultBrokers[brokerIndex % Self.defaultBrokers.count]
-        guard let url = URL(string: urlStr) else { return }
-        onStatus("正在连接内置跨网穿透…")
-
-        let task = session.webSocketTask(with: url, protocols: ["mqtt"])
-        self.ws = task
-        task.resume()
-
-        let clientID = "lxm_" + UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(12).lowercased()
-        sendPacket(Self.encodeConnect(clientID: clientID, keepAlive: 30), on: task) { [weak self] ok in
-            guard let self, ok, self.ws === task, !self.stopped else {
-                self?.scheduleReconnect()
-                return
-            }
-            self.receiveLoop(on: task)
+        let total = workers.count
+        let online = workers.filter { $0.isReady }.count
+        if online == total && total > 0 {
+            onStatus("跨网双活穿透已在线（\(online)/\(total) · 5G / 异地 Wi-Fi 一键直连）")
+        } else if online > 0 {
+            onStatus("跨网穿透已在线（\(online)/\(total) · 备用通道热备中）")
+        } else {
+            onStatus("跨网穿透重连中…")
         }
     }
 
-    private func startPing(on task: URLSessionWebSocketTask) {
-        pingTimer?.cancel()
-        let t = DispatchSource.makeTimerSource(queue: queue)
-        t.schedule(deadline: .now() + 20, repeating: 20)
-        t.setEventHandler { [weak self] in
-            guard let self, self.ws === task, !self.stopped else { return }
-            self.sendPacket(Data([0xC0, 0x00]), on: task) { ok in
-                if !ok { self.scheduleReconnect() }
-            }
-        }
-        t.resume()
-        pingTimer = t
+    private func pruneSeenLocked() {
+        let cutoff = Date().addingTimeInterval(-30)
+        seenRequests = seenRequests.filter { $0.value.createdAt > cutoff }
     }
 
-    private func receiveLoop(on task: URLSessionWebSocketTask) {
-        task.receive { [weak self] result in
-            guard let self else { return }
-            self.queue.async {
-                guard self.ws === task, !self.stopped else { return }
-                switch result {
-                case .success(let msg):
-                    switch msg {
-                    case .data(let d):
-                        self.rxBuffer.append(d)
-                    case .string(let s):
-                        self.rxBuffer.append(Data(s.utf8))
-                    @unknown default:
-                        break
-                    }
-                    self.drainPackets(on: task)
-                    self.receiveLoop(on: task)
-                case .failure:
-                    self.scheduleReconnect()
-                }
-            }
-        }
-    }
-
-    private func drainPackets(on task: URLSessionWebSocketTask) {
-        while let (type, payload) = Self.popPacket(from: &rxBuffer) {
-            switch type {
-            case 2: // CONNACK
-                guard payload.count >= 2, payload[1] == 0 else {
-                    scheduleReconnect()
-                    return
-                }
-                backoffSec = 1.5
-                let topic = "luxian/v1/\(roomID)/req"
-                sendPacket(Self.encodeSubscribe(packetID: 1, topic: topic), on: task) { [weak self] ok in
-                    if !ok { self?.scheduleReconnect() }
-                }
-                startPing(on: task)
-            case 9: // SUBACK
-                onStatus("跨网自动穿透已在线（5G / 异地 Wi-Fi 一键直连）")
-            case 3: // PUBLISH
-                if let (_, body) = Self.decodePublish(payload: payload) {
-                    handleIncomingPublish(body: body, on: task)
-                }
-            case 13: // PINGRESP
-                break
-            default:
-                break
-            }
-        }
-    }
-
-    private func handleIncomingPublish(body: Data, on task: URLSessionWebSocketTask) {
-        guard let obj = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+    private func handleWorkerPublishLocked(body: Data, replyOnWorker: @escaping (String, Int, Data) -> Void) {
+        guard !stopped,
+              let obj = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
               let reqID = obj["id"] as? String, !reqID.isEmpty, reqID.count <= 64,
               let path = obj["path"] as? String,
               let reqBodyStr = obj["body"] as? String else { return }
+
+        pruneSeenLocked()
+        if var existing = seenRequests[reqID] {
+            if let cached = existing.reply {
+                replyOnWorker(reqID, cached.0, cached.1)
+            } else {
+                existing.extraReplyCallbacks.append { status, data in
+                    replyOnWorker(reqID, status, data)
+                }
+                seenRequests[reqID] = existing
+            }
+            return
+        }
+
+        seenRequests[reqID] = InFlightOrDone(createdAt: Date(), reply: nil, extraReplyCallbacks: [])
         let reqData = Data(reqBodyStr.utf8)
-        let resTopic = "luxian/v1/\(roomID)/res/\(reqID)"
         onRequest(path, reqData) { [weak self] status, respData in
             guard let self else { return }
-            let respObj: [String: Any] = [
-                "id": reqID,
-                "status": status,
-                "body": String(data: respData, encoding: .utf8) ?? "{}"
-            ]
-            guard let json = try? JSONSerialization.data(withJSONObject: respObj) else { return }
-            let pkt = Self.encodePublish(topic: resTopic, payload: json)
             self.queue.async {
-                guard self.ws === task, !self.stopped else { return }
-                self.sendPacket(pkt, on: task) { _ in }
+                guard !self.stopped else { return }
+                replyOnWorker(reqID, status, respData)
+                if var entry = self.seenRequests[reqID] {
+                    entry.reply = (status, respData)
+                    let extras = entry.extraReplyCallbacks
+                    entry.extraReplyCallbacks.removeAll()
+                    self.seenRequests[reqID] = entry
+                    for cb in extras { cb(status, respData) }
+                }
             }
         }
     }
 
-    private func sendPacket(_ data: Data, on task: URLSessionWebSocketTask, completion: @escaping (Bool) -> Void) {
-        task.send(.data(data)) { [weak self] err in
-            self?.queue.async {
-                completion(err == nil)
+    // MARK: - Per-Broker Independent Worker with PINGRESP Watchdog
+
+    private final class BrokerWorker {
+        let index: Int
+        let urlString: String
+        let roomID: String
+        let queue: DispatchQueue
+        let onStateChange: () -> Void
+        let onPublish: (_ body: Data, _ replyOnWorker: @escaping (String, Int, Data) -> Void) -> Void
+
+        private let session: URLSession
+        private var ws: URLSessionWebSocketTask?
+        private var pingTimer: DispatchSourceTimer?
+        private var pongDeadlineWork: DispatchWorkItem?
+        private var reconnectWork: DispatchWorkItem?
+        private var stopped = false
+        private(set) var isReady = false
+        private var backoffSec: Double = 1.5
+        private var rxBuffer = Data()
+
+        init(
+            index: Int,
+            urlString: String,
+            roomID: String,
+            queue: DispatchQueue,
+            onStateChange: @escaping () -> Void,
+            onPublish: @escaping (_ body: Data, _ replyOnWorker: @escaping (String, Int, Data) -> Void) -> Void
+        ) {
+            self.index = index
+            self.urlString = urlString
+            self.roomID = roomID
+            self.queue = queue
+            self.onStateChange = onStateChange
+            self.onPublish = onPublish
+            let cfg = URLSessionConfiguration.ephemeral
+            cfg.waitsForConnectivity = true
+            cfg.timeoutIntervalForRequest = 18
+            self.session = URLSession(configuration: cfg)
+        }
+
+        func start() {
+            stopped = false
+            connect()
+        }
+
+        func stop() {
+            stopped = true
+            isReady = false
+            reconnectWork?.cancel()
+            reconnectWork = nil
+            pongDeadlineWork?.cancel()
+            pongDeadlineWork = nil
+            pingTimer?.cancel()
+            pingTimer = nil
+            ws?.cancel(with: .normalClosure, reason: nil)
+            ws = nil
+            session.invalidateAndCancel()
+        }
+
+        private func connect() {
+            guard !stopped else { return }
+            isReady = false
+            onStateChange()
+            pongDeadlineWork?.cancel()
+            pongDeadlineWork = nil
+            pingTimer?.cancel()
+            pingTimer = nil
+            ws?.cancel(with: .goingAway, reason: nil)
+            ws = nil
+            rxBuffer.removeAll(keepingCapacity: false)
+
+            guard let url = URL(string: urlString) else { return }
+            let task = session.webSocketTask(with: url, protocols: ["mqtt"])
+            self.ws = task
+            task.resume()
+
+            // Guard against stuck TCP/TLS connect that never receives CONNACK
+            let handshakeWatch = DispatchWorkItem { [weak self, weak task] in
+                guard let self, let task, self.ws === task, !self.isReady, !self.stopped else { return }
+                self.scheduleReconnect()
+            }
+            pongDeadlineWork = handshakeWatch
+            queue.asyncAfter(deadline: .now() + 12, execute: handshakeWatch)
+
+            let clientID = "lxm\(index)_" + UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(11).lowercased()
+            sendPacket(MQTTSignalingRelay.encodeConnect(clientID: clientID, keepAlive: 30), on: task) { [weak self] ok in
+                guard let self, ok, self.ws === task, !self.stopped else {
+                    self?.scheduleReconnect()
+                    return
+                }
+                self.receiveLoop(on: task)
             }
         }
-    }
 
-    private func scheduleReconnect() {
-        guard !stopped else { return }
-        pingTimer?.cancel()
-        pingTimer = nil
-        ws?.cancel(with: .goingAway, reason: nil)
-        ws = nil
-        brokerIndex = (brokerIndex + 1) % Self.defaultBrokers.count
-        let delay = backoffSec
-        backoffSec = min(10.0, backoffSec * 1.6)
-        onStatus("跨网穿透重连中…")
-        reconnectWork?.cancel()
-        let work = DispatchWorkItem { [weak self] in
-            self?.connectNext()
+        private func startPing(on task: URLSessionWebSocketTask) {
+            pingTimer?.cancel()
+            let t = DispatchSource.makeTimerSource(queue: queue)
+            t.schedule(deadline: .now() + 18, repeating: 18)
+            t.setEventHandler { [weak self] in
+                guard let self, self.ws === task, !self.stopped else { return }
+                // Require PINGRESP within 8s so half-open NAT/proxy sockets reconnect immediately!
+                self.pongDeadlineWork?.cancel()
+                let wd = DispatchWorkItem { [weak self, weak task] in
+                    guard let self, let task, self.ws === task, !self.stopped else { return }
+                    self.scheduleReconnect()
+                }
+                self.pongDeadlineWork = wd
+                self.queue.asyncAfter(deadline: .now() + 8, execute: wd)
+                self.sendPacket(Data([0xC0, 0x00]), on: task) { ok in
+                    if !ok { self.scheduleReconnect() }
+                }
+            }
+            t.resume()
+            pingTimer = t
         }
-        reconnectWork = work
-        queue.asyncAfter(deadline: .now() + delay, execute: work)
+
+        private func receiveLoop(on task: URLSessionWebSocketTask) {
+            task.receive { [weak self] result in
+                guard let self else { return }
+                self.queue.async {
+                    guard self.ws === task, !self.stopped else { return }
+                    switch result {
+                    case .success(let msg):
+                        switch msg {
+                        case .data(let d): self.rxBuffer.append(d)
+                        case .string(let s): self.rxBuffer.append(Data(s.utf8))
+                        @unknown default: break
+                        }
+                        self.drainPackets(on: task)
+                        self.receiveLoop(on: task)
+                    case .failure:
+                        self.scheduleReconnect()
+                    }
+                }
+            }
+        }
+
+        private func drainPackets(on task: URLSessionWebSocketTask) {
+            while let (type, payload) = MQTTSignalingRelay.popPacket(from: &rxBuffer) {
+                switch type {
+                case 2: // CONNACK
+                    guard payload.count >= 2, payload[1] == 0 else {
+                        scheduleReconnect()
+                        return
+                    }
+                    backoffSec = 1.5
+                    let topic = "luxian/v1/\(roomID)/req"
+                    sendPacket(MQTTSignalingRelay.encodeSubscribe(packetID: 1, topic: topic), on: task) { [weak self] ok in
+                        if !ok { self?.scheduleReconnect() }
+                    }
+                    startPing(on: task)
+                case 9: // SUBACK
+                    pongDeadlineWork?.cancel()
+                    pongDeadlineWork = nil
+                    isReady = true
+                    onStateChange()
+                case 3: // PUBLISH
+                    if let (_, body) = MQTTSignalingRelay.decodePublish(payload: payload) {
+                        onPublish(body) { [weak self, weak task] reqID, status, respData in
+                            guard let self, let task, self.ws === task, !self.stopped else { return }
+                            let resTopic = "luxian/v1/\(self.roomID)/res/\(reqID)"
+                            let respObj: [String: Any] = [
+                                "id": reqID,
+                                "status": status,
+                                "body": String(data: respData, encoding: .utf8) ?? "{}"
+                            ]
+                            guard let json = try? JSONSerialization.data(withJSONObject: respObj) else { return }
+                            let pkt = MQTTSignalingRelay.encodePublish(topic: resTopic, payload: json)
+                            self.sendPacket(pkt, on: task) { _ in }
+                        }
+                    }
+                case 13: // PINGRESP
+                    pongDeadlineWork?.cancel()
+                    pongDeadlineWork = nil
+                default:
+                    break
+                }
+            }
+        }
+
+        private func sendPacket(_ data: Data, on task: URLSessionWebSocketTask, completion: @escaping (Bool) -> Void) {
+            task.send(.data(data)) { [weak self] err in
+                self?.queue.async {
+                    completion(err == nil)
+                }
+            }
+        }
+
+        private func scheduleReconnect() {
+            guard !stopped else { return }
+            isReady = false
+            onStateChange()
+            pongDeadlineWork?.cancel()
+            pongDeadlineWork = nil
+            pingTimer?.cancel()
+            pingTimer = nil
+            ws?.cancel(with: .goingAway, reason: nil)
+            ws = nil
+            let delay = backoffSec
+            backoffSec = min(10.0, backoffSec * 1.6)
+            reconnectWork?.cancel()
+            let work = DispatchWorkItem { [weak self] in
+                self?.connect()
+            }
+            reconnectWork = work
+            queue.asyncAfter(deadline: .now() + delay, execute: work)
+        }
     }
 
     // MARK: - Minimal RFC-compliant MQTT 3.1.1 Codec

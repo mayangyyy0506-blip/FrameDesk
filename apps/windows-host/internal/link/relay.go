@@ -62,6 +62,120 @@ func (h *Host) RelayRoomID() string {
 	return strings.ToLower(strings.ReplaceAll(h.store.DeviceID(), " ", ""))
 }
 
+type IceServerJSON struct {
+	URLs       []string `json:"urls"`
+	Username   string   `json:"username,omitempty"`
+	Credential string   `json:"credential,omitempty"`
+}
+
+func parseTurnAPIResponse(data []byte) []IceServerJSON {
+	var rawList []map[string]any
+	var arr []map[string]any
+	if json.Unmarshal(data, &arr) == nil {
+		rawList = arr
+	} else {
+		var obj map[string]any
+		if json.Unmarshal(data, &obj) == nil {
+			for _, key := range []string{"iceServers", "ice_servers"} {
+				if sub, ok := obj[key]; ok {
+					b, _ := json.Marshal(sub)
+					if json.Unmarshal(b, &arr) == nil {
+						rawList = arr
+						break
+					}
+					var single map[string]any
+					if json.Unmarshal(b, &single) == nil && single["urls"] != nil {
+						rawList = []map[string]any{single}
+						break
+					}
+				}
+			}
+			if len(rawList) == 0 && obj["urls"] != nil {
+				rawList = []map[string]any{obj}
+			}
+		}
+	}
+	var out []IceServerJSON
+	for _, item := range rawList {
+		var urls []string
+		switch u := item["urls"].(type) {
+		case string:
+			if strings.TrimSpace(u) != "" {
+				urls = []string{strings.TrimSpace(u)}
+			}
+		case []any:
+			for _, v := range u {
+				if s, ok := v.(string); ok && strings.TrimSpace(s) != "" {
+					urls = append(urls, strings.TrimSpace(s))
+				}
+			}
+		}
+		if len(urls) == 0 {
+			continue
+		}
+		entry := IceServerJSON{URLs: urls}
+		if s, ok := item["username"].(string); ok {
+			entry.Username = s
+		}
+		if s, ok := item["credential"].(string); ok {
+			entry.Credential = s
+		}
+		out = append(out, entry)
+	}
+	return out
+}
+
+func (h *Host) resolveTurnServers() []IceServerJSON {
+	h.mu.Lock()
+	cfg := h.relay
+	cached := h.turnCache
+	fetchedAt := h.turnCacheAt
+	h.mu.Unlock()
+
+	raw := strings.TrimSpace(cfg.TurnURL)
+	if raw == "" {
+		return nil
+	}
+	if strings.HasPrefix(raw, "https://") || strings.HasPrefix(raw, "http://") {
+		if len(cached) > 0 && time.Since(fetchedAt) < 4*time.Minute {
+			return cached
+		}
+		client := &http.Client{Timeout: 4 * time.Second}
+		req, err := http.NewRequest("GET", raw, nil)
+		if err != nil {
+			return cached
+		}
+		if cfg.TurnPass != "" && cfg.TurnUser == "" {
+			req.Header.Set("Authorization", "Bearer "+cfg.TurnPass)
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			return cached
+		}
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 32<<10))
+		resp.Body.Close()
+		if parsed := parseTurnAPIResponse(body); len(parsed) > 0 {
+			h.mu.Lock()
+			h.turnCache = parsed
+			h.turnCacheAt = time.Now()
+			h.mu.Unlock()
+			return parsed
+		}
+		return cached
+	}
+	var urls []string
+	for _, part := range strings.Split(raw, ",") {
+		p := strings.TrimSpace(part)
+		if p != "" {
+			urls = append(urls, p)
+		}
+	}
+	if len(urls) == 0 {
+		return nil
+	}
+	return []IceServerJSON{{URLs: urls, Username: cfg.TurnUser, Credential: cfg.TurnPass}}
+}
+
 func (h *Host) SetRelay(cfg RelayConfig) {
 	h.mu.Lock()
 	if h.relayStop != nil {
@@ -72,6 +186,10 @@ func (h *Host) SetRelay(cfg RelayConfig) {
 	cfg.TurnURL = strings.TrimSpace(cfg.TurnURL)
 	cfg.TurnUser = strings.TrimSpace(cfg.TurnUser)
 	cfg.TurnPass = strings.TrimSpace(cfg.TurnPass)
+	if cfg.TurnURL != h.relay.TurnURL || cfg.TurnUser != h.relay.TurnUser || cfg.TurnPass != h.relay.TurnPass {
+		h.turnCache = nil
+		h.turnCacheAt = time.Time{}
+	}
 	h.relay = cfg
 	isLoopback := h.addr.IsLoopback()
 	rCtx, rCancel := context.WithCancel(h.ctx)
@@ -81,7 +199,8 @@ func (h *Host) SetRelay(cfg RelayConfig) {
 	if isLoopback {
 		return
 	}
-	// Built-in zero-config WSS MQTT auto-relay is always active so 5G / remote Wi-Fi works with zero setup!
+	// Built-in zero-config Dual-Active WSS MQTT auto-relay: connects simultaneously to ALL brokers
+	// so single-broker disconnects NEVER cause split-brain!
 	go h.runMQTTRelayLoop(rCtx)
 	if cfg.Enabled && (strings.HasPrefix(cfg.RelayURL, "https://") || strings.HasPrefix(cfg.RelayURL, "http://")) {
 		go h.runRelayLoop(rCtx, cfg)
@@ -166,32 +285,79 @@ func (h *Host) runRelayLoop(ctx context.Context, cfg RelayConfig) {
 	}
 }
 
-func (h *Host) runMQTTRelayLoop(ctx context.Context) {
-	room := h.RelayRoomID()
-	idx := 0
-	backoff := 1500 * time.Millisecond
-	for ctx.Err() == nil {
-		b := defaultMQTTBrokers[idx%len(defaultMQTTBrokers)]
-		err := h.serveMQTTBroker(ctx, b.host, b.port, b.path, room)
-		if ctx.Err() != nil {
-			return
-		}
-		if err == nil {
-			backoff = 1500 * time.Millisecond
-		}
-		idx++
-		select {
-		case <-time.After(backoff):
-		case <-ctx.Done():
-			return
-		}
-		if backoff < 10*time.Second {
-			backoff = backoff * 3 / 2
-		}
-	}
+type mqttDedupEntry struct {
+	createdAt time.Time
+	done      chan struct{}
+	status    int
+	out       []byte
 }
 
-func (h *Host) serveMQTTBroker(ctx context.Context, host, port, path, room string) error {
+type mqttDedupCache struct {
+	mu      sync.Mutex
+	entries map[string]*mqttDedupEntry
+}
+
+func newMQTTDedupCache() *mqttDedupCache {
+	return &mqttDedupCache{entries: make(map[string]*mqttDedupEntry)}
+}
+
+func (c *mqttDedupCache) executeOnce(id string, fn func() (int, []byte)) (int, []byte) {
+	c.mu.Lock()
+	now := time.Now()
+	for k, e := range c.entries {
+		if now.Sub(e.createdAt) > 30*time.Second {
+			delete(c.entries, k)
+		}
+	}
+	if existing, ok := c.entries[id]; ok {
+		c.mu.Unlock()
+		<-existing.done
+		return existing.status, existing.out
+	}
+	entry := &mqttDedupEntry{createdAt: now, done: make(chan struct{})}
+	c.entries[id] = entry
+	c.mu.Unlock()
+
+	status, out := fn()
+	entry.status = status
+	entry.out = out
+	close(entry.done)
+	return status, out
+}
+
+func (h *Host) runMQTTRelayLoop(ctx context.Context) {
+	room := h.RelayRoomID()
+	dedup := newMQTTDedupCache()
+	var wg sync.WaitGroup
+	for idx, broker := range defaultMQTTBrokers {
+		wg.Add(1)
+		go func(bIdx int, host, port, path string) {
+			defer wg.Done()
+			backoff := 1500 * time.Millisecond
+			for ctx.Err() == nil {
+				started := time.Now()
+				_ = h.serveMQTTBroker(ctx, bIdx, host, port, path, room, dedup)
+				if ctx.Err() != nil {
+					return
+				}
+				if time.Since(started) > 20*time.Second {
+					backoff = 1500 * time.Millisecond
+				}
+				select {
+				case <-time.After(backoff):
+				case <-ctx.Done():
+					return
+				}
+				if backoff < 10*time.Second {
+					backoff = backoff * 3 / 2
+				}
+			}
+		}(idx, broker.host, broker.port, broker.path)
+	}
+	wg.Wait()
+}
+
+func (h *Host) serveMQTTBroker(ctx context.Context, bIdx int, host, port, path, room string, dedup *mqttDedupCache) error {
 	ws, err := dialWSS(ctx, host, port, path, "mqtt")
 	if err != nil {
 		return err
@@ -210,21 +376,35 @@ func (h *Host) serveMQTTBroker(ctx context.Context, host, port, path, room strin
 
 	var rnd [6]byte
 	_, _ = rand.Read(rnd[:])
-	clientID := "lxw_" + hex.EncodeToString(rnd[:])
+	clientID := fmt.Sprintf("lxw%d_%s", bIdx, hex.EncodeToString(rnd[:]))
 	if err := ws.writeBinary(mqttEncodeConnect(clientID, 30)); err != nil {
 		return err
 	}
 
+	pongCh := make(chan struct{}, 4)
 	pingDone := make(chan struct{})
 	defer close(pingDone)
 	go func() {
-		tick := time.NewTicker(20 * time.Second)
+		tick := time.NewTicker(18 * time.Second)
 		defer tick.Stop()
 		for {
 			select {
 			case <-tick.C:
+				for len(pongCh) > 0 {
+					<-pongCh
+				}
 				if err := ws.writeBinary([]byte{0xC0, 0x00}); err != nil {
 					ws.close()
+					return
+				}
+				select {
+				case <-pongCh:
+				case <-time.After(8 * time.Second):
+					ws.close()
+					return
+				case <-pingDone:
+					return
+				case <-ctx.Done():
 					return
 				}
 			case <-pingDone:
@@ -257,6 +437,11 @@ func (h *Host) serveMQTTBroker(ctx context.Context, host, port, path, room strin
 				if err := ws.writeBinary(mqttEncodeSubscribe(1, reqTopic)); err != nil {
 					return err
 				}
+			case 13: // PINGRESP
+				select {
+				case pongCh <- struct{}{}:
+				default:
+				}
 			case 3: // PUBLISH
 				_, body, ok := mqttDecodePublish(payload)
 				if !ok {
@@ -271,7 +456,9 @@ func (h *Host) serveMQTTBroker(ctx context.Context, host, port, path, room strin
 					continue
 				}
 				go func(jID, jPath, jBody string) {
-					status, out := h.dispatchProtocol(ctx, jPath, []byte(jBody), netip.Addr{}, true)
+					status, out := dedup.executeOnce(jID, func() (int, []byte) {
+						return h.dispatchProtocol(ctx, jPath, []byte(jBody), netip.Addr{}, true)
+					})
 					respJSON, err := json.Marshal(map[string]any{
 						"id":     jID,
 						"status": status,

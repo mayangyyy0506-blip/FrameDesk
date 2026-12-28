@@ -422,19 +422,25 @@ private struct ConnectionForm: View {
                 }
             }
             Divider()
-            DisclosureGroup("高级网络设置（可选自定义私服中继 / TURN，默认无需配置）") {
+            DisclosureGroup("高级网络设置（可选免费 TURN 443 兜底 / 自定义中继，默认无需配置）") {
                 VStack(alignment: .leading, spacing: 8) {
-                    Toggle("改用自定义 Cloudflare Worker 中继（默认已内置免配置跨网通道）", isOn: $model.options.relayEnabled)
-                        .toggleStyle(.switch).controlSize(.small)
-                    TextField("中继地址，例如 https://luxian-relay.xxx.workers.dev", text: $model.options.relayURL)
-                        .textFieldStyle(.roundedBorder).font(.system(size: 12, design: .monospaced))
+                    Text("免费 443 兜底推荐：去 Metered.ca 或 Turnix.io 邮箱免费注册（免绑信用卡），将 API 链接或 turns: 地址粘贴到下方「TURN 地址」即可，手机端零配置自动下发。")
+                        .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     HStack(spacing: 8) {
-                        TextField("可选 TURN 地址（如 turn:host:3478）", text: $model.options.turnURL)
+                        TextField("TURN 地址或 Metered API URL（如 https://xxx.metered.live/api/v1/turn/credentials?apiKey=... 或 turns:host:443）", text: $model.options.turnURL)
                             .textFieldStyle(.roundedBorder).font(.system(size: 11.5, design: .monospaced))
-                        TextField("TURN 用户名", text: $model.options.turnUser)
+                    }
+                    HStack(spacing: 8) {
+                        TextField("TURN 用户名（API URL 留空）", text: $model.options.turnUser)
                             .textFieldStyle(.roundedBorder).font(.system(size: 11.5))
-                        SecureField("TURN 密码", text: $model.options.turnPass)
+                        SecureField("TURN 密码（API URL 留空）", text: $model.options.turnPass)
                             .textFieldStyle(.roundedBorder).font(.system(size: 11.5))
+                    }
+                    Toggle("改用自定义 Cloudflare Worker 信令中继（默认已双活内置）", isOn: $model.options.relayEnabled)
+                        .toggleStyle(.switch).controlSize(.small)
+                    if model.options.relayEnabled {
+                        TextField("中继地址，例如 https://luxian-relay.xxx.workers.dev", text: $model.options.relayURL)
+                            .textFieldStyle(.roundedBorder).font(.system(size: 12, design: .monospaced))
                     }
                 }.padding(.top, 6)
             }.font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary)

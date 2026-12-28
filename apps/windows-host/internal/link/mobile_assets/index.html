@@ -1186,7 +1186,7 @@ async function postJSON(url, body, signal, timeoutMs = 0) {
   }
 }
 
-/* Zero-Config Built-in MQTT 3.1.1 over WSS Signaling Client (EMQX primary + HiveMQ fallback) */
+/* Zero-Config Dual-Active Parallel MQTT 3.1.1 over WSS Signaling Client (EMQX + HiveMQ Race!) */
 const LuXianMQTT = (() => {
   const BROKERS = [
     "wss://broker.emqx.io:8084/mqtt",
@@ -1256,9 +1256,11 @@ const LuXianMQTT = (() => {
     };
   }
 
-  class Client {
-    constructor(roomId) {
-      this.roomId = roomId.toLowerCase();
+  class SingleBroker {
+    constructor(url, idx, roomId) {
+      this.url = url;
+      this.idx = idx;
+      this.roomId = roomId;
       this.ws = null;
       this.rx = new Uint8Array(0);
       this.pending = new Map();
@@ -1266,24 +1268,14 @@ const LuXianMQTT = (() => {
       this.pid = 1;
       this.connected = false;
       this.closed = false;
+      this.connectPromise = null;
     }
-    async connect(signal) {
-      if (this.connected && this.ws && this.ws.readyState === WebSocket.OPEN) return;
-      let lastErr = new Error("无法连接跨网穿透通道");
-      for (const url of BROKERS) {
-        if (signal && signal.aborted) throw new Error("已取消连接");
-        try {
-          await this._openOne(url, signal);
-          return;
-        } catch (e) {
-          lastErr = e;
-        }
-      }
-      throw lastErr;
-    }
-    _openOne(url, signal) {
-      return new Promise((resolve, reject) => {
-        const ws = new WebSocket(url, ["mqtt"]);
+    ensureConnected(signal) {
+      if (this.closed) return Promise.reject(new Error("closed"));
+      if (this.connected && this.ws && this.ws.readyState === WebSocket.OPEN) return Promise.resolve();
+      if (this.connectPromise) return this.connectPromise;
+      this.connectPromise = new Promise((resolve, reject) => {
+        const ws = new WebSocket(this.url, ["mqtt"]);
         ws.binaryType = "arraybuffer";
         this.ws = ws;
         this.rx = new Uint8Array(0);
@@ -1292,6 +1284,7 @@ const LuXianMQTT = (() => {
           if (settled) return;
           settled = true;
           clearTimeout(timer);
+          if (!ok) this.connectPromise = null;
           if (ok) resolve();
           else { try { ws.close(); } catch {} reject(err); }
         };
@@ -1301,15 +1294,16 @@ const LuXianMQTT = (() => {
         }
         ws.onopen = () => {
           const rnd = LuXianCrypto.toHex(LuXianCrypto.randomSeed().subarray(0, 6));
-          ws.send(pktConnect("lxp_" + rnd));
+          ws.send(pktConnect("lxp" + this.idx + "_" + rnd));
         };
         ws.onerror = () => done(false, new Error("跨网信令通道不可达"));
         ws.onclose = () => {
           this.connected = false;
+          this.connectPromise = null;
           done(false, new Error("跨网信令通道已关闭"));
-          for (const [, p] of this.pending) { clearTimeout(p.timer); p.reject(new Error("跨网信令通道中断")); }
+          for (const [, p] of this.pending) { clearTimeout(p.timer); p.reject(new Error("通道中断")); }
           this.pending.clear();
-          for (const [, sw] of this.subWaiters) { clearTimeout(sw.timer); sw.reject(new Error("跨网信令通道中断")); }
+          for (const [, sw] of this.subWaiters) { clearTimeout(sw.timer); sw.reject(new Error("通道中断")); }
           this.subWaiters.clear();
         };
         ws.onmessage = (ev) => {
@@ -1327,7 +1321,6 @@ const LuXianMQTT = (() => {
                 done(false, new Error("跨网信令拒绝连接"));
               }
             } else if (p.type === 9) {
-              // SUBACK: subscription is now active on broker — safe to publish request!
               if (p.payload.length >= 2) {
                 const pid = (p.payload[0] << 8) | p.payload[1];
                 const sw = this.subWaiters.get(pid);
@@ -1355,14 +1348,14 @@ const LuXianMQTT = (() => {
           }
         };
       });
+      return this.connectPromise;
     }
-    async post(path, body, signal, timeoutMs = 15000) {
-      await this.connect(signal);
-      const reqId = LuXianCrypto.toHex(LuXianCrypto.randomSeed().subarray(0, 8));
+    async postWithId(reqId, path, body, signal, timeoutMs) {
+      await this.ensureConnected(signal);
+      if (this.closed) throw new Error("closed");
       const resTopic = `luxian/v1/${this.roomId}/res/${reqId}`;
       const reqTopic = `luxian/v1/${this.roomId}/req`;
       const pid = (this.pid++ & 0x7fff) || 1;
-      // Wait for broker SUBACK before publishing so high-latency 5G never drops the host's fast reply!
       await new Promise((resolve, reject) => {
         const timer = setTimeout(() => {
           this.subWaiters.delete(pid);
@@ -1418,8 +1411,51 @@ const LuXianMQTT = (() => {
     close() {
       this.closed = true;
       this.connected = false;
+      this.connectPromise = null;
       try { if (this.ws) this.ws.close(); } catch {}
       this.ws = null;
+    }
+  }
+
+  class Client {
+    constructor(roomId) {
+      this.roomId = roomId.toLowerCase();
+      this.brokers = BROKERS.map((url, idx) => new SingleBroker(url, idx, this.roomId));
+      this.closed = false;
+    }
+    post(path, body, signal, timeoutMs = 15000) {
+      if (this.closed) return Promise.reject(new Error("跨网信令通道已关闭"));
+      // Race ALL brokers simultaneously with the SAME reqId (host deduplicates by reqId!).
+      // Whichever broker responds first wins immediately — zero broker split-brain EVER!
+      const reqId = LuXianCrypto.toHex(LuXianCrypto.randomSeed().subarray(0, 8));
+      return new Promise((resolve, reject) => {
+        let settled = false;
+        let failures = 0;
+        let lastErr = new Error("无法连接跨网穿透通道");
+        const total = this.brokers.length;
+        for (const b of this.brokers) {
+          b.postWithId(reqId, path, body, signal, timeoutMs).then(
+            (res) => {
+              if (!settled) { settled = true; resolve(res); }
+            },
+            (err) => {
+              lastErr = err || lastErr;
+              failures++;
+              if (!settled && failures >= total) {
+                settled = true;
+                reject(lastErr);
+              }
+            }
+          );
+        }
+      });
+    }
+    fireAndForget(path, body) {
+      for (const b of this.brokers) b.fireAndForget(path, body);
+    }
+    close() {
+      this.closed = true;
+      for (const b of this.brokers) b.close();
     }
   }
   return { Client };
@@ -1472,6 +1508,10 @@ function startSession(target, isSilentReconnect = false) {
     videoStream: null,
     videoCheckTimer: null,
     iceOpenTimer: null,
+    trickleTimer: null,
+    sessionId: "",
+    trickleHostSince: 0,
+    pendingLocalCands: [],
     keyframeTimers: [],
     ctrl,
     pc: null,
@@ -1619,25 +1659,41 @@ async function runSingleHandshake(s) {
   );
   if (!okHost) throw Object.assign(new Error("电脑身份签名核验失败"), { fatal: true });
 
-  // Configure LAN direct OR WAN STUN/TURN ICE servers (fast reachable China + global STUN)
+  // Configure LAN direct OR WAN STUN/TURN ICE servers (China + Cloudflare STUN + Host-provided TURN)
   const iceServers = [];
+  let hasTurn = false;
   if (s.target.isWAN) {
     iceServers.push({
       urls: [
         "stun:stun.miwifi.com:3478",
         "stun:stun.chat.bilibili.com:3478",
         "stun:stun.hitv.com:3478",
+        "stun:stun.cloudflare.com:3478",
         "stun:stun.syncthing.net:3478"
       ]
     });
-    const turnUrl = ch.TurnURL || s.target.turnUrl || "";
-    const turnUser = ch.TurnUser || s.target.turnUser || "";
-    const turnPass = ch.TurnPass || s.target.turnPass || "";
-    if (turnUrl) {
-      const entry = { urls: [turnUrl] };
-      if (turnUser) entry.username = turnUser;
-      if (turnPass) entry.credential = turnPass;
-      iceServers.push(entry);
+    if (Array.isArray(ch.IceServers) && ch.IceServers.length > 0) {
+      for (const srv of ch.IceServers) {
+        if (srv && srv.urls) {
+          const entry = { urls: srv.urls };
+          if (srv.username) entry.username = srv.username;
+          if (srv.credential) entry.credential = srv.credential;
+          iceServers.push(entry);
+          const uStr = Array.isArray(srv.urls) ? srv.urls.join(",") : String(srv.urls);
+          if (/turns?:/i.test(uStr)) hasTurn = true;
+        }
+      }
+    } else {
+      const turnUrl = ch.TurnURL || s.target.turnUrl || "";
+      const turnUser = ch.TurnUser || s.target.turnUser || "";
+      const turnPass = ch.TurnPass || s.target.turnPass || "";
+      if (turnUrl) {
+        const entry = { urls: [turnUrl] };
+        if (turnUser) entry.username = turnUser;
+        if (turnPass) entry.credential = turnPass;
+        iceServers.push(entry);
+        hasTurn = true;
+      }
     }
   }
   const pc = new RTCPeerConnection({ iceServers, bundlePolicy: "max-bundle" });
@@ -1713,27 +1769,86 @@ async function runSingleHandshake(s) {
     }
   };
 
-  document.getElementById("connSub").textContent = "步骤 3/4：正在收集网络地址并向电脑发起握手…";
+  document.getElementById("connSub").textContent = "步骤 3/4：正在收集双栈网络地址并向电脑发起握手…";
+  let offerSent = false;
+  let hasLocalSrflx = false;
+  let hasLocalRelay = false;
+  let gatherStartedAt = performance.now();
+
+  const flushTrickleICE = async () => {
+    if (!s.sessionId || s.ended || s.live || s !== session) return;
+    const toSend = s.pendingLocalCands.splice(0, 32);
+    try {
+      const r = await transportPost(s, "/ice", {
+        SessionID: s.sessionId,
+        DevicePub: store.pubHex,
+        Since: s.trickleHostSince,
+        Candidates: toSend
+      }, 4500);
+      if (r && r.status === 200 && r.data && Array.isArray(r.data.Candidates)) {
+        for (const c of r.data.Candidates) {
+          if (c && c.candidate) {
+            pc.addIceCandidate({
+              candidate: c.candidate,
+              sdpMid: c.sdpMid || "0",
+              sdpMLineIndex: typeof c.sdpMLineIndex === "number" ? c.sdpMLineIndex : 0
+            }).catch(() => {});
+          }
+        }
+        if (typeof r.data.Total === "number") s.trickleHostSince = Math.max(s.trickleHostSince, r.data.Total);
+      }
+    } catch {}
+  };
+
+  let gatherDoneFn = null;
+  pc.onicecandidate = (ev) => {
+    if (!ev.candidate) {
+      if (gatherDoneFn) gatherDoneFn();
+      return;
+    }
+    const c = ev.candidate.candidate || "";
+    if (c.includes("typ srflx")) hasLocalSrflx = true;
+    if (c.includes("typ relay")) hasLocalRelay = true;
+    if (offerSent) {
+      // Late-arriving STUN/TURN candidates trickle live to Host while ICE checks!
+      s.pendingLocalCands.push({
+        candidate: ev.candidate.candidate,
+        sdpMid: ev.candidate.sdpMid || "0",
+        sdpMLineIndex: ev.candidate.sdpMLineIndex ?? 0
+      });
+      if (s.sessionId && !s.live && !s.ended) flushTrickleICE();
+      return;
+    }
+    if (s.target.isWAN && hasLocalSrflx && (!hasTurn || hasLocalRelay) && (performance.now() - gatherStartedAt) >= 850) {
+      if (gatherDoneFn) gatherDoneFn();
+    }
+  };
+
   const offer = await pc.createOffer();
   await pc.setLocalDescription(offer);
-  // Wait for ICE gathering (1.0s LAN, 2.2s WAN; finish early once WAN srflx/global IPv6 gathered)
+  // Wait properly for BOTH IPv4 srflx AND TURN relay (never abort early on IPv6-only host candidates!)
   if (pc.iceGatheringState !== "complete") {
     await new Promise(resolve => {
-      let earlyTimer = null;
-      const done = () => { clearTimeout(maxTimer); clearTimeout(earlyTimer); resolve(); };
-      const maxTimer = setTimeout(done, s.target.isWAN ? 2200 : 1000);
-      pc.onicecandidate = (ev) => {
-        if (!ev.candidate) { done(); return; }
-        const c = ev.candidate.candidate || "";
-        if (s.target.isWAN && !earlyTimer && (c.includes("typ srflx") || c.includes(" 240") || c.includes(" 200"))) {
-          earlyTimer = setTimeout(done, 450);
-        }
+      let settled = false;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(maxTimer);
+        clearTimeout(minTimer);
+        gatherDoneFn = null;
+        resolve();
       };
+      gatherDoneFn = done;
+      const maxTimer = setTimeout(done, s.target.isWAN ? 2800 : 1000);
+      const minTimer = setTimeout(() => {
+        if (s.target.isWAN && hasLocalSrflx && (!hasTurn || hasLocalRelay)) done();
+      }, 950);
       pc.onicegatheringstatechange = () => {
         if (pc.iceGatheringState === "complete") done();
       };
     });
   }
+  offerSent = true;
   const localSDP = pc.localDescription.sdp;
   const fp = extractSDPFingerprint(localSDP);
   if (!fp) throw Object.assign(new Error("无法生成 DTLS 证书指纹"), { fatal: true });
@@ -1800,21 +1915,41 @@ async function runSingleHandshake(s) {
   }
 
   document.getElementById("connSub").textContent = "步骤 4/4：电脑已应答，正在打通画面通道…";
+  s.sessionId = ans.SessionID || "";
   await pc.setRemoteDescription({ type: "answer", sdp: ans.SDP });
 
-  // Hard 12s timeout so connection spinner NEVER hangs forever if ICE cannot connect!
+  // Live Trickle ICE sync while establishing WAN/LAN media path
+  if (s.sessionId && s.target.isWAN) {
+    flushTrickleICE();
+    let trickleCount = 0;
+    s.trickleTimer = setInterval(() => {
+      trickleCount++;
+      if (s !== session || s.ended || s.live || trickleCount > 16) {
+        clearInterval(s.trickleTimer);
+        s.trickleTimer = null;
+        return;
+      }
+      flushTrickleICE();
+    }, 550);
+  }
+
+  // Hard 15s timeout so connection spinner NEVER hangs forever if ICE cannot connect!
   clearTimeout(s.iceOpenTimer);
   s.iceOpenTimer = setTimeout(() => {
     if (s === session && !s.ended && !s.live) {
-      const localCands = (localSDP.match(/a=candidate:/g) || []).length;
-      const remoteCands = (ans.SDP.match(/a=candidate:/g) || []).length;
-      const diag = `线路=${s.routeMode}, ICE=${pc.iceConnectionState}, 候选=${localCands}/${remoteCands}`;
+      const lc = localSDP.match(/a=candidate:[^\r\n]+/g) || [];
+      const rc = ans.SDP.match(/a=candidate:[^\r\n]+/g) || [];
+      const lSrflx = lc.filter(x => x.includes("typ srflx")).length;
+      const rSrflx = rc.filter(x => x.includes("typ srflx")).length;
+      const lRelay = lc.filter(x => x.includes("typ relay")).length;
+      const rRelay = rc.filter(x => x.includes("typ relay")).length;
+      const diag = `线路=${s.routeMode}, ICE=${pc.iceConnectionState}, 候选=${lc.length}/${rc.length}, STUN=${lSrflx}/${rSrflx}, TURN=${lRelay}/${rRelay}`;
       const hint = s.target.isWAN
-        ? `跨网直连打洞超时（${diag}）。若电脑开了代理软件 TUN 模式或 5G 为严格对称 NAT，可尝试关闭代理 TUN 或在电脑高级设置配 TURN。`
+        ? `跨网直连打洞超时（${diag}）。当前 5G/异地 Wi-Fi 为严格对称 NAT 或代理拦截直连；在电脑端「高级网络设置」填入免费的 Metered / Turnix 443 TURN 地址即可 100% 穿透。`
         : `局域网通道超时（${diag}），请检查电脑防火墙是否放行「璐线」。`;
       finishSession(s, hint, true);
     }
-  }, 12000);
+  }, 15000);
 }
 
 function attachAndPlayVideo(s) {
@@ -1905,6 +2040,8 @@ function enterLive(s) {
   s.live = true;
   clearTimeout(s.iceOpenTimer);
   s.iceOpenTimer = null;
+  clearInterval(s.trickleTimer);
+  s.trickleTimer = null;
   document.getElementById("connectOverlay").classList.add("hidden");
   document.getElementById("homeView").classList.add("hidden");
   document.getElementById("remoteView").classList.remove("hidden");
@@ -2027,6 +2164,7 @@ function finishSession(s, reason, noAutoReconnect) {
   s.ended = true;
   clearTimeout(s.discTimer);
   clearTimeout(s.iceOpenTimer);
+  clearInterval(s.trickleTimer);
   clearInterval(s.statsTimer);
   clearInterval(s.videoCheckTimer);
   if (Array.isArray(s.keyframeTimers)) s.keyframeTimers.forEach(t => clearTimeout(t));
