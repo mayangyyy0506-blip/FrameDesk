@@ -86,16 +86,36 @@ func (s *session) accept(ch *webrtc.DataChannel) {
 	})
 }
 
-func (h *Host) negotiate(ctx context.Context, cancel context.CancelCauseFunc, req offer, remote netip.Addr, input, audio, trusted bool, peerLabel string, adapt display.AdaptResult) (ans answer, run func() string, err error) {
+func (h *Host) negotiate(ctx context.Context, cancel context.CancelCauseFunc, req offer, remote netip.Addr, isWAN, input, audio, trusted bool, peerLabel string, adapt display.AdaptResult) (ans answer, run func() string, err error) {
 	var cfg webrtc.SettingEngine
-	cfg.SetNetworkTypes([]webrtc.NetworkType{webrtc.NetworkTypeUDP4})
-	cfg.SetIncludeLoopbackCandidate(h.addr.IsLoopback())
-	cfg.SetIPFilter(func(ip net.IP) bool { return ip.Equal(h.addr.AsSlice()) })
-	cfg.SetRemoteIPFilter(func(ip net.IP) bool { return ip.Equal(remote.AsSlice()) })
-	cfg.SetICEMulticastDNSMode(ice.MulticastDNSModeDisabled)
-	cfg.SetICETimeouts(8*time.Second, 15*time.Second, 2*time.Second)
+	var rtcCfg webrtc.Configuration
+	if isWAN {
+		cfg.SetNetworkTypes([]webrtc.NetworkType{webrtc.NetworkTypeUDP4, webrtc.NetworkTypeUDP6})
+		cfg.SetICETimeouts(10*time.Second, 18*time.Second, 2*time.Second)
+		servers := []webrtc.ICEServer{
+			{URLs: []string{"stun:stun.l.google.com:19302", "stun:stun.miwifi.com:3478", "stun:stun.qq.com:3478"}},
+		}
+		h.mu.Lock()
+		rCfg := h.relay
+		h.mu.Unlock()
+		if rCfg.TurnURL != "" {
+			servers = append(servers, webrtc.ICEServer{
+				URLs:       []string{rCfg.TurnURL},
+				Username:   rCfg.TurnUser,
+				Credential: rCfg.TurnPass,
+			})
+		}
+		rtcCfg.ICEServers = servers
+	} else {
+		cfg.SetNetworkTypes([]webrtc.NetworkType{webrtc.NetworkTypeUDP4})
+		cfg.SetIncludeLoopbackCandidate(h.addr.IsLoopback())
+		cfg.SetIPFilter(func(ip net.IP) bool { return ip.Equal(h.addr.AsSlice()) })
+		cfg.SetRemoteIPFilter(func(ip net.IP) bool { return ip.Equal(remote.AsSlice()) })
+		cfg.SetICEMulticastDNSMode(ice.MulticastDNSModeDisabled)
+		cfg.SetICETimeouts(8*time.Second, 15*time.Second, 2*time.Second)
+	}
 	api := webrtc.NewAPI(webrtc.WithSettingEngine(cfg))
-	pc, e := api.NewPeerConnection(webrtc.Configuration{})
+	pc, e := api.NewPeerConnection(rtcCfg)
 	if e != nil {
 		return ans, nil, e
 	}
@@ -284,6 +304,10 @@ func (s *session) run() string {
 			_ = ch.SendText(string(b))
 			time.Sleep(30 * time.Millisecond)
 		}
+	}
+	// Restore Windows display & remove black privacy curtain IMMEDIATELY before waiting for encoder!
+	if s.disp != nil {
+		s.disp.Restore()
 	}
 	s.cancel(err)
 	s.input.Release()

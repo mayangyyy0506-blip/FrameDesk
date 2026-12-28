@@ -75,6 +75,7 @@ func main() {
 			KeepAwake:      desk.SetKeepAwake,
 		})
 		h.SetExternalBusy(clientBusy.Load)
+		h.SetRelay(link.LoadRelayConfig(stateDir))
 		active = h
 		activeIP = ip
 		go func(host *link.Host) {

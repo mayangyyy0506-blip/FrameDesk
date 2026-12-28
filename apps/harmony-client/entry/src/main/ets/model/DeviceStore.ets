@@ -6,24 +6,40 @@ export class SavedComputer {
   name: string = '';
   endpoint: string = '';
   deviceID: string = '';
+  relayUrl: string = '';
+  roomId: string = '';
   lastConnected: number = 0;
 
-  constructor(pubKey: string, name: string, endpoint: string, deviceID: string, lastConnected: number) {
+  constructor(
+    pubKey: string,
+    name: string,
+    endpoint: string,
+    deviceID: string,
+    lastConnected: number,
+    relayUrl: string = '',
+    roomId: string = ''
+  ) {
     this.pubKey = pubKey;
     this.name = name;
     this.endpoint = endpoint;
     this.deviceID = deviceID;
     this.lastConnected = lastConnected;
+    this.relayUrl = relayUrl;
+    this.roomId = roomId;
   }
 }
 
 export class ParsedInvite {
   endpoint: string = '';
   code: string = '';
+  relayUrl: string = '';
+  roomId: string = '';
 
-  constructor(endpoint: string, code: string) {
+  constructor(endpoint: string, code: string, relayUrl: string = '', roomId: string = '') {
     this.endpoint = endpoint;
     this.code = code;
+    this.relayUrl = relayUrl;
+    this.roomId = roomId;
   }
 }
 
@@ -41,13 +57,17 @@ export class DeviceStore {
         const it = arr[i];
         const pub = String(it['pubKey'] ?? '').toLowerCase();
         const ep = String(it['endpoint'] ?? '');
-        if (pub.length === 64 && ep.length > 0) {
+        const relayUrl = String(it['relayUrl'] ?? '');
+        const roomId = String(it['roomId'] ?? '');
+        if (pub.length === 64 && (ep.length > 0 || (relayUrl.length > 0 && roomId.length > 0))) {
           list.push(new SavedComputer(
             pub,
             String(it['name'] ?? ep),
             ep,
             String(it['deviceID'] ?? ''),
-            Number(it['lastConnected'] ?? 0)
+            Number(it['lastConnected'] ?? 0),
+            relayUrl,
+            roomId
           ));
         }
       }
@@ -64,13 +84,30 @@ export class DeviceStore {
     let updated = false;
     for (let i = 0; i < list.length; i++) {
       if (list[i].pubKey === key) {
-        list[i] = new SavedComputer(key, dev.name || dev.endpoint, dev.endpoint, dev.deviceID, Date.now());
+        const prev = list[i];
+        list[i] = new SavedComputer(
+          key,
+          dev.name || prev.name || dev.endpoint,
+          dev.endpoint || prev.endpoint,
+          dev.deviceID || prev.deviceID,
+          Date.now(),
+          dev.relayUrl || prev.relayUrl,
+          dev.roomId || prev.roomId
+        );
         updated = true;
         break;
       }
     }
     if (!updated) {
-      list.unshift(new SavedComputer(key, dev.name || dev.endpoint, dev.endpoint, dev.deviceID, Date.now()));
+      list.unshift(new SavedComputer(
+        key,
+        dev.name || dev.endpoint,
+        dev.endpoint,
+        dev.deviceID,
+        Date.now(),
+        dev.relayUrl,
+        dev.roomId
+      ));
     }
     list.sort((a, b) => b.lastConnected - a.lastConnected);
     await DeviceStore.save(ctx, list);
@@ -119,18 +156,33 @@ export class DeviceStore {
     if (!text) {
       return null;
     }
-    // Format 1: https://192.168.1.10:47988/mobile#code=0123456789abcdef0123
     const hashIdx = text.indexOf('#');
     if (hashIdx > 0) {
       const left = text.substring(0, hashIdx);
       const right = text.substring(hashIdx + 1);
       const endpoint = DeviceStore.normalizeEndpoint(left);
-      if (right.startsWith('code=')) {
-        const amp = right.indexOf('&');
-        const code = (amp >= 0 ? right.substring(5, amp) : right.substring(5)).trim();
-        return new ParsedInvite(endpoint, code);
+      if (right.includes('=')) {
+        let code = '';
+        let relayUrl = '';
+        let roomId = '';
+        const pairs = right.split('&');
+        for (let i = 0; i < pairs.length; i++) {
+          const eq = pairs[i].indexOf('=');
+          if (eq <= 0) {
+            continue;
+          }
+          const k = pairs[i].substring(0, eq);
+          const v = decodeURIComponent(pairs[i].substring(eq + 1));
+          if (k === 'code') {
+            code = v.trim();
+          } else if (k === 'relay') {
+            relayUrl = v.trim();
+          } else if (k === 'room') {
+            roomId = v.trim();
+          }
+        }
+        return new ParsedInvite(endpoint, code, relayUrl, roomId);
       }
-      // Format 2: 192.168.1.10:47988#0123456789abcdef...
       return new ParsedInvite(endpoint, right.trim());
     }
     return new ParsedInvite(DeviceStore.normalizeEndpoint(text), '');

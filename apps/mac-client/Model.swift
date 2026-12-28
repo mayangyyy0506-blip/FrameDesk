@@ -62,7 +62,34 @@ struct Options: Codable {
     var commandCtrl = true
     var optionCtrl = false
     var winCtrlAsCommand = true
+    var relayEnabled = false
+    var relayURL = ""
+    var turnURL = ""
+    var turnUser = ""
+    var turnPass = ""
     var quality: Quality { preset == .custom ? custom : preset.quality }
+
+    enum CodingKeys: String, CodingKey {
+        case preset, custom, audio, mode, sensitivity, commandCtrl, optionCtrl, winCtrlAsCommand
+        case relayEnabled, relayURL, turnURL, turnUser, turnPass
+    }
+    init() {}
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        preset = (try? c.decode(Preset.self, forKey: .preset)) ?? .native
+        custom = (try? c.decode(Quality.self, forKey: .custom)) ?? Quality()
+        audio = (try? c.decode(Bool.self, forKey: .audio)) ?? true
+        mode = (try? c.decode(Int.self, forKey: .mode)) ?? 2
+        sensitivity = (try? c.decode(Double.self, forKey: .sensitivity)) ?? 1.0
+        commandCtrl = (try? c.decode(Bool.self, forKey: .commandCtrl)) ?? true
+        optionCtrl = (try? c.decode(Bool.self, forKey: .optionCtrl)) ?? false
+        winCtrlAsCommand = (try? c.decode(Bool.self, forKey: .winCtrlAsCommand)) ?? true
+        relayEnabled = (try? c.decode(Bool.self, forKey: .relayEnabled)) ?? false
+        relayURL = (try? c.decode(String.self, forKey: .relayURL)) ?? ""
+        turnURL = (try? c.decode(String.self, forKey: .turnURL)) ?? ""
+        turnUser = (try? c.decode(String.self, forKey: .turnUser)) ?? ""
+        turnPass = (try? c.decode(String.self, forKey: .turnPass)) ?? ""
+    }
 }
 
 final class Model: ObservableObject {
@@ -84,6 +111,7 @@ final class Model: ObservableObject {
             if let bytes = try? JSONEncoder().encode(options) { UserDefaults.standard.set(bytes, forKey:"options") }
             if let session { apply(session.surface.input) }
             host.ctrlAsCommand = options.winCtrlAsCommand
+            host.configureRelay(url: options.relayURL, turnURL: options.turnURL, turnUser: options.turnUser, turnPass: options.turnPass, enabled: options.relayEnabled)
         }
     }
     @Published var recent = UserDefaults.standard.stringArray(forKey:"recent") ?? []
@@ -108,6 +136,7 @@ final class Model: ObservableObject {
            let first = localAddresses.first {
             selectedLocalIP = first
             host.startListening(ip: first)
+            host.configureRelay(url: options.relayURL, turnURL: options.turnURL, turnUser: options.turnUser, turnPass: options.turnPass, enabled: options.relayEnabled)
         }
     }
 

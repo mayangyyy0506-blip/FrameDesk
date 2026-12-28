@@ -8,6 +8,9 @@ interface RemoteRouteParams {
   endpoint: string;
   code: string;
   trustedPub: string;
+  relayUrl?: string;
+  roomId?: string;
+  preferWAN?: boolean;
 }
 
 class HarmonyJSBridge {
@@ -61,13 +64,17 @@ class HarmonyJSBridge {
       const obj = JSON.parse(rawJson) as Record<string, Object>;
       const pub = String(obj['pubKey'] ?? '').toLowerCase();
       const ep = String(obj['endpoint'] ?? '');
-      if (pub.length === 64 && ep.length > 0) {
+      const relayUrl = String(obj['relayUrl'] ?? '');
+      const roomId = String(obj['roomId'] ?? '');
+      if (pub.length === 64 && (ep.length > 0 || (relayUrl.length > 0 && roomId.length > 0))) {
         const dev = new SavedComputer(
           pub,
           String(obj['name'] ?? ep),
           ep,
           String(obj['deviceID'] ?? ''),
-          Date.now()
+          Date.now(),
+          relayUrl,
+          roomId
         );
         DeviceStore.upsert(this.ctx, dev).catch(() => {});
       }
@@ -86,6 +93,9 @@ struct RemotePage {
 
   private controller: webview.WebviewController = new webview.WebviewController();
   private bridge: HarmonyJSBridge | null = null;
+  private exiting: boolean = false;
+  private fallbackWANUrl: string = '';
+  private switchedToWAN: boolean = false;
   @State targetUrl: string = '';
   @State endpoint: string = '';
 
@@ -97,21 +107,63 @@ struct RemotePage {
     this.endpoint = ep;
     const code = (params?.code ?? '').trim();
     const trustedPub = (params?.trustedPub ?? '').trim();
-    let hash = '';
+    const relayUrl = (params?.relayUrl ?? '').trim().replace(/\/+$/, '');
+    const roomId = (params?.roomId ?? '').trim();
+    const preferWAN = !!params?.preferWAN;
+
+    const hashParts: string[] = [];
     if (trustedPub.length === 64) {
-      hash = `#trusted=${encodeURIComponent(trustedPub)}`;
+      hashParts.push(`trusted=${encodeURIComponent(trustedPub)}`);
     } else if (code.length > 0) {
-      hash = `#code=${encodeURIComponent(code)}`;
+      hashParts.push(`code=${encodeURIComponent(code)}`);
     }
-    this.targetUrl = `https://${ep}/mobile?native=1${hash}`;
+    if (relayUrl.length > 0 && roomId.length > 0) {
+      hashParts.push(`relay=${encodeURIComponent(relayUrl)}`);
+      hashParts.push(`room=${encodeURIComponent(roomId)}`);
+    }
+    const hash = hashParts.length > 0 ? `#${hashParts.join('&')}` : '';
+
+    if (relayUrl.length > 0 && roomId.length > 0) {
+      this.fallbackWANUrl = `${relayUrl}/r/${encodeURIComponent(roomId)}/mobile?native=1${hash}`;
+    }
+
+    if (preferWAN && this.fallbackWANUrl.length > 0) {
+      this.switchedToWAN = true;
+      this.targetUrl = this.fallbackWANUrl;
+    } else {
+      this.targetUrl = `https://${ep}/mobile?native=1${hash}`;
+    }
+  }
+
+  // Intercept Huawei Pura Max system right-swipe back so Mac/Windows restores screen in <50ms!
+  onBackPress(): boolean {
+    if (this.exiting) {
+      return true;
+    }
+    this.exiting = true;
+    this.triggerImmediateExit();
+    setTimeout(() => {
+      router.back();
+    }, 65);
+    return true;
   }
 
   aboutToDisappear(): void {
+    if (!this.exiting) {
+      this.exiting = true;
+      this.triggerImmediateExit();
+    }
     const win = AppStorage.get<window.Window>('mainWindow');
     if (win) {
       win.setWindowKeepScreenOn(false).catch(() => {});
       win.setPreferredOrientation(window.Orientation.AUTO_ROTATION_RESTRICTED).catch(() => {});
     }
+  }
+
+  private triggerImmediateExit(): void {
+    try {
+      this.controller.runJavaScript('if(window.__luxianImmediateExit){window.__luxianImmediateExit();}').catch(() => {});
+    } catch {}
   }
 
   private onFoldMetricsUpdated(): void {
@@ -147,12 +199,19 @@ struct RemotePage {
             controller: this.controller
           })
           .onSslErrorEventReceive((event) => {
-            // Accept self-signed TLS 1.3 cert strictly for private LAN hosts;
-            // cryptographic identity is verified via Ed25519 challenge-response.
             if (DeviceStore.isPrivateLANHost(this.endpoint)) {
               event.handler.handleConfirm();
             } else {
               event.handler.handleCancel();
+            }
+          })
+          .onErrorReceive((event) => {
+            // If LAN IP is unreachable (e.g. phone switched to 5G), auto-fallback to WAN Relay!
+            if (!this.switchedToWAN && this.fallbackWANUrl.length > 0 && event && event.request.isMainFrame()) {
+              this.switchedToWAN = true;
+              try {
+                this.controller.loadUrl(this.fallbackWANUrl);
+              } catch {}
             }
           })
           .onPageEnd(() => {

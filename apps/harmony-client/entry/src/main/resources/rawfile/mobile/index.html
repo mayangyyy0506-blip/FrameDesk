@@ -194,31 +194,32 @@ body.posture-folded .brand h1{font-size:18px}
 }
 #remoteToast.show{opacity:1}
 
-/* ===== Floating Edge-Docking Orb (Synced with Desktop!) ===== */
+/* ===== Floating Edge-Docking Orb (Left/Right Safe Edges Only, Never Unresponsive!) ===== */
 #floatingOrb{
-  position:fixed;z-index:40;width:50px;height:50px;border-radius:50%;
+  position:fixed;z-index:999;width:52px;height:52px;border-radius:50%;
   background:linear-gradient(145deg,#3b82f6,#1d4ed8);
-  border:2px solid rgba(255,255,255,.78);
-  box-shadow:0 6px 20px rgba(0,0,0,.55),0 0 0 1px rgba(59,130,246,.5);
+  border:2px solid rgba(255,255,255,.85);
+  box-shadow:0 6px 20px rgba(0,0,0,.58),0 0 0 1px rgba(59,130,246,.55);
   display:flex;align-items:center;justify-content:center;color:#fff;
   touch-action:none;cursor:pointer;
-  transition:opacity .25s,transform .22s ease-out;
+  transition:opacity .22s,transform .2s ease-out;
 }
-body.posture-folded #floatingOrb{width:42px;height:42px}
-#floatingOrb.docked-left{opacity:.52;transform:translateX(-46%)}
-#floatingOrb.docked-right{opacity:.52;transform:translateX(46%)}
-#floatingOrb.docked-top{opacity:.52;transform:translateY(-46%)}
-#floatingOrb.docked-bottom{opacity:.52;transform:translateY(46%)}
+#floatingOrb::before{
+  content:"";position:absolute;inset:-12px;border-radius:50%;
+}
+body.posture-folded #floatingOrb{width:46px;height:46px}
+#floatingOrb.docked-left{opacity:.72;transform:translateX(-20%)}
+#floatingOrb.docked-right{opacity:.72;transform:translateX(20%)}
 #floatingOrb.view-only{background:linear-gradient(145deg,#475569,#1e293b)}
 #floatingOrb svg{width:24px;height:24px;pointer-events:none}
 body.posture-folded #floatingOrb svg{width:20px;height:20px}
 
 /* ===== Orb Drawer Menu ===== */
 #orbBackdrop{
-  position:fixed;inset:0;z-index:48;background:rgba(2,6,17,.58);backdrop-filter:blur(4px);
+  position:fixed;inset:0;z-index:1000;background:rgba(2,6,17,.58);backdrop-filter:blur(4px);
 }
 #orbPanel{
-  position:fixed;z-index:50;left:50%;top:50%;transform:translate(-50%,-50%);
+  position:fixed;z-index:1010;left:50%;top:50%;transform:translate(-50%,-50%);
   width:min(410px,calc(100vw - 24px - var(--sal) - var(--sar)));
   max-height:calc(100dvh - 28px - var(--sat) - var(--sab));
   overflow-y:auto;-webkit-overflow-scrolling:touch;touch-action:pan-y;
@@ -342,10 +343,10 @@ body.posture-folded #orbPanel{padding:12px;border-radius:16px}
         <button id="addDesktopHintBtn" class="btn btn-ghost">添加到鸿蒙桌面</button>
       </div>
       <ul class="tip-list">
-        <li><b>双指缩放画面</b>：任意模式下两指张合可无级放大 <b>1.0× ~ 4.0×</b>；放大后两指拖动平移视野，单指依然精准点控电脑。</li>
-        <li><b>触控板模式（默认）</b>：单指滑光标 · 单指轻点左键 · 双击按住或长按拖动窗口/游戏 · 双指轻点右键 · 1×下双指滚轮。</li>
-        <li><b>指哪点哪模式</b>：悬浮球内一键切换，点哪里就点击电脑对应位置（放大后点小图标极准）。</li>
-        <li><b>华为 Pura Max 展开 / 合盖无缝切换</b>：使用中随时展开或合上手机不断线、不丢控制权；悬浮球支持一键适配当前形态分辨率。</li>
+        <li><b>默认指哪点哪模式</b>：单指轻点左键 · 单指按住滑动拖拽 · 长按弹出右键（悬浮球内可随时切回触控板模式）。</li>
+        <li><b>双指专属（零误触）</b>：双指轻点 = 鼠标右键 · 双指上下/左右滑动 = 鼠标滚轮，绝不会误触发缩放。</li>
+        <li><b>三指专属缩放平移</b>：三指张合无级放大 <b>1.0× ~ 4.0×</b> · 三指一起拖动平移放大视野，单指依然精准点控电脑。</li>
+        <li><b>华为 Pura Max 展开 / 合盖高清适配</b>：自动适配高分屏与 32Mbps 高清画质；右滑退出控屏时电脑瞬间恢复亮屏。</li>
       </ul>
     </div>
 
@@ -412,13 +413,13 @@ body.posture-folded #orbPanel{padding:12px;border-radius:16px}
 
     <div class="sec-label">纯手指操控模式</div>
     <div class="grid-2">
-      <button id="btnTouchpad" class="pill-btn active">触控板模式</button>
-      <button id="btnDirect" class="pill-btn">指哪点哪</button>
+      <button id="btnDirect" class="pill-btn active">指哪点哪（默认）</button>
+      <button id="btnTouchpad" class="pill-btn">触控板模式</button>
       <button id="btnControlToggle" class="pill-btn active">键鼠控制：开</button>
-      <button id="btnShortcutToggle" class="pill-btn">快捷键栏：关</button>
+      <button id="btnHaptic" class="pill-btn active">📳 震动反馈：开</button>
     </div>
 
-    <div class="sec-label">画面缩放（随时支持双指捏合 1×~4×）</div>
+    <div class="sec-label">画面缩放（三指张合 1×~4× · 三指拖动平移）</div>
     <div class="grid-3">
       <button id="btnZoomOut" class="pill-btn">缩小 −</button>
       <button id="btnZoomReset" class="pill-btn active">1.0× 复原</button>
@@ -426,8 +427,9 @@ body.posture-folded #orbPanel{padding:12px;border-radius:16px}
     </div>
 
     <div class="sec-label">输入与剪贴板</div>
-    <div class="grid-3">
-      <button id="btnKeyboard" class="pill-btn">⌨️ 键盘</button>
+    <div class="grid-2">
+      <button id="btnKeyboard" class="pill-btn">⌨️ 系统键盘</button>
+      <button id="btnShortcutToggle" class="pill-btn">快捷键栏：关</button>
       <button id="btnSendClip" class="pill-btn">发送剪贴板</button>
       <button id="btnCopyClip" class="pill-btn">复制电脑</button>
     </div>
@@ -779,6 +781,7 @@ function loadStore() {
           pubHex: pub,
           deviceID: LuXianCrypto.fingerprint(pub),
           deviceName: parsed.deviceName || "华为 Pura Max",
+          hapticEnabled: parsed.hapticEnabled !== false,
           devices: Array.isArray(parsed.devices) ? parsed.devices : []
         };
       }
@@ -792,6 +795,7 @@ function loadStore() {
     pubHex,
     deviceID: LuXianCrypto.fingerprint(pubHex),
     deviceName: "华为 Pura Max",
+    hapticEnabled: true,
     devices: []
   };
   saveStore(st);
@@ -802,17 +806,30 @@ function saveStore(st) {
     localStorage.setItem(STORE_KEY, JSON.stringify({
       seedHex: st.seedHex,
       deviceName: st.deviceName,
+      hapticEnabled: st.hapticEnabled !== false,
       devices: st.devices
     }));
   } catch {}
 }
 const store = loadStore();
-function upsertTrusted(pubHex, name, endpoint, deviceID) {
+function upsertTrusted(pubHex, name, endpoint, deviceID, extra = {}) {
   const key = pubHex.toLowerCase();
   const now = Date.now();
   const idx = store.devices.findIndex(d => d.pubKey === key);
-  const item = { pubKey: key, name: name || endpoint, endpoint, deviceID: deviceID || LuXianCrypto.fingerprint(key), lastConnected: now };
-  if (idx >= 0) store.devices[idx] = { ...store.devices[idx], ...item };
+  const prev = idx >= 0 ? store.devices[idx] : {};
+  const item = {
+    pubKey: key,
+    name: name || prev.name || endpoint,
+    endpoint: endpoint || prev.endpoint || "",
+    deviceID: deviceID || prev.deviceID || LuXianCrypto.fingerprint(key),
+    relayUrl: extra.relayUrl || prev.relayUrl || "",
+    roomId: extra.roomId || prev.roomId || "",
+    turnUrl: extra.turnUrl || prev.turnUrl || "",
+    turnUser: extra.turnUser || prev.turnUser || "",
+    turnPass: extra.turnPass || prev.turnPass || "",
+    lastConnected: now
+  };
+  if (idx >= 0) store.devices[idx] = item;
   else store.devices.unshift(item);
   store.devices.sort((a, b) => (b.lastConnected || 0) - (a.lastConnected || 0));
   saveStore(store);
@@ -881,27 +898,30 @@ window.__luxianFoldChange = function(status, w, h, top, bottom, left, right) {
 window.addEventListener("resize", () => updatePosture());
 if (window.visualViewport) window.visualViewport.addEventListener("resize", () => updatePosture());
 
-function nativeScreenQuality(fps = 60, matchPortrait = false) {
-  const pw = Math.round(Math.max(posture.width, posture.height) * posture.dpr);
-  const ph = Math.round(Math.min(posture.width, posture.height) * posture.dpr);
-  // Default to crisp landscape desktop resolution so PC/Mac screens don't distort when phone starts upright.
-  let w = (matchPortrait && !posture.landscape) ? ph : pw;
-  let h = (matchPortrait && !posture.landscape) ? pw : ph;
-  if (w < 960 && h < 960) {
-    const scale = 1280 / Math.max(w, h);
-    w = Math.round(w * scale);
-    h = Math.round(h * scale);
+function nativeScreenQuality(fps = 60, matchPortrait = false, isWAN = false) {
+  // Huawei Pura Max / foldable ultra-sharp physical pixel calculation (minimum 1920-2120px long edge so text is razor-sharp)
+  const dpr = Math.max(2, Math.min(window.devicePixelRatio || 3, 3.5));
+  const rawLong = Math.round(Math.max(posture.width, posture.height) * dpr);
+  const rawShort = Math.round(Math.min(posture.width, posture.height) * dpr);
+  let longEdge = rawLong;
+  let shortEdge = rawShort;
+  const minLong = posture.mode === "unfolded" ? 2120 : 1920;
+  if (longEdge < minLong) {
+    const s = minLong / Math.max(1, longEdge);
+    longEdge = Math.round(longEdge * s);
+    shortEdge = Math.round(shortEdge * s);
   }
-  if (w > 2560 || h > 2560) {
-    const scale = 2560 / Math.max(w, h);
-    w = Math.round(w * scale);
-    h = Math.round(h * scale);
+  const maxLong = isWAN ? 1920 : 2560;
+  if (longEdge > maxLong) {
+    const s = maxLong / longEdge;
+    longEdge = Math.round(longEdge * s);
+    shortEdge = Math.round(shortEdge * s);
   }
-  w = Math.max(640, w & ~1);
-  h = Math.max(480, h & ~1);
-  const pixels = w * h;
-  let kbps = fps >= 100 ? 28000 : 18000;
-  if (pixels >= 2400 * 1400) kbps = fps >= 100 ? 38000 : 28000;
+  let w = (matchPortrait && !posture.landscape) ? shortEdge : longEdge;
+  let h = (matchPortrait && !posture.landscape) ? longEdge : shortEdge;
+  w = Math.max(1080, w & ~1);
+  h = Math.max(720, h & ~1);
+  let kbps = isWAN ? (fps >= 100 ? 16000 : 12000) : (fps >= 100 ? 40000 : 32000);
   return { Width: w, Height: h, FPS: fps, Kbps: kbps };
 }
 
@@ -909,6 +929,7 @@ function nativeScreenQuality(fps = 60, matchPortrait = false) {
  * 4. Haptic, Audio (Windows Opus + Mac PCM16 DataChannel) & WakeLock
  * ==========================================================================*/
 function haptic(ms = 12) {
+  if (!store.hapticEnabled) return;
   try {
     if (window.LuXianHarmony && typeof window.LuXianHarmony.vibrate === "function") {
       window.LuXianHarmony.vibrate(ms);
@@ -1063,8 +1084,20 @@ function normalizeEndpoint(raw) {
   return s;
 }
 
-function buildBaseUrl(endpoint) {
-  const ep = normalizeEndpoint(endpoint);
+function detectWANPageContext() {
+  const m = (location.pathname || "").match(/^\/r\/([A-Za-z0-9_-]{8,64})\/mobile$/);
+  if (m) return { isWAN: true, relayUrl: location.origin, roomId: m[1] };
+  return { isWAN: false, relayUrl: "", roomId: "" };
+}
+const wanPageCtx = detectWANPageContext();
+
+function buildBaseUrl(target) {
+  if (target && target.isWAN && target.relayUrl && target.roomId) {
+    const clean = target.relayUrl.replace(/\/+$/, "");
+    if (clean === location.origin) return "/r/" + encodeURIComponent(target.roomId);
+    return clean + "/r/" + encodeURIComponent(target.roomId);
+  }
+  const ep = normalizeEndpoint(target ? target.endpoint : "");
   if (ep === location.host && location.protocol === "https:") return "";
   return "https://" + ep;
 }
@@ -1082,17 +1115,43 @@ async function postJSON(url, body, signal) {
   return { status: res.status, data };
 }
 
+function sendImmediateBye(s) {
+  if (!s) return;
+  try {
+    if (s.dc && s.dc.readyState === "open") {
+      s.dc.send(JSON.stringify({ type: "bye" }));
+    }
+  } catch {}
+  try {
+    const base = s.activeBase != null ? s.activeBase : buildBaseUrl(s.target);
+    const payload = JSON.stringify({ DevicePub: store.pubHex });
+    fetch(base + "/bye", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: payload,
+      keepalive: true
+    }).catch(() => {});
+  } catch {}
+}
+
 function startSession(target, isSilentReconnect = false) {
   clearTimeout(reconnectTimer);
   reconnectTimer = null;
   ensureAudioUnlocked();
 
   if (session) stopSession("重新连接", true);
-  lastTarget = target;
+  const t = { ...target };
+  if (wanPageCtx.isWAN) {
+    t.isWAN = true;
+    t.relayUrl = t.relayUrl || wanPageCtx.relayUrl;
+    t.roomId = t.roomId || wanPageCtx.roomId;
+  }
+  lastTarget = t;
 
   const ctrl = new AbortController();
   const s = {
-    target,
+    target: t,
+    activeBase: buildBaseUrl(t),
     ctrl,
     pc: null,
     dc: null,
@@ -1106,9 +1165,9 @@ function startSession(target, isSilentReconnect = false) {
     canHear: false,
     privacyActive: true,
     fillMode: false,
-    touchMode: "touchpad", // "touchpad" | "direct"
-    peerName: target.name || target.endpoint,
-    quality: nativeScreenQuality(60),
+    touchMode: "direct", // Default to Direct-Touch ("指哪点哪") per user preference!
+    peerName: t.name || t.endpoint || t.roomId,
+    quality: nativeScreenQuality(60, false, !!t.isWAN),
     seq: 0,
     pingSentAt: {},
     rttMs: 0,
@@ -1122,10 +1181,10 @@ function startSession(target, isSilentReconnect = false) {
   session = s;
 
   if (!isSilentReconnect) {
-    document.getElementById("connTitle").textContent = target.trusted ? ("正在免码直连 " + s.peerName + "…") : "正在加密连接电脑…";
-    document.getElementById("connSub").textContent = "地址 " + target.endpoint;
+    document.getElementById("connTitle").textContent = t.trusted ? ("正在免码直连 " + s.peerName + "…") : "正在加密连接电脑…";
+    document.getElementById("connSub").textContent = t.isWAN ? ("外网 5G 穿透 · 房间 " + t.roomId) : ("局域网 " + t.endpoint);
     document.getElementById("connDigits").classList.add("hidden");
-    document.getElementById("connHint").textContent = target.trusted ? "已信任设备，正在快速建立低延迟视频通道…" : "首次配对需在电脑端核对 4 组确认码";
+    document.getElementById("connHint").textContent = t.trusted ? "已信任设备，正在建立高清低延迟通道…" : "首次配对需在电脑端核对 4 组确认码";
     document.getElementById("connectOverlay").classList.remove("hidden");
   } else {
     showToast("网络恢复，正在静默重连 " + s.peerName + "…");
@@ -1136,7 +1195,7 @@ function startSession(target, isSilentReconnect = false) {
 
 async function runHandshakeWithRetry(s, isSilentReconnect) {
   const maxAttempts = 3;
-  let lastErr = "无法连接电脑，请确认在同一局域网且电脑端已开启璐线";
+  let lastErr = "无法连接电脑，请确认电脑端璐线已开启";
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     if (s.ended || s !== session) return;
     try {
@@ -1155,8 +1214,54 @@ async function runHandshakeWithRetry(s, isSilentReconnect) {
 }
 
 async function runSingleHandshake(s) {
-  const base = buildBaseUrl(s.target.endpoint);
-  const pc = new RTCPeerConnection({ iceServers: [], bundlePolicy: "max-bundle" });
+  const base = buildBaseUrl(s.target);
+  s.activeBase = base;
+
+  // Step 1: POST /challenge FIRST so we verify host identity & obtain any WAN TURN config before ICE!
+  const chRes = await postJSON(base + "/challenge", {}, s.ctrl.signal);
+  if (chRes.status === 504) {
+    throw new Error((chRes.data && chRes.data.detail) || "家里电脑未在线或未开启外网穿透");
+  }
+  if (chRes.status !== 200 || !chRes.data || !chRes.data.Nonce) {
+    throw new Error("无法连接电脑服务，请确认电脑端璐线已启动");
+  }
+  const ch = chRes.data;
+  const certHash = (ch.CertHash || "").toLowerCase();
+  if (!certHash || certHash.length !== 64) {
+    throw Object.assign(new Error("电脑端版本过旧，请升级电脑端璐线"), { fatal: true });
+  }
+  if (s.target.trusted) {
+    if ((ch.DevicePub || "").toLowerCase() !== s.target.pubKey.toLowerCase()) {
+      throw Object.assign(new Error("电脑身份指纹变更，已拦截连接"), { fatal: true });
+    }
+  } else {
+    if (!certHash.startsWith(s.target.pin.toLowerCase())) {
+      throw Object.assign(new Error("控制码与该电脑不符，请重新核对"), { fatal: true });
+    }
+  }
+  const hostPayload = LuXianCrypto.enc.encode(`framedesk-host-v2|${ch.Nonce.toLowerCase()}|${certHash}`);
+  const okHost = LuXianCrypto.verify(
+    LuXianCrypto.fromHex(ch.DevicePub),
+    hostPayload,
+    LuXianCrypto.fromHex(ch.Sig)
+  );
+  if (!okHost) throw Object.assign(new Error("电脑身份签名核验失败"), { fatal: true });
+
+  // Configure LAN direct OR WAN STUN/TURN ICE servers
+  const iceServers = [];
+  if (s.target.isWAN) {
+    iceServers.push({ urls: ["stun:stun.l.google.com:19302", "stun:stun.miwifi.com:3478", "stun:stun.qq.com:3478"] });
+    const turnUrl = ch.TurnURL || s.target.turnUrl || "";
+    const turnUser = ch.TurnUser || s.target.turnUser || "";
+    const turnPass = ch.TurnPass || s.target.turnPass || "";
+    if (turnUrl) {
+      const entry = { urls: [turnUrl] };
+      if (turnUser) entry.username = turnUser;
+      if (turnPass) entry.credential = turnPass;
+      iceServers.push(entry);
+    }
+  }
+  const pc = new RTCPeerConnection({ iceServers, bundlePolicy: "max-bundle" });
   s.pc = pc;
 
   const vTrans = pc.addTransceiver("video", { direction: "recvonly" });
@@ -1211,7 +1316,7 @@ async function runSingleHandshake(s) {
     } else if (st === "disconnected") {
       if (!s.discTimer) {
         s.discTimer = setTimeout(() => {
-          if (s === session && !s.ended) finishSession(s, "局域网连接波动，已断开", false);
+          if (s === session && !s.ended) finishSession(s, "网络连接波动，已断开", false);
         }, 10000);
       }
     } else if (st === "failed" || st === "closed") {
@@ -1222,10 +1327,10 @@ async function runSingleHandshake(s) {
 
   const offer = await pc.createOffer();
   await pc.setLocalDescription(offer);
-  // Wait for ICE gathering (capped at 1.4s so mDNS never stalls first-click connect)
+  // Wait for ICE gathering (1.4s on LAN, 3.2s on WAN STUN/TURN)
   if (pc.iceGatheringState !== "complete") {
     await new Promise(resolve => {
-      const t = setTimeout(resolve, 1400);
+      const t = setTimeout(resolve, s.target.isWAN ? 3200 : 1400);
       pc.onicegatheringstatechange = () => {
         if (pc.iceGatheringState === "complete") { clearTimeout(t); resolve(); }
       };
@@ -1234,33 +1339,6 @@ async function runSingleHandshake(s) {
   const localSDP = pc.localDescription.sdp;
   const fp = extractSDPFingerprint(localSDP);
   if (!fp) throw Object.assign(new Error("无法生成 DTLS 证书指纹"), { fatal: true });
-
-  // Step 1: POST /challenge
-  const chRes = await postJSON(base + "/challenge", {}, s.ctrl.signal);
-  if (chRes.status !== 200 || !chRes.data || !chRes.data.Nonce) {
-    throw new Error("无法连接电脑服务，请确认电脑端璐线已启动");
-  }
-  const ch = chRes.data;
-  const certHash = (ch.CertHash || "").toLowerCase();
-  if (!certHash || certHash.length !== 64) {
-    throw Object.assign(new Error("电脑端版本过旧，请升级电脑端璐线"), { fatal: true });
-  }
-  if (s.target.trusted) {
-    if ((ch.DevicePub || "").toLowerCase() !== s.target.pubKey.toLowerCase()) {
-      throw Object.assign(new Error("电脑身份指纹变更，已拦截连接"), { fatal: true });
-    }
-  } else {
-    if (!certHash.startsWith(s.target.pin.toLowerCase())) {
-      throw Object.assign(new Error("控制码与该电脑不符，请重新核对"), { fatal: true });
-    }
-  }
-  const hostPayload = LuXianCrypto.enc.encode(`framedesk-host-v2|${ch.Nonce.toLowerCase()}|${certHash}`);
-  const okHost = LuXianCrypto.verify(
-    LuXianCrypto.fromHex(ch.DevicePub),
-    hostPayload,
-    LuXianCrypto.fromHex(ch.Sig)
-  );
-  if (!okHost) throw Object.assign(new Error("电脑身份签名核验失败"), { fatal: true });
 
   if (!s.target.trusted) {
     document.getElementById("connTitle").textContent = "等待电脑端批准连接…";
@@ -1308,12 +1386,19 @@ async function runSingleHandshake(s) {
   s.canHear = !!ans.Audio;
   s.privacyActive = ans.PrivacyActive !== false;
 
+  const extraMeta = {
+    relayUrl: ch.RelayURL || s.target.relayUrl || "",
+    roomId: ch.RoomID || s.target.roomId || "",
+    turnUrl: ch.TurnURL || s.target.turnUrl || "",
+    turnUser: ch.TurnUser || s.target.turnUser || "",
+    turnPass: ch.TurnPass || s.target.turnPass || ""
+  };
   if (ans.Trusted && s.target.requestTrust) {
-    upsertTrusted(ans.DevicePub || ch.DevicePub, s.peerName, s.target.endpoint, ans.DeviceID || ch.DeviceID);
-    s.target = { ...s.target, trusted: true, pubKey: (ans.DevicePub || ch.DevicePub).toLowerCase(), name: s.peerName };
+    upsertTrusted(ans.DevicePub || ch.DevicePub, s.peerName, s.target.endpoint, ans.DeviceID || ch.DeviceID, extraMeta);
+    s.target = { ...s.target, ...extraMeta, trusted: true, pubKey: (ans.DevicePub || ch.DevicePub).toLowerCase(), name: s.peerName };
     lastTarget = s.target;
   } else if (s.target.trusted) {
-    upsertTrusted(s.target.pubKey, s.peerName, s.target.endpoint, ans.DeviceID || ch.DeviceID);
+    upsertTrusted(s.target.pubKey, s.peerName, s.target.endpoint, ans.DeviceID || ch.DeviceID, extraMeta);
   }
 
   await pc.setRemoteDescription({ type: "answer", sdp: ans.SDP });
@@ -1396,7 +1481,7 @@ function enterLive(s) {
   if (s.canControl) {
     s.controlling = true;
     sendControl({ type: "activate" });
-    sendControl({ type: "cursor", show: false });
+    sendControl({ type: "cursor", show: s.touchMode === "direct" });
   }
   syncPanelUI();
   initOrbPosition();
@@ -1432,7 +1517,7 @@ function enterLive(s) {
     syncStatsLabel();
   }, 1000);
 
-  showToast("已连接 " + s.peerName + " · 双指捏合可缩放画面");
+  showToast("已连接 " + s.peerName + " · 默认指哪点哪 · 三指可缩放");
 }
 
 function stopSession(reason = "已断开连接", userStopped = true) {
@@ -1441,9 +1526,26 @@ function stopSession(reason = "已断开连接", userStopped = true) {
   if (!session) return;
   const s = session;
   s.userClosed = userStopped;
-  if (userStopped) sendControl({ type: "bye" });
+  if (userStopped) sendImmediateBye(s);
   finishSession(s, reason, true);
 }
+
+window.__luxianImmediateExit = function() {
+  clearTimeout(reconnectTimer);
+  reconnectTimer = null;
+  if (session) {
+    const s = session;
+    s.userClosed = true;
+    sendImmediateBye(s);
+    finishSession(s, "已退出远程控制", true);
+  }
+};
+window.addEventListener("pagehide", () => {
+  if (session) sendImmediateBye(session);
+});
+window.addEventListener("beforeunload", () => {
+  if (session) sendImmediateBye(session);
+});
 
 function finishSession(s, reason, noAutoReconnect) {
   if (s.ended) return;
@@ -1642,19 +1744,32 @@ function sendMove(u, v) {
   sendControl({ type: "move", x: vp.cursorU, y: vp.cursorV });
 }
 
-// Pure Finger Touch Gesture State Machine (Touchpad + Direct Touch + Pinch-to-Zoom!)
+// Pure Finger Touch Gesture State Machine:
+// 1 Finger: Direct-Touch tap/drag/long-press (default) OR Touchpad cursor/tap/drag
+// 2 Fingers: EXCLUSIVELY Right-Click (tap) & Mouse Wheel Scroll (slide) — NEVER zooms!
+// 3 Fingers: EXCLUSIVELY Viewport Pinch-to-Zoom (1.0x~4.0x) & Pan — ZERO mis-triggers!
 (() => {
   const layer = document.getElementById("touchLayer");
-  let mode = "idle"; // "idle" | "one" | "two"
+  let mode = "idle"; // "idle" | "one" | "two" | "three"
   let tStart = 0, lastTapAt = 0;
   let p0 = { x: 0, y: 0 }, pPrev = { x: 0, y: 0 }, moved = 0;
   let longTimer = null, longFired = false;
   let dragHeld = false;
-  let twoStartDist = 0, twoStartScale = 1, twoPrevMid = { x: 0, y: 0 }, twoMoved = 0, twoZooming = false, twoScrollAccY = 0, twoScrollAccX = 0;
+  let twoPrevMid = { x: 0, y: 0 }, twoMoved = 0, twoScrollAccY = 0, twoScrollAccX = 0;
+  let threeStartSpread = 20, threeStartScale = 1, threePrevCenter = { x: 0, y: 0 };
 
   function clearLong() { if (longTimer) { clearTimeout(longTimer); longTimer = null; } }
-  function dist(a, b) { return Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY); }
-  function mid(a, b) { return { x: (a.clientX + b.clientX) * 0.5, y: (a.clientY + b.clientY) * 0.5 }; }
+  function mid2(a, b) { return { x: (a.clientX + b.clientX) * 0.5, y: (a.clientY + b.clientY) * 0.5 }; }
+  function geom3(ts) {
+    const cx = (ts[0].clientX + ts[1].clientX + ts[2].clientX) / 3;
+    const cy = (ts[0].clientY + ts[1].clientY + ts[2].clientY) / 3;
+    const spread = (
+      Math.hypot(ts[0].clientX - cx, ts[0].clientY - cy) +
+      Math.hypot(ts[1].clientX - cx, ts[1].clientY - cy) +
+      Math.hypot(ts[2].clientX - cx, ts[2].clientY - cy)
+    ) / 3;
+    return { x: cx, y: cy, spread: Math.max(12, spread) };
+  }
 
   function releaseDrag() {
     if (dragHeld) {
@@ -1694,7 +1809,6 @@ function sendMove(u, v) {
       if (!session.controlling) return;
 
       if (session.touchMode === "touchpad") {
-        // Double-tap-and-hold immediately engages Left Drag!
         if (tStart - lastTapAt < 280) {
           dragHeld = true;
           vp.dragging = true;
@@ -1702,7 +1816,6 @@ function sendMove(u, v) {
           sendControl({ type: "button", button: 0, down: true, x: vp.cursorU, y: vp.cursorV });
           haptic(10);
         } else {
-          // Or hold 380ms to start Left Drag (super natural for moving windows/selecting)
           longTimer = setTimeout(() => {
             if (mode === "one" && moved < 10 && session && session.controlling && session.touchMode === "touchpad") {
               longFired = true;
@@ -1716,7 +1829,6 @@ function sendMove(u, v) {
           }, 380);
         }
       } else {
-        // Direct touch mode: long press 400ms = Right Click
         const uv = screenToRemoteUV(p0.x, p0.y);
         vp.cursorU = uv.u; vp.cursorV = uv.v;
         longTimer = setTimeout(() => {
@@ -1728,17 +1840,24 @@ function sendMove(u, v) {
           }
         }, 400);
       }
-    } else if (ts.length >= 2) {
+    } else if (ts.length === 2) {
       clearLong();
       releaseDrag();
-      mode = "two";
-      tStart = performance.now();
-      twoStartDist = Math.max(10, dist(ts[0], ts[1]));
-      twoStartScale = vp.scale;
-      twoPrevMid = mid(ts[0], ts[1]);
-      twoMoved = 0;
-      twoZooming = false;
-      twoScrollAccX = 0; twoScrollAccY = 0;
+      if (mode !== "three") {
+        mode = "two";
+        tStart = performance.now();
+        twoPrevMid = mid2(ts[0], ts[1]);
+        twoMoved = 0;
+        twoScrollAccX = 0; twoScrollAccY = 0;
+      }
+    } else if (ts.length >= 3) {
+      clearLong();
+      releaseDrag();
+      mode = "three";
+      const g = geom3(ts);
+      threeStartSpread = g.spread;
+      threeStartScale = vp.scale;
+      threePrevCenter = { x: g.x, y: g.y };
     }
   }, { passive: false });
 
@@ -1755,7 +1874,6 @@ function sendMove(u, v) {
       if (moved >= 10) clearLong();
 
       if (!session.controlling) {
-        // Even in View-Only mode, allow 1-finger pan while zoomed in!
         if (vp.scale > 1.04) {
           vp.panX += dx; vp.panY += dy;
           clampViewport(); applyStageTransform();
@@ -1766,13 +1884,11 @@ function sendMove(u, v) {
       if (session.touchMode === "touchpad") {
         const r = getBaseVideoRect();
         const speed = Math.hypot(dx, dy);
-        // Gentle acceleration curve + finer precision when zoomed in!
         const gain = (1.15 + Math.min(1.4, speed * 0.032)) / Math.sqrt(vp.scale);
         const du = (dx * gain) / Math.max(1, r.w);
         const dv = (dy * gain) / Math.max(1, r.h);
         sendMove(vp.cursorU + du, vp.cursorV + dv);
       } else if (!longFired) {
-        // Direct touch drag: finger drags exact remote point
         const uv = screenToRemoteUV(cur.x, cur.y);
         if (!dragHeld && moved > 9) {
           dragHeld = true;
@@ -1782,32 +1898,13 @@ function sendMove(u, v) {
         }
         if (dragHeld) sendMove(uv.u, uv.v);
       }
-    } else if (ts.length >= 2) {
-      if (mode !== "two") {
-        clearLong(); releaseDrag();
-        mode = "two";
-        twoStartDist = Math.max(10, dist(ts[0], ts[1]));
-        twoStartScale = vp.scale;
-        twoPrevMid = mid(ts[0], ts[1]);
-      }
-      const d = Math.max(10, dist(ts[0], ts[1]));
-      const m = mid(ts[0], ts[1]);
+    } else if (mode === "two" && ts.length === 2) {
+      // 2-finger slide = EXCLUSIVELY mouse scroll wheel (zero accidental zoom!)
+      const m = mid2(ts[0], ts[1]);
       const mdx = m.x - twoPrevMid.x;
       const mdy = m.y - twoPrevMid.y;
-      twoMoved += Math.hypot(mdx, mdy) + Math.abs(d - twoStartDist) * 0.15;
-
-      const distDelta = Math.abs(d - twoStartDist);
-      if (distDelta > 14) twoZooming = true;
-
-      if (twoZooming) {
-        const targetScale = twoStartScale * (d / twoStartDist);
-        zoomAround(m.x, m.y, targetScale, mdx, mdy);
-      } else if (vp.scale > 1.05) {
-        // Zoomed in: 2-finger parallel drag pans the zoomed screen smoothly!
-        vp.panX += mdx; vp.panY += mdy;
-        clampViewport(); applyStageTransform();
-      } else if (session.controlling) {
-        // At 1.0x: 2-finger parallel drag scrolls remote mouse wheel!
+      twoMoved += Math.hypot(mdx, mdy);
+      if (session.controlling && twoMoved > 6) {
         twoScrollAccY += mdy * 4.5;
         twoScrollAccX += mdx * 4.5;
         const wy = Math.trunc(twoScrollAccY);
@@ -1818,6 +1915,24 @@ function sendMove(u, v) {
         }
       }
       twoPrevMid = m;
+    } else if (ts.length >= 3) {
+      if (mode !== "three") {
+        clearLong(); releaseDrag();
+        mode = "three";
+        const g0 = geom3(ts);
+        threeStartSpread = g0.spread;
+        threeStartScale = vp.scale;
+        threePrevCenter = { x: g0.x, y: g0.y };
+        return;
+      }
+      // 3-finger spread/pinch = Zoom 1.0x~4.0x + simultaneous 3-finger Pan!
+      const g = geom3(ts);
+      const mdx = g.x - threePrevCenter.x;
+      const mdy = g.y - threePrevCenter.y;
+      const ratio = g.spread / threeStartSpread;
+      const targetScale = Math.abs(g.spread - threeStartSpread) > 8 ? (threeStartScale * ratio) : vp.scale;
+      zoomAround(g.x, g.y, targetScale, mdx, mdy);
+      threePrevCenter = { x: g.x, y: g.y };
     }
   }, { passive: false });
 
@@ -1830,7 +1945,6 @@ function sendMove(u, v) {
     if (mode === "one" && e.touches.length === 0) {
       if (dragHeld) {
         releaseDrag();
-        // If user did quick double-tap (no movement), make sure 2nd click finishes cleanly
         lastTapAt = 0;
       } else if (!longFired && moved < 14 && elapsed < 260 && session.controlling) {
         if (session.touchMode === "touchpad") {
@@ -1847,14 +1961,15 @@ function sendMove(u, v) {
       }
       mode = "idle";
     } else if (mode === "two" && e.touches.length === 0) {
-      if (!twoZooming && twoMoved < 18 && elapsed < 260 && session.controlling) {
-        // Quick 2-finger tap = Right Click (protocol button 1)!
+      if (twoMoved < 18 && elapsed < 260 && session.controlling) {
         const uv = session.touchMode === "touchpad" ? { u: vp.cursorU, v: vp.cursorV } : screenToRemoteUV(twoPrevMid.x, twoPrevMid.y);
         const pt = session.touchMode === "touchpad" ? remoteUVToScreen(uv.u, uv.v) : twoPrevMid;
         showRipple(pt.x, pt.y);
         sendClick(1, uv.u, uv.v);
         haptic(14);
       }
+      mode = "idle";
+    } else if (mode === "three" && e.touches.length === 0) {
       mode = "idle";
     }
   }, { passive: false });
@@ -1865,42 +1980,56 @@ function sendMove(u, v) {
 })();
 
 /* ============================================================================
- * 8. Floating Edge-Docking Orb & Drawer Controls
+ * 8. Bulletproof Left/Right Floating Orb (Never Docks to Top Status Bar!)
  * ==========================================================================*/
 const orb = document.getElementById("floatingOrb");
-let orbPos = { x: 16, y: 120 };
+let orbPos = { x: 16, y: 140 };
 let orbDockTimer = null;
+let lastOrbTouchAt = 0;
 
-function orbSize() { return posture.mode === "folded" ? 42 : 50; }
+function orbSize() { return posture.mode === "folded" ? 46 : 52; }
+function safeInsets() {
+  const cs = getComputedStyle(document.documentElement);
+  const num = (k) => parseFloat(cs.getPropertyValue(k)) || 0;
+  return { top: num("--sat"), bottom: num("--sab"), left: num("--sal"), right: num("--sar") };
+}
 function initOrbPosition() {
   const sz = orbSize();
-  orbPos.x = window.innerWidth - sz - 8;
-  orbPos.y = Math.round(window.innerHeight * 0.35);
+  const ins = safeInsets();
+  orbPos.x = window.innerWidth - sz - Math.max(4, ins.right);
+  orbPos.y = Math.round(window.innerHeight * 0.42);
   applyOrbPosition();
 }
 function applyOrbPosition() {
   const sz = orbSize();
-  const maxX = Math.max(0, window.innerWidth - sz);
-  const maxY = Math.max(0, window.innerHeight - sz);
-  orbPos.x = Math.max(0, Math.min(maxX, orbPos.x));
-  orbPos.y = Math.max(0, Math.min(maxY, orbPos.y));
+  const ins = safeInsets();
+  const minX = Math.max(0, ins.left);
+  const maxX = Math.max(minX, window.innerWidth - sz - ins.right);
+  // Strictly keep orb AWAY from top status bar/camera punch-hole AND bottom home gesture bar!
+  const minY = Math.max(60, ins.top + 56);
+  const maxY = Math.max(minY, window.innerHeight - sz - Math.max(64, ins.bottom + 56));
+  orbPos.x = Math.max(minX, Math.min(maxX, orbPos.x));
+  orbPos.y = Math.max(minY, Math.min(maxY, orbPos.y));
   orb.style.left = orbPos.x + "px";
   orb.style.top = orbPos.y + "px";
 }
 function clearOrbDock() {
-  orb.classList.remove("docked-left", "docked-right", "docked-top", "docked-bottom");
+  orb.classList.remove("docked-left", "docked-right");
   clearTimeout(orbDockTimer);
 }
 function snapOrbToEdge(dockAfter = true) {
   const sz = orbSize();
-  const w = window.innerWidth, h = window.innerHeight;
-  const dl = orbPos.x, dr = w - sz - orbPos.x, dt = orbPos.y, db = h - sz - orbPos.y;
-  const m = Math.min(dl, dr, dt, db);
+  const ins = safeInsets();
+  const w = window.innerWidth;
+  const center = orbPos.x + sz * 0.5;
   let cls = "docked-right";
-  if (m === dl) { orbPos.x = 0; cls = "docked-left"; }
-  else if (m === dr) { orbPos.x = w - sz; cls = "docked-right"; }
-  else if (m === dt) { orbPos.y = 0; cls = "docked-top"; }
-  else { orbPos.y = h - sz; cls = "docked-bottom"; }
+  if (center < w * 0.5) {
+    orbPos.x = Math.max(0, ins.left);
+    cls = "docked-left";
+  } else {
+    orbPos.x = Math.max(0, w - sz - ins.right);
+    cls = "docked-right";
+  }
   applyOrbPosition();
   if (dockAfter) {
     clearTimeout(orbDockTimer);
@@ -1915,6 +2044,7 @@ function scheduleOrbDock() { snapOrbToEdge(true); }
   let drag = false, moved = 0, sx = 0, sy = 0, ox = 0, oy = 0;
   orb.addEventListener("touchstart", (e) => {
     e.preventDefault(); e.stopPropagation();
+    lastOrbTouchAt = performance.now();
     clearOrbDock();
     const t = e.touches[0];
     drag = true; moved = 0; sx = t.clientX; sy = t.clientY; ox = orbPos.x; oy = orbPos.y;
@@ -1930,12 +2060,18 @@ function scheduleOrbDock() { snapOrbToEdge(true); }
   }, { passive: false });
   orb.addEventListener("touchend", (e) => {
     e.preventDefault(); e.stopPropagation();
+    lastOrbTouchAt = performance.now();
     if (!drag) return;
     drag = false;
-    if (moved < 10) toggleOrbPanel();
+    if (moved < 12) toggleOrbPanel();
     else snapOrbToEdge(true);
   }, { passive: false });
-  orb.addEventListener("click", (e) => { e.stopPropagation(); toggleOrbPanel(); });
+  orb.addEventListener("touchcancel", () => { drag = false; snapOrbToEdge(true); });
+  orb.addEventListener("click", (e) => {
+    e.stopPropagation();
+    if (performance.now() - lastOrbTouchAt < 500) return; // Prevent double-toggle after touch!
+    toggleOrbPanel();
+  });
 })();
 
 function toggleOrbPanel() {
@@ -1975,6 +2111,11 @@ function syncPanelUI() {
   ctrlBtn.classList.toggle("active", session.controlling);
   ctrlBtn.classList.toggle("warn", !session.controlling);
   ctrlBtn.textContent = session.controlling ? "键鼠控制：开" : "仅观看防误触";
+  const hapBtn = document.getElementById("btnHaptic");
+  if (hapBtn) {
+    hapBtn.classList.toggle("active", store.hapticEnabled);
+    hapBtn.textContent = store.hapticEnabled ? "📳 震动反馈：开" : "📴 震动反馈：关";
+  }
   orb.classList.toggle("view-only", !session.controlling);
   const scOpen = !document.getElementById("shortcutBar").classList.contains("hidden");
   const scBtn = document.getElementById("btnShortcutToggle");
@@ -2005,14 +2146,21 @@ document.getElementById("btnDirect").addEventListener("click", () => {
   session.touchMode = "direct";
   if (session.controlling) sendControl({ type: "cursor", show: true });
   syncPanelUI(); closeOrbPanel();
-  showToast("已切换：指哪点哪模式（双指仍可放大）");
+  showToast("已切换：指哪点哪模式（双指右键/滚轮 · 三指缩放）");
+});
+document.getElementById("btnHaptic").addEventListener("click", () => {
+  store.hapticEnabled = !store.hapticEnabled;
+  saveStore(store);
+  if (store.hapticEnabled) haptic(12);
+  syncPanelUI();
+  showToast(store.hapticEnabled ? "已开启震动反馈" : "已关闭震动反馈");
 });
 document.getElementById("btnControlToggle").addEventListener("click", () => {
   if (!session) return;
   if (!session.canControl) { showToast("电脑端当前为仅观看授权"); return; }
   session.controlling = !session.controlling;
   sendControl({ type: session.controlling ? "activate" : "pause" });
-  if (session.controlling) sendControl({ type: "cursor", show: false });
+  if (session.controlling) sendControl({ type: "cursor", show: session.touchMode === "direct" });
   syncPanelUI();
   showToast(session.controlling ? "已开启手指触控电脑" : "已切换仅观看模式（防误触）");
 });
@@ -2246,7 +2394,19 @@ function renderTrusted() {
     row.querySelector(".trusted-name").textContent = d.name || d.endpoint;
     row.querySelector(".trusted-sub").textContent = `${d.endpoint} · ${d.deviceID || ""}`;
     row.querySelector(".btn-connect-sm").addEventListener("click", () => {
-      startSession({ endpoint: d.endpoint, trusted: true, pubKey: d.pubKey, name: d.name, requestTrust: true });
+      startSession({
+        endpoint: d.endpoint,
+        trusted: true,
+        pubKey: d.pubKey,
+        name: d.name,
+        relayUrl: d.relayUrl || "",
+        roomId: d.roomId || "",
+        turnUrl: d.turnUrl || "",
+        turnUser: d.turnUser || "",
+        turnPass: d.turnPass || "",
+        isWAN: wanPageCtx.isWAN,
+        requestTrust: true
+      });
     });
     row.querySelector(".btn-del-sm").addEventListener("click", () => {
       if (confirm("确认撤销对 " + (d.name || d.endpoint) + " 的信任？")) revokeTrusted(d.pubKey);
@@ -2300,12 +2460,14 @@ document.getElementById("addDesktopHintBtn").addEventListener("click", () => {
   alert("在华为浏览器底部点「≡ 菜单」→「添加到桌面」，即可像原生鸿蒙 App 一样全屏图标直达，支持展开与合盖全屏！");
 });
 
-// Parse QR fragment: #code=<20hex>&host=<ip:port>&auto=1
+// Parse QR fragment: #code=<20hex>&host=<ip:port>&relay=<url>&room=<id>&trusted=<pub>
 (() => {
   const hash = (location.hash || "").replace(/^#/, "");
   const params = new URLSearchParams(hash);
   const code = params.get("code");
   const host = params.get("host");
+  const relay = params.get("relay") || wanPageCtx.relayUrl;
+  const room = params.get("room") || wanPageCtx.roomId;
   if (host) document.getElementById("addrInput").value = host;
   if (code) {
     document.getElementById("codeInput").value = code;
@@ -2320,11 +2482,36 @@ document.getElementById("addDesktopHintBtn").addEventListener("click", () => {
     updatePosture();
   }
   renderTrusted();
-  // Auto-connect if launched from HarmonyOS native app with trusted pubKey
   const trustedPub = params.get("trusted");
   if (trustedPub) {
     const dev = store.devices.find(d => d.pubKey === trustedPub.toLowerCase());
-    if (dev) startSession({ endpoint: dev.endpoint, trusted: true, pubKey: dev.pubKey, name: dev.name, requestTrust: true });
+    if (dev) {
+      startSession({
+        endpoint: dev.endpoint,
+        trusted: true,
+        pubKey: dev.pubKey,
+        name: dev.name,
+        relayUrl: relay || dev.relayUrl || "",
+        roomId: room || dev.roomId || "",
+        turnUrl: dev.turnUrl || "",
+        turnUser: dev.turnUser || "",
+        turnPass: dev.turnPass || "",
+        isWAN: wanPageCtx.isWAN,
+        requestTrust: true
+      });
+    }
+  } else if (wanPageCtx.isWAN && store.devices.length === 1 && !code) {
+    const dev = store.devices[0];
+    startSession({
+      endpoint: dev.endpoint,
+      trusted: true,
+      pubKey: dev.pubKey,
+      name: dev.name,
+      relayUrl: wanPageCtx.relayUrl,
+      roomId: wanPageCtx.roomId,
+      isWAN: true,
+      requestTrust: true
+    });
   }
 })();
 </script>

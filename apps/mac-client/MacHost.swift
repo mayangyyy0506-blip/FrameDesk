@@ -43,6 +43,7 @@ final class MacHost: NSObject, ObservableObject {
     @Published private(set) var mobileInviteURL = ""
     @Published private(set) var activePeer = ""
     @Published private(set) var statusNote = ""
+    @Published private(set) var relayStatus = ""
     @Published var pendingApproval: PendingHostApproval?
     @Published var allowIncoming = true {
         didSet {
@@ -73,12 +74,14 @@ final class MacHost: NSObject, ObservableObject {
         decoderFactory: RTCVideoDecoderFactoryH264()
     )
     private var pc: RTCPeerConnection?
+    private var videoSender: RTCRtpSender?
     private var dc: RTCDataChannel?
     private var audioDC: RTCDataChannel?
     private var capture: MacCapture?
     private var injector = MacInputInjector()
     private var allowInput = false
     private var inputActive = false
+    private var activePeerPub = ""
     private var leaseTimer: Timer?
     private var lastPing: Double = 0
     private var releasedForGap = false
@@ -88,6 +91,14 @@ final class MacHost: NSObject, ObservableObject {
     private var lastClipCount = NSPasteboard.general.changeCount
     private var lastClipText = ""
     private var lastClipCheck: Double = 0
+
+    // WAN Relay (Cloudflare Worker / custom stateless signaling)
+    private var relayURL = ""
+    private var turnURL = ""
+    private var turnUser = ""
+    private var turnPass = ""
+    private var relayTask: Task<Void, Never>?
+    var relayRoomID: String { store.deviceID.replacingOccurrences(of: " ", with: "").lowercased() }
 
     init(store: TrustStore) {
         self.store = store
@@ -154,12 +165,98 @@ final class MacHost: NSObject, ObservableObject {
     }
 
     func stopListening() {
+        stopRelay()
         closeInvite()
         stopActiveSession("本机已停止监听")
         listener?.cancel()
         listener = nil
         DispatchQueue.main.async {
             self.listening = false
+        }
+    }
+
+    func configureRelay(url: String, turnURL: String, turnUser: String, turnPass: String, enabled: Bool) {
+        stopRelay()
+        let clean = url.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        self.relayURL = (enabled && (clean.hasPrefix("https://") || clean.hasPrefix("http://"))) ? clean : ""
+        self.turnURL = turnURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.turnUser = turnUser.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.turnPass = turnPass.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !self.relayURL.isEmpty, !headlessTestMode else {
+            DispatchQueue.main.async { self.relayStatus = "" }
+            return
+        }
+        startRelayLoop()
+    }
+
+    private func stopRelay() {
+        relayTask?.cancel()
+        relayTask = nil
+    }
+
+    private func startRelayLoop() {
+        let base = self.relayURL
+        let room = self.relayRoomID
+        guard !base.isEmpty else { return }
+        DispatchQueue.main.async { self.relayStatus = "正在连接外网穿透中继…" }
+        relayTask = Task.detached(priority: .utility) { [weak self] in
+            // Upload mobile HTML once so 5G phone can load it over Cloudflare trusted HTTPS
+            if let html = self?.loadMobileAsset("index.html"),
+               let upURL = URL(string: "\(base)/r/\(room)/upload-mobile") {
+                var req = URLRequest(url: upURL)
+                req.httpMethod = "POST"
+                req.setValue("text/html; charset=utf-8", forHTTPHeaderField: "Content-Type")
+                req.httpBody = html
+                _ = try? await URLSession.shared.data(for: req)
+            }
+            var connectedOnce = false
+            while !Task.isCancelled {
+                guard let self, let pollURL = URL(string: "\(base)/r/\(room)/poll") else { break }
+                var req = URLRequest(url: pollURL)
+                req.httpMethod = "POST"
+                req.timeoutInterval = 35
+                do {
+                    let (data, resp) = try await URLSession.shared.data(for: req)
+                    guard let http = resp as? HTTPURLResponse else { continue }
+                    if !connectedOnce && (http.statusCode == 200 || http.statusCode == 204) {
+                        connectedOnce = true
+                        await MainActor.run { self.relayStatus = "外网穿透已在线（支持 5G / 跨网直连）" }
+                    }
+                    if http.statusCode == 204 { continue }
+                    if http.statusCode == 200,
+                       let job = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                       let jobID = job["id"] as? String,
+                       let path = job["path"] as? String,
+                       let bodyStr = job["body"] as? String {
+                        let bodyData = Data(bodyStr.utf8)
+                        let replyFn: (Int, Data) -> Void = { status, respBody in
+                            Task.detached {
+                                guard let replyURL = URL(string: "\(base)/r/\(room)/reply") else { return }
+                                var rReq = URLRequest(url: replyURL)
+                                rReq.httpMethod = "POST"
+                                rReq.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                                let payload: [String: Any] = [
+                                    "id": jobID,
+                                    "status": status,
+                                    "body": String(data: respBody, encoding: .utf8) ?? "{}"
+                                ]
+                                rReq.httpBody = try? JSONSerialization.data(withJSONObject: payload)
+                                _ = try? await URLSession.shared.data(for: rReq)
+                            }
+                        }
+                        self.netQueue.async {
+                            self.handleProtocolPOST(path: path, body: bodyData, remoteIP: "外网 5G/WAN", isWAN: true, reply: replyFn)
+                        }
+                    } else {
+                        try? await Task.sleep(nanoseconds: 2_000_000_000)
+                    }
+                } catch {
+                    if Task.isCancelled { break }
+                    connectedOnce = false
+                    await MainActor.run { self.relayStatus = "外网中继重连中…" }
+                    try? await Task.sleep(nanoseconds: 3_000_000_000)
+                }
+            }
         }
     }
 
@@ -172,10 +269,15 @@ final class MacHost: NSObject, ObservableObject {
         let formatted = stride(from: 0, to: 20, by: 5).map {
             String(prefix.dropFirst($0).prefix(5))
         }.joined(separator: " ")
+        var mobileURL = "https://\(self.listeningIP):\(self.listeningPort)/mobile#code=\(prefix)"
+        if !self.relayURL.isEmpty {
+            let encRelay = self.relayURL.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? self.relayURL
+            mobileURL += "&relay=\(encRelay)&room=\(self.relayRoomID)"
+        }
         DispatchQueue.main.async {
             self.inviteString = full
             self.invitePin = formatted
-            self.mobileInviteURL = "https://\(self.listeningIP):\(self.listeningPort)/mobile#code=\(prefix)"
+            self.mobileInviteURL = mobileURL
             self.inviteTimer?.invalidate()
             self.inviteTimer = Timer.scheduledTimer(withTimeInterval: 300, repeats: false) { [weak self] _ in
                 self?.closeInvite()
@@ -196,6 +298,9 @@ final class MacHost: NSObject, ObservableObject {
 
     func stopActiveSession(_ reason: String = "已断开连接", userStopped: Bool = false) {
         DispatchQueue.main.async {
+            // Restore Mac display & remove black privacy curtain FIRST (<10ms instant wake!)
+            self.displayManager.restore()
+            self.injector.releaseAll()
             if userStopped {
                 self.sendControl(["type": "bye", "reason": "peer_stopped"])
             }
@@ -207,10 +312,9 @@ final class MacHost: NSObject, ObservableObject {
                 ProcessInfo.processInfo.endActivity(token)
                 self.activityToken = nil
             }
-            self.injector.releaseAll()
             self.capture?.stop()
             self.capture = nil
-            self.displayManager.restore()
+            self.videoSender = nil
             self.audioDC?.close()
             self.audioDC = nil
             self.dc?.delegate = nil
@@ -222,6 +326,7 @@ final class MacHost: NSObject, ObservableObject {
             self.allowInput = false
             self.inputActive = false
             self.activePeer = ""
+            self.activePeerPub = ""
             if let pending = self.pendingApproval {
                 self.pendingApproval = nil
                 pending.resolve(false, false, false, false)
@@ -392,59 +497,90 @@ final class MacHost: NSObject, ObservableObject {
             sendJSONError(conn, status: 403, code: "forbidden")
             return
         }
-        if cleanPath == "/challenge" {
+        handleProtocolPOST(path: cleanPath, body: body, remoteIP: ip, isWAN: false) { status, data in
+            self.sendHTTP(conn, status: status, body: data)
+        }
+    }
+
+    private func jsonErrorData(_ code: String, detail: String? = nil) -> Data {
+        var obj: [String: String] = ["error": code]
+        if let detail, !detail.isEmpty { obj["detail"] = detail }
+        return (try? JSONSerialization.data(withJSONObject: obj)) ?? Data()
+    }
+
+    private func handleProtocolPOST(path: String, body: Data, remoteIP ip: String, isWAN: Bool, reply: @escaping (Int, Data) -> Void) {
+        if path == "/bye" {
+            if let obj = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+               let pub = (obj["DevicePub"] as? String)?.lowercased(), !pub.isEmpty {
+                DispatchQueue.main.async {
+                    if !self.activePeerPub.isEmpty && self.activePeerPub == pub {
+                        self.stopActiveSession("对端已退出远程")
+                    }
+                }
+            }
+            reply(200, Data("{\"ok\":true}".utf8))
+            return
+        }
+        if path == "/challenge" {
             let nonce = issueNonce()
-            let resp: [String: Any] = [
+            var resp: [String: Any] = [
                 "Nonce": nonce,
                 "DeviceID": store.deviceID,
                 "DeviceName": store.deviceName,
                 "DevicePub": store.publicKeyHex,
                 "Sig": store.signHostChallenge(nonce: nonce, certHash: certHash),
-                "CertHash": certHash
+                "CertHash": certHash,
+                "RoomID": relayRoomID
             ]
+            if !relayURL.isEmpty { resp["RelayURL"] = relayURL }
+            if !turnURL.isEmpty {
+                resp["TurnURL"] = turnURL
+                if !turnUser.isEmpty { resp["TurnUser"] = turnUser }
+                if !turnPass.isEmpty { resp["TurnPass"] = turnPass }
+            }
             let data = (try? JSONSerialization.data(withJSONObject: resp)) ?? Data()
-            sendHTTP(conn, status: 200, body: data)
+            reply(200, data)
             return
         }
-        guard cleanPath == "/pair" else {
-            sendJSONError(conn, status: 404, code: "not_found")
+        guard path == "/pair" else {
+            reply(404, jsonErrorData("not_found"))
             return
         }
         guard let offer = try? JSONDecoder().decode(IncomingOffer.self, from: body),
               offer.Version == 2, offer.Quality.valid,
               let fp = extractSDPFingerprint(offer.SDP) else {
-            sendJSONError(conn, status: 400, code: "bad_request")
+            reply(400, jsonErrorData("bad_request"))
             return
         }
         guard consumeNonce(offer.Nonce) else {
-            sendJSONError(conn, status: 403, code: "invalid_nonce")
+            reply(403, jsonErrorData("invalid_nonce"))
             return
         }
         guard TrustStore.verifyClientPair(pubHex: offer.DevicePub, nonce: offer.Nonce, certHash: certHash, sdpFingerprint: fp.full, sigHex: offer.Signature) else {
-            sendJSONError(conn, status: 403, code: "bad_signature")
+            reply(403, jsonErrorData("bad_signature"))
             return
         }
         DispatchQueue.main.async {
             guard self.allowIncoming else {
-                self.sendJSONError(conn, status: 403, code: "disabled")
+                reply(403, self.jsonErrorData("disabled"))
                 return
             }
             if self.isBusy || self.externalBusy?() == true {
-                self.sendJSONError(conn, status: 409, code: "busy")
+                reply(409, self.jsonErrorData("busy"))
                 return
             }
             let peerName = offer.DeviceName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? ip : offer.DeviceName
             if let trusted = self.store.device(pubKey: offer.DevicePub) {
-                self.store.touch(pubKey: offer.DevicePub, name: peerName, endpoint: ip)
-                self.negotiateWebRTC(conn: conn, offer: offer, peerLabel: "已信任 · \(peerName)", allowInput: true, allowAudio: offer.Audio, mutualGranted: trusted.mutual)
+                self.store.touch(pubKey: offer.DevicePub, name: peerName, endpoint: isWAN ? trusted.endpoint : ip)
+                self.negotiateWebRTC(reply: reply, offer: offer, peerLabel: "已信任 · \(peerName)", allowInput: true, allowAudio: offer.Audio, mutualGranted: trusted.mutual, isWAN: isWAN)
                 return
             }
             if offer.Mode == "trusted" {
-                self.sendJSONError(conn, status: 403, code: "untrusted")
+                reply(403, self.jsonErrorData("untrusted"))
                 return
             }
             guard offer.Mode == "invite", Date() < self.inviteUntil else {
-                self.sendJSONError(conn, status: 403, code: "invite_closed")
+                reply(403, self.jsonErrorData("invite_closed"))
                 return
             }
             NSApp.requestUserAttention(.criticalRequest)
@@ -458,36 +594,62 @@ final class MacHost: NSObject, ObservableObject {
                 guard let self else { return }
                 self.pendingApproval = nil
                 guard ok else {
-                    self.sendJSONError(conn, status: 403, code: "denied")
+                    reply(403, self.jsonErrorData("denied"))
                     return
                 }
                 self.closeInvite()
                 let mutual = offer.Trust && allowTrust
                 if mutual {
-                    self.store.trust(pubKey: offer.DevicePub, name: peerName, endpoint: ip, mutual: true)
+                    self.store.trust(pubKey: offer.DevicePub, name: peerName, endpoint: isWAN ? "" : ip, mutual: true)
                 }
-                self.negotiateWebRTC(conn: conn, offer: offer, peerLabel: peerName, allowInput: allowIn, allowAudio: allowAu && offer.Audio, mutualGranted: mutual)
+                self.negotiateWebRTC(reply: reply, offer: offer, peerLabel: peerName, allowInput: allowIn, allowAudio: allowAu && offer.Audio, mutualGranted: mutual, isWAN: isWAN)
             }
         }
     }
 
-    private func negotiateWebRTC(conn: NWConnection, offer: IncomingOffer, peerLabel: String,
-                                 allowInput: Bool, allowAudio: Bool, mutualGranted: Bool) {
+    private func applyVideoEncoding(sender: RTCRtpSender, quality: Quality) {
+        let params = sender.parameters
+        params.degradationPreference = NSNumber(value: RTCDegradationPreference.maintainResolution.rawValue)
+        let maxBps = max(quality.Kbps, 12000) * 1000
+        let minBps = min(max(maxBps / 3, 4_000_000), 12_000_000)
+        for enc in params.encodings {
+            enc.maxBitrateBps = NSNumber(value: maxBps)
+            enc.minBitrateBps = NSNumber(value: minBps)
+            enc.maxFramerate = NSNumber(value: quality.FPS)
+            enc.scaleResolutionDownBy = NSNumber(value: 1.0)
+        }
+        sender.parameters = params
+    }
+
+    private func negotiateWebRTC(reply: @escaping (Int, Data) -> Void, offer: IncomingOffer, peerLabel: String,
+                                 allowInput: Bool, allowAudio: Bool, mutualGranted: Bool, isWAN: Bool) {
         let cfg = RTCConfiguration()
         cfg.sdpSemantics = .unifiedPlan
-        cfg.iceServers = []
+        if isWAN {
+            var servers: [RTCIceServer] = [
+                RTCIceServer(urlStrings: ["stun:stun.l.google.com:19302", "stun:stun.miwifi.com:3478", "stun:stun.qq.com:3478"])
+            ]
+            if !turnURL.isEmpty {
+                servers.append(RTCIceServer(urlStrings: [turnURL], username: turnUser.isEmpty ? nil : turnUser, credential: turnPass.isEmpty ? nil : turnPass))
+            }
+            cfg.iceServers = servers
+            cfg.tcpCandidatePolicy = .enabled
+        } else {
+            cfg.iceServers = []
+            cfg.tcpCandidatePolicy = .disabled
+        }
         cfg.bundlePolicy = .maxBundle
-        cfg.tcpCandidatePolicy = .disabled
         cfg.continualGatheringPolicy = .gatherOnce
         let constraints = RTCMediaConstraints(mandatoryConstraints: nil, optionalConstraints: nil)
         guard let peer = factory.peerConnection(with: cfg, constraints: constraints, delegate: self) else {
-            sendJSONError(conn, status: 422, code: "negotiate")
+            reply(422, jsonErrorData("negotiate"))
             return
         }
         self.pc = peer
         self.allowInput = allowInput
         self.inputActive = false
         self.activePeer = peerLabel
+        self.activePeerPub = offer.DevicePub.lowercased()
 
         let videoSource = factory.videoSource()
         let videoTrack = factory.videoTrack(with: videoSource, trackId: "screen")
@@ -511,13 +673,11 @@ final class MacHost: NSObject, ObservableObject {
         }
         self.capture = cap
 
-        // Unified Plan: ALWAYS setRemoteDescription(offer) BEFORE binding videoTrack and creating audioDC
-        // so browser/ArkWeb offers (m=video + m=audio + m=application) match existing transceivers cleanly.
         peer.setRemoteDescription(RTCSessionDescription(type: .offer, sdp: offer.SDP)) { [weak self] err in
             DispatchQueue.main.async {
                 guard let self, self.pc === peer else { return }
                 if let err {
-                    self.sendJSONError(conn, status: 422, code: "negotiate", detail: "setRemoteDescription: \(err.localizedDescription)")
+                    reply(422, self.jsonErrorData("negotiate", detail: "setRemoteDescription: \(err.localizedDescription)"))
                     self.stopActiveSession("协商失败：\(err.localizedDescription)")
                     return
                 }
@@ -525,10 +685,13 @@ final class MacHost: NSObject, ObservableObject {
                     videoTransceiver.setDirection(.sendOnly, error: nil)
                     videoTransceiver.sender.streamIds = ["framedesk"]
                     videoTransceiver.sender.track = videoTrack
+                    self.videoSender = videoTransceiver.sender
+                    self.applyVideoEncoding(sender: videoTransceiver.sender, quality: offer.Quality)
                 } else {
-                    peer.add(videoTrack, streamIds: ["framedesk"])
+                    let sender = peer.add(videoTrack, streamIds: ["framedesk"])
+                    self.videoSender = sender
+                    if let sender { self.applyVideoEncoding(sender: sender, quality: offer.Quality) }
                 }
-                // Create unordered unreliable audio DataChannel on the offer's SCTP transport.
                 if allowAudio && !self.headlessTestMode {
                     let adcCfg = RTCDataChannelConfiguration()
                     adcCfg.isOrdered = false
@@ -541,7 +704,7 @@ final class MacHost: NSObject, ObservableObject {
                         guard let self, self.pc === peer else { return }
                         guard let answerSDP, err == nil else {
                             let msg = err?.localizedDescription ?? "无法生成应答"
-                            self.sendJSONError(conn, status: 422, code: "negotiate", detail: msg)
+                            reply(422, self.jsonErrorData("negotiate", detail: msg))
                             self.stopActiveSession("无法生成应答：\(msg)")
                             return
                         }
@@ -549,11 +712,10 @@ final class MacHost: NSObject, ObservableObject {
                             DispatchQueue.main.async {
                                 guard let self, self.pc === peer else { return }
                                 if let err {
-                                    self.sendJSONError(conn, status: 422, code: "negotiate", detail: err.localizedDescription)
+                                    reply(422, self.jsonErrorData("negotiate", detail: err.localizedDescription))
                                     self.stopActiveSession("本地媒体配置失败：\(err.localizedDescription)")
                                     return
                                 }
-                                // Adapt Mac display & privacy curtain only AFTER WebRTC negotiation succeeds.
                                 var adapt = MacDisplayAdaptResult(width: offer.Quality.Width, height: offer.Quality.Height, exactAspect: true, privacyActive: false, privacyNote: "")
                                 if !self.headlessTestMode {
                                     let wantPrivacy = offer.Privacy ?? true
@@ -563,7 +725,7 @@ final class MacHost: NSObject, ObservableObject {
                                         privacy: wantPrivacy
                                     )
                                 }
-                                self.waitICEAndReply(peer: peer, conn: conn, allowInput: allowInput, allowAudio: allowAudio, mutualGranted: mutualGranted, adapt: adapt)
+                                self.waitICEAndReply(peer: peer, reply: reply, allowInput: allowInput, allowAudio: allowAudio, mutualGranted: mutualGranted, adapt: adapt, attempts: isWAN ? 70 : 50)
                             }
                         }
                     }
@@ -572,17 +734,17 @@ final class MacHost: NSObject, ObservableObject {
         }
     }
 
-    private func waitICEAndReply(peer: RTCPeerConnection, conn: NWConnection,
+    private func waitICEAndReply(peer: RTCPeerConnection, reply: @escaping (Int, Data) -> Void,
                                  allowInput: Bool, allowAudio: Bool, mutualGranted: Bool,
                                  adapt: MacDisplayAdaptResult, attempts: Int = 50) {
         guard self.pc === peer else { return }
         if peer.iceGatheringState == .complete || attempts <= 0 {
             guard let sdp = peer.localDescription?.sdp else {
-                sendJSONError(conn, status: 422, code: "negotiate")
+                reply(422, jsonErrorData("negotiate"))
                 stopActiveSession("收集局域网地址超时")
                 return
             }
-            let reply: [String: Any] = [
+            let replyObj: [String: Any] = [
                 "SDP": sdp,
                 "Input": allowInput,
                 "Audio": allowAudio,
@@ -595,15 +757,14 @@ final class MacHost: NSObject, ObservableObject {
                 "PrivacyActive": adapt.privacyActive,
                 "PrivacyNote": adapt.privacyNote
             ]
-            let data = (try? JSONSerialization.data(withJSONObject: reply)) ?? Data()
-            sendHTTP(conn, status: 200, body: data)
+            let data = (try? JSONSerialization.data(withJSONObject: replyObj)) ?? Data()
+            reply(200, data)
             DispatchQueue.main.async {
                 if !self.headlessTestMode {
                     self.activityToken = ProcessInfo.processInfo.beginActivity(
                         options: [.userInitiated, .latencyCritical, .idleSystemSleepDisabled, .idleDisplaySleepDisabled],
                         reason: "LuXian Mac controlled host resident session"
                     )
-                    // Wait 300ms for macOS display mode switch to settle before starting ScreenCaptureKit.
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
                         guard let self, self.pc != nil else { return }
                         self.capture?.start()
@@ -645,7 +806,7 @@ final class MacHost: NSObject, ObservableObject {
             return
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
-            self?.waitICEAndReply(peer: peer, conn: conn, allowInput: allowInput, allowAudio: allowAudio, mutualGranted: mutualGranted, adapt: adapt, attempts: attempts - 1)
+            self?.waitICEAndReply(peer: peer, reply: reply, allowInput: allowInput, allowAudio: allowAudio, mutualGranted: mutualGranted, adapt: adapt, attempts: attempts - 1)
         }
     }
 
@@ -697,7 +858,7 @@ extension MacHost: RTCPeerConnectionDelegate, RTCDataChannelDelegate {
     }
 
     func dataChannelDidChangeState(_ dataChannel: RTCDataChannel) {
-        if dataChannel.readyState == .closed {
+        if dataChannel.readyState == .closing || dataChannel.readyState == .closed {
             stopActiveSession("对端已断开")
         }
     }
@@ -731,6 +892,9 @@ extension MacHost: RTCPeerConnectionDelegate, RTCDataChannelDelegate {
                    let q = try? JSONDecoder().decode(Quality.self, from: data), q.valid {
                     // Never cancel user's mouse/keyboard control on quality change!
                     self.injector.releaseAll()
+                    if let sender = self.videoSender {
+                        self.applyVideoEncoding(sender: sender, quality: q)
+                    }
                     self.capture?.updateQuality(q) { ok in
                         self.sendControl(["type": "quality", "message": ok ? "ok" : "restored"])
                     }

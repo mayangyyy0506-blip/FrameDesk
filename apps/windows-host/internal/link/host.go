@@ -1,6 +1,7 @@
 package link
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/tls"
@@ -37,6 +38,11 @@ type challengeResponse struct {
 	DevicePub  string
 	Sig        string
 	CertHash   string
+	RoomID     string
+	RelayURL   string `json:",omitempty"`
+	TurnURL    string `json:",omitempty"`
+	TurnUser   string `json:",omitempty"`
+	TurnPass   string `json:",omitempty"`
 }
 
 type offer struct {
@@ -123,13 +129,16 @@ type Host struct {
 	sync     DeskSync
 	extBusy  func() bool
 
-	mu          sync.Mutex
-	running     sync.WaitGroup
-	shutting    bool
-	inviteUntil time.Time
-	nonces      map[string]time.Time
-	sessionBusy bool
-	sessionStop context.CancelCauseFunc
+	mu            sync.Mutex
+	running       sync.WaitGroup
+	shutting      bool
+	inviteUntil   time.Time
+	nonces        map[string]time.Time
+	sessionBusy   bool
+	sessionStop   context.CancelCauseFunc
+	activePeerPub string
+	relay         RelayConfig
+	relayStop     context.CancelFunc
 }
 
 func (h *Host) SetDisplay(d display.Controller) { h.disp = d }
@@ -222,6 +231,16 @@ func (h *Host) OpenInvite() string {
 	h.inviteUntil = time.Now().Add(5 * time.Minute)
 	h.mu.Unlock()
 	return fmt.Sprintf("%s#%s", h.listener.Addr(), h.certHash)
+}
+
+func (h *Host) MobileInviteURL(full string) string {
+	addr, hash, ok := strings.Cut(full, "#")
+	if !ok || len(hash) < 20 {
+		return ""
+	}
+	u := "https://" + addr + "/mobile#code=" + hash[:20]
+	relayURL, roomID := h.RelayParams()
+	return appendRelayFragment(u, relayURL, roomID)
 }
 
 func (h *Host) CloseInvite() {
@@ -394,17 +413,42 @@ func (h *Host) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.handleChallenge(w)
 	case "/pair":
 		h.handlePair(w, r, ap.Addr())
+	case "/bye":
+		raw, _ := io.ReadAll(io.LimitReader(r.Body, 4096))
+		status, out := h.handleBye(raw)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		_, _ = w.Write(out)
 	default:
 		w.WriteHeader(404)
 	}
 }
 
-func (h *Host) handleChallenge(w http.ResponseWriter) {
+func (h *Host) handleBye(raw []byte) (int, []byte) {
+	var body struct {
+		DevicePub string
+	}
+	if json.Unmarshal(raw, &body) == nil && body.DevicePub != "" {
+		pub := strings.ToLower(strings.TrimSpace(body.DevicePub))
+		h.mu.Lock()
+		match := h.activePeerPub != "" && h.activePeerPub == pub
+		stop := h.sessionStop
+		h.mu.Unlock()
+		if match && stop != nil {
+			stop(errors.New("对端已退出远程"))
+		}
+	}
+	return 200, []byte(`{"ok":true}`)
+}
+
+func (h *Host) buildChallengeJSON() (int, []byte) {
 	nonce, err := h.issueNonce()
 	if err != nil {
-		w.WriteHeader(500)
-		return
+		return 500, []byte(`{"error":"internal"}`)
 	}
+	h.mu.Lock()
+	relay := h.relay
+	h.mu.Unlock()
 	resp := challengeResponse{
 		Nonce:      nonce,
 		DeviceID:   h.store.DeviceID(),
@@ -412,34 +456,68 @@ func (h *Host) handleChallenge(w http.ResponseWriter) {
 		DevicePub:  h.store.PublicKeyHex(),
 		Sig:        h.store.SignHostChallenge(nonce, h.certHash),
 		CertHash:   h.certHash,
+		RoomID:     h.RelayRoomID(),
 	}
+	if relay.Enabled && relay.RelayURL != "" {
+		resp.RelayURL = relay.RelayURL
+		resp.TurnURL = relay.TurnURL
+		resp.TurnUser = relay.TurnUser
+		resp.TurnPass = relay.TurnPass
+	}
+	b, _ := json.Marshal(resp)
+	return 200, b
+}
+
+func (h *Host) handleChallenge(w http.ResponseWriter) {
+	status, b := h.buildChallengeJSON()
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(resp)
+	w.WriteHeader(status)
+	_, _ = w.Write(b)
+}
+
+func (h *Host) dispatchProtocol(reqCtx context.Context, path string, raw []byte, remote netip.Addr, isWAN bool) (int, []byte) {
+	switch path {
+	case "/bye":
+		return h.handleBye(raw)
+	case "/challenge":
+		return h.buildChallengeJSON()
+	case "/pair":
+		return h.processPair(reqCtx, raw, remote, isWAN)
+	default:
+		return 404, []byte(`{"error":"not_found"}`)
+	}
 }
 
 func (h *Host) handlePair(w http.ResponseWriter, r *http.Request, remote netip.Addr) {
-	var req offer
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 96<<10))
-	if dec.Decode(&req) != nil || dec.Decode(new(any)) != io.EOF || req.Version != 2 || !req.Quality.valid() {
-		w.WriteHeader(400)
-		return
-	}
-	digits, fullFP, err := compareCode(req.SDP)
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 96<<10))
 	if err != nil {
 		w.WriteHeader(400)
 		return
 	}
+	status, out := h.processPair(r.Context(), raw, remote, false)
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_, _ = w.Write(out)
+	_ = http.NewResponseController(w).Flush()
+}
+
+func (h *Host) processPair(reqCtx context.Context, raw []byte, remote netip.Addr, isWAN bool) (int, []byte) {
+	var req offer
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	if dec.Decode(&req) != nil || dec.Decode(new(any)) != io.EOF || req.Version != 2 || !req.Quality.valid() {
+		return 400, []byte(`{"error":"bad_request"}`)
+	}
+	digits, fullFP, err := compareCode(req.SDP)
+	if err != nil {
+		return 400, []byte(`{"error":"bad_sdp"}`)
+	}
 	if !h.consumeNonce(req.Nonce) {
-		writeJSONError(w, 403, "invalid_nonce")
-		return
+		return 403, []byte(`{"error":"invalid_nonce"}`)
 	}
 	if !trust.VerifyClientPair(req.DevicePub, req.Nonce, h.certHash, fullFP, req.Signature) {
-		writeJSONError(w, 403, "bad_signature")
-		return
+		return 403, []byte(`{"error":"bad_signature"}`)
 	}
 
-	// If a previous session is finishing display restoration, wait briefly (up to 1.2s)
-	// before rejecting with 409 busy so rapid reconnects & auto-retries succeed cleanly.
 	acquired := false
 	for attempt := 0; attempt < 30; attempt++ {
 		h.mu.Lock()
@@ -451,17 +529,15 @@ func (h *Host) handlePair(w http.ResponseWriter, r *http.Request, remote netip.A
 		}
 		h.mu.Unlock()
 		select {
-		case <-r.Context().Done():
-			return
+		case <-reqCtx.Done():
+			return 499, []byte(`{"error":"cancelled"}`)
 		case <-h.ctx.Done():
-			writeJSONError(w, 409, "busy")
-			return
+			return 409, []byte(`{"error":"busy"}`)
 		case <-time.After(40 * time.Millisecond):
 		}
 	}
 	if !acquired {
-		writeJSONError(w, 409, "busy")
-		return
+		return 409, []byte(`{"error":"busy"}`)
 	}
 
 	transferred := false
@@ -474,61 +550,70 @@ func (h *Host) handlePair(w http.ResponseWriter, r *http.Request, remote netip.A
 			h.mu.Lock()
 			h.sessionBusy = false
 			h.sessionStop = nil
+			h.activePeerPub = ""
 			h.mu.Unlock()
 		}
 	}()
 
+	remoteStr := "外网 5G/WAN"
+	if remote.IsValid() {
+		remoteStr = remote.String()
+	}
 	var allowInput, allowAudio, mutualGranted bool
 	peerLabel := strings.TrimSpace(req.DeviceName)
 	if peerLabel == "" {
-		peerLabel = remote.String()
+		peerLabel = remoteStr
 	}
 
 	if peer, ok := h.store.Get(req.DevicePub); ok {
 		allowInput = peer.AllowInput
 		allowAudio = peer.AllowAudio && req.Audio
 		mutualGranted = peer.Mutual
-		_ = h.store.Touch(req.DevicePub, req.DeviceName, remote.String())
+		addrToSave := remoteStr
+		if isWAN {
+			addrToSave = peer.LastAddr
+		}
+		_ = h.store.Touch(req.DevicePub, req.DeviceName, addrToSave)
 		if h.ui.TrustedChanged != nil {
 			h.ui.TrustedChanged()
 		}
 		peerLabel = "已信任 · " + peerLabel
 	} else {
 		if req.Mode == "trusted" {
-			writeJSONError(w, 403, "untrusted")
-			return
+			return 403, []byte(`{"error":"untrusted"}`)
 		}
 		if req.Mode != "invite" || !h.InviteActive() {
-			writeJSONError(w, 403, "invite_closed")
-			return
+			return 403, []byte(`{"error":"invite_closed"}`)
 		}
 		if h.ui.Approve == nil {
-			writeJSONError(w, 403, "denied")
-			return
+			return 403, []byte(`{"error":"denied"}`)
 		}
 		res := h.ui.Approve(ApprovalRequest{
-			PeerIP:       remote.String(),
+			PeerIP:       remoteStr,
 			PeerName:     peerLabel,
 			PeerID:       trust.Fingerprint(req.DevicePub),
 			Digits:       digits,
 			RequestTrust: req.Trust,
 		})
-		if !res.OK || h.ctx.Err() != nil || r.Context().Err() != nil {
-			writeJSONError(w, 403, "denied")
-			return
+		if !res.OK || h.ctx.Err() != nil || reqCtx.Err() != nil {
+			return 403, []byte(`{"error":"denied"}`)
 		}
 		h.CloseInvite()
 		allowInput = res.Input
 		allowAudio = res.Audio && req.Audio
 		if req.Trust && res.Trust {
 			mutualGranted = true
+			addrToSave := remoteStr
+			if isWAN {
+				addrToSave = ""
+			}
 			_ = h.store.Trust(trust.Peer{
 				PubKey:     req.DevicePub,
 				Name:       peerLabel,
 				AllowInput: res.Input,
 				AllowAudio: res.Audio,
 				Mutual:     true,
-				LastAddr:   remote.String(),
+				LastAddr:   addrToSave,
 			})
 			if h.ui.TrustedChanged != nil {
 				h.ui.TrustedChanged()
@@ -539,6 +624,7 @@ func (h *Host) handlePair(w http.ResponseWriter, r *http.Request, remote netip.A
 	sessCtx, sessCancel := context.WithCancelCause(h.ctx)
 	h.mu.Lock()
 	h.sessionStop = sessCancel
+	h.activePeerPub = strings.ToLower(req.DevicePub)
 	h.mu.Unlock()
 
 	var adapt display.AdaptResult
@@ -548,17 +634,13 @@ func (h *Host) handlePair(w http.ResponseWriter, r *http.Request, remote netip.A
 		dispPrepared = true
 	}
 
-	a, run, err := h.negotiate(sessCtx, sessCancel, req, remote, allowInput, allowAudio, mutualGranted, peerLabel, adapt)
+	a, run, err := h.negotiate(sessCtx, sessCancel, req, remote, isWAN, allowInput, allowAudio, mutualGranted, peerLabel, adapt)
 	if err != nil {
 		sessCancel(err)
-		writeJSONError(w, 422, "negotiate")
-		return
+		return 422, []byte(`{"error":"negotiate"}`)
 	}
 	transferred = true
-	w.Header().Set("Content-Type", "application/json")
-	if err := json.NewEncoder(w).Encode(a); err != nil || http.NewResponseController(w).Flush() != nil {
-		sessCancel(errors.New("对端已离开"))
-	}
+	out, _ := json.Marshal(a)
 	h.running.Add(1)
 	go func() {
 		defer h.running.Done()
@@ -573,9 +655,11 @@ func (h *Host) handlePair(w http.ResponseWriter, r *http.Request, remote netip.A
 		h.mu.Lock()
 		h.sessionBusy = false
 		h.sessionStop = nil
+		h.activePeerPub = ""
 		h.mu.Unlock()
 		if h.ui.SessionEnded != nil {
 			h.ui.SessionEnded(reason)
 		}
 	}()
+	return 200, out
 }
