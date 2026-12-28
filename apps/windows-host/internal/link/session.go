@@ -95,9 +95,9 @@ func (h *Host) negotiate(ctx context.Context, cancel context.CancelCauseFunc, re
 		servers := []webrtc.ICEServer{
 			{URLs: []string{
 				"stun:stun.miwifi.com:3478",
-				"stun:stun.qq.com:3478",
 				"stun:stun.chat.bilibili.com:3478",
-				"stun:stun.l.google.com:19302",
+				"stun:stun.hitv.com:3478",
+				"stun:stun.syncthing.net:3478",
 			}},
 		}
 		h.mu.Lock()

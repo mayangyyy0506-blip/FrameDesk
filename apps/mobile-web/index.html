@@ -1262,6 +1262,7 @@ const LuXianMQTT = (() => {
       this.ws = null;
       this.rx = new Uint8Array(0);
       this.pending = new Map();
+      this.subWaiters = new Map();
       this.pid = 1;
       this.connected = false;
       this.closed = false;
@@ -1306,8 +1307,10 @@ const LuXianMQTT = (() => {
         ws.onclose = () => {
           this.connected = false;
           done(false, new Error("跨网信令通道已关闭"));
-          for (const [, p] of this.pending) p.reject(new Error("跨网信令通道中断"));
+          for (const [, p] of this.pending) { clearTimeout(p.timer); p.reject(new Error("跨网信令通道中断")); }
           this.pending.clear();
+          for (const [, sw] of this.subWaiters) { clearTimeout(sw.timer); sw.reject(new Error("跨网信令通道中断")); }
+          this.subWaiters.clear();
         };
         ws.onmessage = (ev) => {
           const chunk = new Uint8Array(ev.data);
@@ -1322,6 +1325,17 @@ const LuXianMQTT = (() => {
                 done(true);
               } else {
                 done(false, new Error("跨网信令拒绝连接"));
+              }
+            } else if (p.type === 9) {
+              // SUBACK: subscription is now active on broker — safe to publish request!
+              if (p.payload.length >= 2) {
+                const pid = (p.payload[0] << 8) | p.payload[1];
+                const sw = this.subWaiters.get(pid);
+                if (sw) {
+                  this.subWaiters.delete(pid);
+                  clearTimeout(sw.timer);
+                  sw.resolve();
+                }
               }
             } else if (p.type === 3) {
               const pub = decPub(p.payload);
@@ -1348,10 +1362,32 @@ const LuXianMQTT = (() => {
       const resTopic = `luxian/v1/${this.roomId}/res/${reqId}`;
       const reqTopic = `luxian/v1/${this.roomId}/req`;
       const pid = (this.pid++ & 0x7fff) || 1;
+      // Wait for broker SUBACK before publishing so high-latency 5G never drops the host's fast reply!
+      await new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+          this.subWaiters.delete(pid);
+          reject(new Error("跨网信令订阅超时"));
+        }, 5000);
+        if (signal) {
+          signal.addEventListener("abort", () => {
+            clearTimeout(timer);
+            this.subWaiters.delete(pid);
+            reject(new Error("已取消连接"));
+          }, { once: true });
+        }
+        this.subWaiters.set(pid, { resolve, reject, timer });
+        try {
+          this.ws.send(pktSub(pid, resTopic));
+        } catch (e) {
+          clearTimeout(timer);
+          this.subWaiters.delete(pid);
+          reject(e);
+        }
+      });
       return new Promise((resolve, reject) => {
         const timer = setTimeout(() => {
           this.pending.delete(reqId);
-          reject(new Error(path === "/challenge" ? "电脑当前不在线或尚未启动璐线" : "等待电脑批准或响应超时"));
+          reject(new Error(path === "/challenge" ? "电脑当前不在线或尚未启动璐线（请确认电脑端已开启）" : "等待电脑批准或响应超时"));
         }, timeoutMs);
         if (signal) {
           signal.addEventListener("abort", () => {
@@ -1362,13 +1398,8 @@ const LuXianMQTT = (() => {
         }
         this.pending.set(reqId, { resolve, reject, timer });
         try {
-          this.ws.send(pktSub(pid, resTopic));
           const envelope = JSON.stringify({ id: reqId, path, body: JSON.stringify(body || {}) });
-          setTimeout(() => {
-            if (this.ws && this.ws.readyState === WebSocket.OPEN && this.pending.has(reqId)) {
-              this.ws.send(pktPub(reqTopic, envelope));
-            }
-          }, 90);
+          this.ws.send(pktPub(reqTopic, envelope));
         } catch (e) {
           clearTimeout(timer);
           this.pending.delete(reqId);
@@ -1440,6 +1471,7 @@ function startSession(target, isSilentReconnect = false) {
     mqtt: null,
     videoStream: null,
     videoCheckTimer: null,
+    iceOpenTimer: null,
     keyframeTimers: [],
     ctrl,
     pc: null,
@@ -1511,11 +1543,12 @@ async function transportPost(s, path, body, timeoutMs) {
 
 async function runSingleHandshake(s) {
   const roomId = deriveRoomId(s.target);
-  const canTryLAN = !wanPageCtx.isWAN && isUsableLANEndpoint(s.target.endpoint);
+  const canTryLAN = !wanPageCtx.isWAN && !s.target.forceWAN && isUsableLANEndpoint(s.target.endpoint);
   let chRes = null;
 
-  // Step 1: Smart Auto-Route! Probe LAN first (~1.1s fast timeout); if away on 5G/other Wi-Fi, seamlessly switch to WAN!
+  // Step 1: Smart Auto-Route! Probe LAN first (~1.1s); if away on 5G/other Wi-Fi, seamlessly switch to WAN!
   if (canTryLAN) {
+    document.getElementById("connSub").textContent = "步骤 1/4：尝试局域网极速直连…";
     try {
       const lanBase = buildBaseUrl({ ...s.target, isWAN: false });
       const r = await postJSON(lanBase + "/challenge", {}, s.ctrl.signal, roomId ? 1150 : 4000);
@@ -1525,7 +1558,7 @@ async function runSingleHandshake(s) {
         s.target.isWAN = false;
         s.quality = nativeScreenQuality(60, false, false);
         chRes = r;
-        document.getElementById("connSub").textContent = "局域网极速直连 · " + s.target.endpoint;
+        document.getElementById("connSub").textContent = "步骤 2/4：局域网已连通 · 正在核验身份…";
       }
     } catch {}
   }
@@ -1536,9 +1569,8 @@ async function runSingleHandshake(s) {
     }
     s.target.isWAN = true;
     s.quality = nativeScreenQuality(60, false, true);
-    document.getElementById("connSub").textContent = "正在通过跨网通道直连电脑（5G / 异地 Wi-Fi）…";
+    document.getElementById("connSub").textContent = "步骤 1/4：正在通过跨网通道寻找电脑（5G / 异地 Wi-Fi）…";
 
-    // Try custom Cloudflare Worker if configured on this computer, else built-in zero-config WSS MQTT!
     if (s.target.relayUrl) {
       try {
         const wanBase = buildBaseUrl({ ...s.target, isWAN: true, roomId });
@@ -1556,6 +1588,7 @@ async function runSingleHandshake(s) {
       s.mqtt = new LuXianMQTT.Client(roomId);
       chRes = await s.mqtt.post("/challenge", {}, s.ctrl.signal, 12000);
     }
+    document.getElementById("connSub").textContent = "步骤 2/4：跨网通道已找到电脑 · 核验身份中…";
   }
 
   if (chRes.status === 504) {
@@ -1586,15 +1619,15 @@ async function runSingleHandshake(s) {
   );
   if (!okHost) throw Object.assign(new Error("电脑身份签名核验失败"), { fatal: true });
 
-  // Configure LAN direct OR WAN STUN/TURN ICE servers
+  // Configure LAN direct OR WAN STUN/TURN ICE servers (fast reachable China + global STUN)
   const iceServers = [];
   if (s.target.isWAN) {
     iceServers.push({
       urls: [
         "stun:stun.miwifi.com:3478",
-        "stun:stun.qq.com:3478",
         "stun:stun.chat.bilibili.com:3478",
-        "stun:stun.l.google.com:19302"
+        "stun:stun.hitv.com:3478",
+        "stun:stun.syncthing.net:3478"
       ]
     });
     const turnUrl = ch.TurnURL || s.target.turnUrl || "";
@@ -1655,6 +1688,9 @@ async function runSingleHandshake(s) {
   pc.oniceconnectionstatechange = () => {
     if (s.ended || s !== session) return;
     const st = pc.iceConnectionState;
+    if (!s.live) {
+      document.getElementById("connHint").textContent = "点对点通道状态：" + st + (s.target.isWAN ? "（跨网穿透）" : "（局域网直连）");
+    }
     if (st === "connected" || st === "completed") {
       clearTimeout(s.discTimer); s.discTimer = null;
       attachAndPlayVideo(s);
@@ -1668,20 +1704,33 @@ async function runSingleHandshake(s) {
       clearTimeout(s.discTimer); s.discTimer = null;
       if (s.live) {
         finishSession(s, "连接已断开", false);
-      } else if (s.target.isWAN) {
-        finishSession(s, "当前运营商 5G 属于严格对称 NAT，直连打洞失败（可在电脑端高级网络设置填入 TURN 中继解决）", true);
+      } else {
+        const msg = s.target.isWAN
+          ? "跨网点对点打洞失败（当前 5G / 电脑代理防火墙拦截了直连 UDP；关闭电脑代理 TUN 或在电脑端高级网络设置配置 TURN 中继即可穿透）"
+          : "局域网视频通道建立失败，请检查电脑防火墙是否放行「璐线」";
+        finishSession(s, msg, true);
       }
     }
   };
 
+  document.getElementById("connSub").textContent = "步骤 3/4：正在收集网络地址并向电脑发起握手…";
   const offer = await pc.createOffer();
   await pc.setLocalDescription(offer);
-  // Wait for ICE gathering (1.2s on LAN, 3.2s on WAN STUN/IPv6/TURN)
+  // Wait for ICE gathering (1.0s LAN, 2.2s WAN; finish early once WAN srflx/global IPv6 gathered)
   if (pc.iceGatheringState !== "complete") {
     await new Promise(resolve => {
-      const t = setTimeout(resolve, s.target.isWAN ? 3200 : 1200);
+      let earlyTimer = null;
+      const done = () => { clearTimeout(maxTimer); clearTimeout(earlyTimer); resolve(); };
+      const maxTimer = setTimeout(done, s.target.isWAN ? 2200 : 1000);
+      pc.onicecandidate = (ev) => {
+        if (!ev.candidate) { done(); return; }
+        const c = ev.candidate.candidate || "";
+        if (s.target.isWAN && !earlyTimer && (c.includes("typ srflx") || c.includes(" 240") || c.includes(" 200"))) {
+          earlyTimer = setTimeout(done, 450);
+        }
+      };
       pc.onicegatheringstatechange = () => {
-        if (pc.iceGatheringState === "complete") { clearTimeout(t); resolve(); }
+        if (pc.iceGatheringState === "complete") done();
       };
     });
   }
@@ -1750,7 +1799,22 @@ async function runSingleHandshake(s) {
     upsertTrusted(s.target.pubKey, s.peerName, isUsableLANEndpoint(s.target.endpoint) ? s.target.endpoint : "", ans.DeviceID || ch.DeviceID, extraMeta);
   }
 
+  document.getElementById("connSub").textContent = "步骤 4/4：电脑已应答，正在打通画面通道…";
   await pc.setRemoteDescription({ type: "answer", sdp: ans.SDP });
+
+  // Hard 12s timeout so connection spinner NEVER hangs forever if ICE cannot connect!
+  clearTimeout(s.iceOpenTimer);
+  s.iceOpenTimer = setTimeout(() => {
+    if (s === session && !s.ended && !s.live) {
+      const localCands = (localSDP.match(/a=candidate:/g) || []).length;
+      const remoteCands = (ans.SDP.match(/a=candidate:/g) || []).length;
+      const diag = `线路=${s.routeMode}, ICE=${pc.iceConnectionState}, 候选=${localCands}/${remoteCands}`;
+      const hint = s.target.isWAN
+        ? `跨网直连打洞超时（${diag}）。若电脑开了代理软件 TUN 模式或 5G 为严格对称 NAT，可尝试关闭代理 TUN 或在电脑高级设置配 TURN。`
+        : `局域网通道超时（${diag}），请检查电脑防火墙是否放行「璐线」。`;
+      finishSession(s, hint, true);
+    }
+  }, 12000);
 }
 
 function attachAndPlayVideo(s) {
@@ -1839,6 +1903,8 @@ function sendControl(obj) {
 function enterLive(s) {
   if (s.live) return;
   s.live = true;
+  clearTimeout(s.iceOpenTimer);
+  s.iceOpenTimer = null;
   document.getElementById("connectOverlay").classList.add("hidden");
   document.getElementById("homeView").classList.add("hidden");
   document.getElementById("remoteView").classList.remove("hidden");
@@ -1960,6 +2026,7 @@ function finishSession(s, reason, noAutoReconnect) {
   if (s.ended) return;
   s.ended = true;
   clearTimeout(s.discTimer);
+  clearTimeout(s.iceOpenTimer);
   clearInterval(s.statsTimer);
   clearInterval(s.videoCheckTimer);
   if (Array.isArray(s.keyframeTimers)) s.keyframeTimers.forEach(t => clearTimeout(t));
@@ -2894,6 +2961,7 @@ document.getElementById("addDesktopHintBtn").addEventListener("click", () => {
   const room = params.get("room") || wanPageCtx.roomId;
   const peerName = params.get("name") || "";
   const autoStart = params.get("auto") === "1";
+  const forceWAN = params.get("wan") === "1";
   if (host) document.getElementById("addrInput").value = host;
   if (code) {
     document.getElementById("codeInput").value = code;
@@ -2922,7 +2990,8 @@ document.getElementById("addDesktopHintBtn").addEventListener("click", () => {
       turnUrl: (dev && dev.turnUrl) || "",
       turnUser: (dev && dev.turnUser) || "",
       turnPass: (dev && dev.turnPass) || "",
-      isWAN: wanPageCtx.isWAN,
+      isWAN: wanPageCtx.isWAN || forceWAN,
+      forceWAN,
       requestTrust: true
     });
   } else if (code && autoStart) {
@@ -2932,6 +3001,8 @@ document.getElementById("addDesktopHintBtn").addEventListener("click", () => {
       pin,
       roomId: room || "",
       relayUrl: relay || "",
+      isWAN: forceWAN,
+      forceWAN,
       trusted: false,
       requestTrust: true
     });

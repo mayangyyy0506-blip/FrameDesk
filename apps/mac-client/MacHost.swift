@@ -658,9 +658,9 @@ final class MacHost: NSObject, ObservableObject {
             var servers: [RTCIceServer] = [
                 RTCIceServer(urlStrings: [
                     "stun:stun.miwifi.com:3478",
-                    "stun:stun.qq.com:3478",
                     "stun:stun.chat.bilibili.com:3478",
-                    "stun:stun.l.google.com:19302"
+                    "stun:stun.hitv.com:3478",
+                    "stun:stun.syncthing.net:3478"
                 ])
             ]
             if !turnURL.isEmpty {
@@ -761,7 +761,7 @@ final class MacHost: NSObject, ObservableObject {
                                         privacy: wantPrivacy
                                     )
                                 }
-                                self.waitICEAndReply(peer: peer, reply: reply, allowInput: allowInput, allowAudio: allowAudio, mutualGranted: mutualGranted, adapt: adapt, attempts: isWAN ? 70 : 50)
+                                self.waitICEAndReply(peer: peer, reply: reply, allowInput: allowInput, allowAudio: allowAudio, mutualGranted: mutualGranted, adapt: adapt, isWAN: isWAN, attempts: isWAN ? 45 : 30)
                             }
                         }
                     }
@@ -772,9 +772,11 @@ final class MacHost: NSObject, ObservableObject {
 
     private func waitICEAndReply(peer: RTCPeerConnection, reply: @escaping (Int, Data) -> Void,
                                  allowInput: Bool, allowAudio: Bool, mutualGranted: Bool,
-                                 adapt: MacDisplayAdaptResult, attempts: Int = 50) {
+                                 adapt: MacDisplayAdaptResult, isWAN: Bool = false, attempts: Int = 30) {
         guard self.pc === peer else { return }
-        if peer.iceGatheringState == .complete || attempts <= 0 {
+        let curSDP = peer.localDescription?.sdp ?? ""
+        let wanReadyEarly = isWAN && attempts <= 30 && (curSDP.contains("typ srflx") || curSDP.contains("typ relay"))
+        if peer.iceGatheringState == .complete || wanReadyEarly || attempts <= 0 {
             guard let sdp = peer.localDescription?.sdp else {
                 reply(422, jsonErrorData("negotiate"))
                 stopActiveSession("收集局域网地址超时")
@@ -842,7 +844,7 @@ final class MacHost: NSObject, ObservableObject {
             return
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
-            self?.waitICEAndReply(peer: peer, reply: reply, allowInput: allowInput, allowAudio: allowAudio, mutualGranted: mutualGranted, adapt: adapt, attempts: attempts - 1)
+            self?.waitICEAndReply(peer: peer, reply: reply, allowInput: allowInput, allowAudio: allowAudio, mutualGranted: mutualGranted, adapt: adapt, isWAN: isWAN, attempts: attempts - 1)
         }
     }
 

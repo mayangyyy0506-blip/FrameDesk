@@ -73,9 +73,7 @@ final class MQTTSignalingRelay {
         guard let url = URL(string: urlStr) else { return }
         onStatus("正在连接内置跨网穿透…")
 
-        var req = URLRequest(url: url)
-        req.setValue("mqtt", forHTTPHeaderField: "Sec-WebSocket-Protocol")
-        let task = session.webSocketTask(with: req)
+        let task = session.webSocketTask(with: url, protocols: ["mqtt"])
         self.ws = task
         task.resume()
 
@@ -138,7 +136,7 @@ final class MQTTSignalingRelay {
                 backoffSec = 1.5
                 let topic = "luxian/v1/\(roomID)/req"
                 sendPacket(Self.encodeSubscribe(packetID: 1, topic: topic), on: task) { [weak self] ok in
-                    guard let self, ok else { self?.scheduleReconnect(); return }
+                    if !ok { self?.scheduleReconnect() }
                 }
                 startPing(on: task)
             case 9: // SUBACK

@@ -2,6 +2,7 @@ import { router, window } from '@kit.ArkUI';
 import { webview } from '@kit.ArkWeb';
 import { common } from '@kit.AbilityKit';
 import { vibrator } from '@kit.SensorServiceKit';
+import { socket } from '@kit.NetworkKit';
 import { util } from '@kit.ArkTS';
 import { DeviceStore, SavedComputer } from '../model/DeviceStore';
 import { UpdateManager } from '../model/UpdateManager';
@@ -106,8 +107,12 @@ struct RemotePage {
   private bridge: HarmonyJSBridge | null = null;
   private exiting: boolean = false;
   private localBundleHtml: string = '';
+  private useLocalIntercept: boolean = false;
+  private wanFallbackUrl: string = '';
+  private switchedToWAN: boolean = false;
   @State targetUrl: string = '';
   @State endpoint: string = '';
+  @State probeText: string = '正在选择最优网络线路…';
 
   private loadControllerHtml(ctx: common.UIAbilityContext): string {
     const ota = UpdateManager.readLocalBundleIfNewer(ctx);
@@ -123,12 +128,39 @@ struct RemotePage {
     }
   }
 
+  private async probeLANReachable(endpoint: string): Promise<boolean> {
+    if (!endpoint || !DeviceStore.isPrivateLANHost(endpoint)) {
+      return false;
+    }
+    const colon = endpoint.indexOf(':');
+    const host = colon >= 0 ? endpoint.substring(0, colon) : endpoint;
+    const port = colon >= 0 ? Number(endpoint.substring(colon + 1)) : 47988;
+    if (!host || host === 'luxian.local' || Number.isNaN(port) || port <= 0) {
+      return false;
+    }
+    const tcp = socket.constructTCPSocketInstance();
+    try {
+      await tcp.connect({
+        address: { address: host, port: port, family: 1 },
+        timeout: 650
+      });
+      tcp.close().catch(() => {});
+      return true;
+    } catch {
+      tcp.close().catch(() => {});
+      return false;
+    }
+  }
+
   aboutToAppear(): void {
     const ctx = getContext(this) as common.UIAbilityContext;
     this.bridge = new HarmonyJSBridge(ctx);
-    // Serve local/OTA controller HTML instantly (0ms) so 5G/remote Wi-Fi NEVER hangs on unreachable LAN IP!
     this.localBundleHtml = this.loadControllerHtml(ctx);
     const params = router.getParams() as RemoteRouteParams | undefined;
+    this.resolveAndLoad(params);
+  }
+
+  private async resolveAndLoad(params: RemoteRouteParams | undefined): Promise<void> {
     const ep = DeviceStore.normalizeEndpoint(params?.endpoint ?? '');
     this.endpoint = ep;
     const code = (params?.code ?? '').trim();
@@ -156,9 +188,30 @@ struct RemotePage {
     if (roomId.length > 0) {
       hashParts.push(`room=${encodeURIComponent(roomId)}`);
     }
-    const hash = hashParts.length > 0 ? `#${hashParts.join('&')}` : '';
+    const baseHash = hashParts.join('&');
     const originHost = ep.length > 0 ? ep : 'luxian.local';
-    this.targetUrl = `https://${originHost}/mobile?native=1${hash}`;
+    const wanHash = baseHash.length > 0 ? `#${baseHash}&wan=1` : '#wan=1';
+    this.wanFallbackUrl = `https://${originHost}/mobile?native=1${wanHash}`;
+
+    // Fast 650ms native TCP probe:
+    // - On home Wi-Fi (~5ms): load live HTTPS directly so onSslErrorEventReceive accepts LAN cert!
+    // - On 5G / other Wi-Fi: intercept locally (0ms) under same originHost (keeps saved Ed25519 key) + wan=1!
+    const lanOK = await this.probeLANReachable(ep);
+    if (this.exiting) {
+      return;
+    }
+    if (lanOK) {
+      this.useLocalIntercept = false;
+      this.switchedToWAN = false;
+      this.probeText = '局域网已就绪，正在进入…';
+      const lanHash = baseHash.length > 0 ? `#${baseHash}` : '';
+      this.targetUrl = `https://${ep}/mobile?native=1${lanHash}`;
+    } else {
+      this.useLocalIntercept = true;
+      this.switchedToWAN = true;
+      this.probeText = '已切换 5G / 跨网直连通道…';
+      this.targetUrl = this.wanFallbackUrl;
+    }
   }
 
   // Intercept Huawei Pura Max system right-swipe back so Mac/Windows restores screen in <50ms!
@@ -208,6 +261,22 @@ struct RemotePage {
 
   build() {
     Stack() {
+      if (this.targetUrl.length === 0) {
+        Column({ space: 12 }) {
+          LoadingProgress()
+            .width(42)
+            .height(42)
+            .color('#60A5FA')
+          Text(this.probeText)
+            .fontSize(14)
+            .fontColor('#CBD5E1')
+        }
+        .width('100%')
+        .height('100%')
+        .justifyContent(FlexAlign.Center)
+        .alignItems(HorizontalAlign.Center)
+        .backgroundColor('#090F1C')
+      }
       if (this.targetUrl.length > 0 && this.bridge !== null) {
         Web({ src: this.targetUrl, controller: this.controller })
           .width('100%')
@@ -241,10 +310,9 @@ struct RemotePage {
             }
           })
           .onInterceptRequest((event) => {
-            // Serve embedded/OTA mobile controller instantaneously under the computer's HTTPS origin:
-            // - On home Wi-Fi: same-origin LAN /challenge responds in ~15ms -> direct LAN WebRTC!
-            // - On 5G / other Wi-Fi: 0ms page load, LAN probe fails fast -> auto WSS MQTT WAN route!
-            if (this.localBundleHtml.length > 0 && event && event.request.isMainFrame()) {
+            // Only intercept locally in WAN mode (when LAN is unreachable).
+            // In LAN mode, let ArkWeb load directly over HTTPS so onSslErrorEventReceive caches the LAN cert!
+            if (this.useLocalIntercept && this.localBundleHtml.length > 0 && event && event.request.isMainFrame()) {
               const reqUrl = event.request.getRequestUrl();
               if (reqUrl.includes('/mobile')) {
                 const resp = new WebResourceResponse();
@@ -258,6 +326,15 @@ struct RemotePage {
               }
             }
             return null;
+          })
+          .onErrorReceive((event) => {
+            if (!this.switchedToWAN && this.wanFallbackUrl.length > 0 && event && event.request.isMainFrame()) {
+              this.useLocalIntercept = true;
+              this.switchedToWAN = true;
+              try {
+                this.controller.loadUrl(this.wanFallbackUrl);
+              } catch {}
+            }
           })
           .onPageEnd(() => {
             this.onFoldMetricsUpdated();
