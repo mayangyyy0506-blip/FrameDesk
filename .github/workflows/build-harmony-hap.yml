@@ -1,0 +1,43 @@
+name: Build HarmonyOS HAP
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+    paths:
+      - 'apps/harmony-client/**'
+      - '.github/workflows/build-harmony-hap.yml'
+
+jobs:
+  build-hap:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Linux texture compression dependency
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgl1-mesa-dev
+
+      - name: Setup HarmonyOS CLI Tools
+        uses: ErBWs/setup-ohos@v2
+        with:
+          cache: true
+
+      - name: Sync modelVersion & build unsigned HAP
+        working-directory: apps/harmony-client
+        run: |
+          hvigorw -v
+          ohpm install --all
+          hvigorw assembleHap --mode module -p product=default -p buildMode=release --no-daemon
+          find entry/build -name '*.hap' -ls
+          mkdir -p out
+          cp "$(find entry/build -name '*unsigned*.hap' | head -n 1)" out/LuXian-HarmonyOS-unsigned.hap
+          ls -lh out/LuXian-HarmonyOS-unsigned.hap
+
+      - name: Upload Unsigned HAP Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: LuXian-HarmonyOS-unsigned-hap
+          path: apps/harmony-client/out/LuXian-HarmonyOS-unsigned.hap
