@@ -20,6 +20,7 @@ final class MacCapture: NSObject, SCStreamOutput, SCStreamDelegate {
     private var showsCursor = true
     private var pcmCarry = Data()
     private var lastPixelBuffer: CVPixelBuffer?
+    private var lastCopyAt: Double = 0
     private var lastFrameAt: Double = 0
     private var startedAt: Double = 0
     private var receivedFrameCount: Int = 0
@@ -241,14 +242,62 @@ final class MacCapture: NSObject, SCStreamOutput, SCStreamDelegate {
             guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer),
                   CVPixelBufferGetWidth(pixelBuffer) > 0,
                   CVPixelBufferGetHeight(pixelBuffer) > 0 else { return }
-            lastPixelBuffer = pixelBuffer
             receivedFrameCount += 1
+            let now = CACurrentMediaTime()
+            // Snapshot an independent copy (never retain SCStream's IOSurface pool buffer!)
+            if lastPixelBuffer == nil || (now - lastCopyAt) >= 0.25 {
+                if let copy = Self.copyPixelBuffer(pixelBuffer) {
+                    lastPixelBuffer = copy
+                    lastCopyAt = now
+                }
+            }
             emitPixelBuffer(pixelBuffer)
             return
         }
         if type == .audio, let onAudioPCM {
             emitAudioPCM(from: sampleBuffer, emit: onAudioPCM)
         }
+    }
+
+    private static func copyPixelBuffer(_ src: CVPixelBuffer) -> CVPixelBuffer? {
+        let w = CVPixelBufferGetWidth(src)
+        let h = CVPixelBufferGetHeight(src)
+        let fmt = CVPixelBufferGetPixelFormatType(src)
+        let attrs: [String: Any] = [
+            kCVPixelBufferIOSurfacePropertiesKey as String: [:]
+        ]
+        var dstOpt: CVPixelBuffer?
+        guard CVPixelBufferCreate(kCFAllocatorDefault, w, h, fmt, attrs as CFDictionary, &dstOpt) == kCVReturnSuccess,
+              let dst = dstOpt else { return nil }
+        CVPixelBufferLockBaseAddress(src, .readOnly)
+        CVPixelBufferLockBaseAddress(dst, [])
+        defer {
+            CVPixelBufferUnlockBaseAddress(dst, [])
+            CVPixelBufferUnlockBaseAddress(src, .readOnly)
+        }
+        let planes = CVPixelBufferGetPlaneCount(src)
+        if planes > 0 {
+            for p in 0..<planes {
+                guard let sBase = CVPixelBufferGetBaseAddressOfPlane(src, p),
+                      let dBase = CVPixelBufferGetBaseAddressOfPlane(dst, p) else { continue }
+                let sStride = CVPixelBufferGetBytesPerRowOfPlane(src, p)
+                let dStride = CVPixelBufferGetBytesPerRowOfPlane(dst, p)
+                let rows = CVPixelBufferGetHeightOfPlane(src, p)
+                let copyBytes = min(sStride, dStride)
+                for r in 0..<rows {
+                    memcpy(dBase.advanced(by: r * dStride), sBase.advanced(by: r * sStride), copyBytes)
+                }
+            }
+        } else if let sBase = CVPixelBufferGetBaseAddress(src),
+                  let dBase = CVPixelBufferGetBaseAddress(dst) {
+            let sStride = CVPixelBufferGetBytesPerRow(src)
+            let dStride = CVPixelBufferGetBytesPerRow(dst)
+            let copyBytes = min(sStride, dStride)
+            for r in 0..<h {
+                memcpy(dBase.advanced(by: r * dStride), sBase.advanced(by: r * sStride), copyBytes)
+            }
+        }
+        return dst
     }
 
     private func emitAudioPCM(from sampleBuffer: CMSampleBuffer, emit: (Data) -> Void) {

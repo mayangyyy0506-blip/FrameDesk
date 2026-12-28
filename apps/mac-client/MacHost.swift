@@ -632,18 +632,38 @@ final class MacHost: NSObject, ObservableObject {
         }
     }
 
+    /// Upgrades H.264 profile-level-id level byte (last 2 hex chars, e.g. 1f = Level 3.1)
+    /// to Level 5.1 (33) in the remote offer copy passed to VideoToolbox so libwebrtc does
+    /// not reject >720p screen frames (encoded=0) or downscale them to blurry 672x438.
+    private static func upgradeH264LevelInSDP(_ sdp: String) -> String {
+        guard let regex = try? NSRegularExpression(pattern: "profile-level-id=([0-9a-fA-F]{4})([0-9a-fA-F]{2})") else {
+            return sdp
+        }
+        let ns = sdp as NSString
+        let matches = regex.matches(in: sdp, range: NSRange(location: 0, length: ns.length))
+        var out = sdp
+        for m in matches.reversed() {
+            let prefix = ns.substring(with: m.range(at: 1))
+            let lvlHex = ns.substring(with: m.range(at: 2))
+            if let lvl = UInt8(lvlHex, radix: 16), lvl < 0x33 {
+                let replacement = "profile-level-id=\(prefix)33"
+                if let range = Range(m.range, in: out) {
+                    out.replaceSubrange(range, with: replacement)
+                }
+            }
+        }
+        return out
+    }
+
     private func applyVideoEncoding(sender: RTCRtpSender, quality: Quality) {
         let params = sender.parameters
         guard !params.encodings.isEmpty else { return }
         params.degradationPreference = NSNumber(value: RTCDegradationPreference.maintainResolution.rawValue)
         let maxBps = max(quality.Kbps, 8000) * 1000
-        // Keep minBitrate modest (800 kbps) so libwebrtc starts encoding frame #1 immediately
-        // without stalling on initial BWE ramp, while maxBitrate & maintainResolution deliver crisp detail.
-        let minBps = 800_000
         for enc in params.encodings {
             enc.isActive = true
             enc.maxBitrateBps = NSNumber(value: maxBps)
-            enc.minBitrateBps = NSNumber(value: minBps)
+            enc.minBitrateBps = nil
             enc.maxFramerate = NSNumber(value: quality.FPS)
             enc.scaleResolutionDownBy = NSNumber(value: 1.0)
         }
@@ -686,7 +706,7 @@ final class MacHost: NSObject, ObservableObject {
         self.activePeer = peerLabel
         self.activePeerPub = offer.DevicePub.lowercased()
 
-        let videoSource = factory.videoSource()
+        let videoSource = factory.videoSource(forScreenCast: true)
         let videoTrack = factory.videoTrack(with: videoSource, trackId: "screen")
 
         let cap = MacCapture(videoSource: videoSource, quality: offer.Quality, captureAudio: allowAudio && !headlessTestMode)
@@ -708,7 +728,8 @@ final class MacHost: NSObject, ObservableObject {
         }
         self.capture = cap
 
-        peer.setRemoteDescription(RTCSessionDescription(type: .offer, sdp: offer.SDP)) { [weak self] err in
+        let patchedOfferSDP = Self.upgradeH264LevelInSDP(offer.SDP)
+        peer.setRemoteDescription(RTCSessionDescription(type: .offer, sdp: patchedOfferSDP)) { [weak self] err in
             DispatchQueue.main.async {
                 guard let self, self.pc === peer else { return }
                 if let err {
@@ -749,6 +770,12 @@ final class MacHost: NSObject, ObservableObject {
                                     self.stopActiveSession("本地媒体配置失败：\(err.localizedDescription)")
                                     return
                                 }
+                                let maxBps = max(offer.Quality.Kbps, 10000) * 1000
+                                peer.setBweMinBitrateBps(
+                                    NSNumber(value: isWAN ? 1_000_000 : 2_000_000),
+                                    currentBitrateBps: NSNumber(value: isWAN ? 6_000_000 : 12_000_000),
+                                    maxBitrateBps: NSNumber(value: maxBps)
+                                )
                                 if let sender = self.videoSender {
                                     self.applyVideoEncoding(sender: sender, quality: offer.Quality)
                                 }
@@ -870,9 +897,6 @@ extension MacHost: RTCPeerConnectionDelegate, RTCDataChannelDelegate {
             case .connected, .completed:
                 self.disconnectGraceWork?.cancel()
                 self.disconnectGraceWork = nil
-                if let sender = self.videoSender {
-                    self.applyVideoEncoding(sender: sender, quality: self.activeQuality)
-                }
                 self.capture?.pushLatestFrameNow()
             case .disconnected:
                 if self.disconnectGraceWork == nil {
