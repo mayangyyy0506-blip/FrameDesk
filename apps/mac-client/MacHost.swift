@@ -523,6 +523,7 @@ final class MacHost: NSObject, ObservableObject {
                 }
                 if let videoTransceiver = peer.transceivers.first(where: { $0.mediaType == .video }) {
                     videoTransceiver.setDirection(.sendOnly, error: nil)
+                    videoTransceiver.sender.streamIds = ["framedesk"]
                     videoTransceiver.sender.track = videoTrack
                 } else {
                     peer.add(videoTrack, streamIds: ["framedesk"])

@@ -9,6 +9,7 @@ import WebRTC
 /// and pushes crisp native NV12 CVPixelBuffers directly into WebRTC VideoToolbox H.264.
 final class MacCapture: NSObject, SCStreamOutput, SCStreamDelegate {
     private let videoSource: RTCVideoSource
+    private let dummyCapturer = RTCVideoCapturer()
     private let videoQueue = DispatchQueue(label: "framedesk.mac.capture.video", qos: .userInteractive)
     private let audioQueue = DispatchQueue(label: "framedesk.mac.capture.audio", qos: .userInteractive)
     private var stream: SCStream?
@@ -172,7 +173,7 @@ final class MacCapture: NSObject, SCStreamOutput, SCStreamDelegate {
             let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
             let timeNs = Int64(CMTimeGetSeconds(pts) * 1_000_000_000)
             let frame = RTCVideoFrame(buffer: rtcBuffer, rotation: ._0, timeStampNs: timeNs)
-            videoSource.capturer(RTCVideoCapturer(), didCapture: frame)
+            videoSource.capturer(dummyCapturer, didCapture: frame)
             return
         }
         if type == .audio, let onAudioPCM {

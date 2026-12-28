@@ -33,8 +33,10 @@ mv "$stage/WebRTC" "$framework/Versions/A/WebRTC"
 chmod +x "$framework/Versions/A/WebRTC"
 swiftc -swift-version 5 -target arm64-apple-macosx14.0 -O -F "$rtc" -framework WebRTC \
   -Xlinker -rpath -Xlinker @executable_path/../Frameworks apps/mac-client/*.swift -o "$content/MacOS/LuXian"
-codesign --force --sign - --timestamp=none "$framework"
-codesign --force --sign - --timestamp=none "$app"
+SIGN_ID="${LUXIAN_SIGN_ID:--}"
+echo "Signing 璐线.app with identity: $SIGN_ID"
+codesign --force --sign "$SIGN_ID" --timestamp=none "$framework"
+codesign --force --sign "$SIGN_ID" --timestamp=none "$app"
 codesign --verify --deep --strict --verbose=2 "$app"
 ditto -c -k --keepParent --norsrc "$app" "$stage/LuXian-Mac-arm64.zip"
 

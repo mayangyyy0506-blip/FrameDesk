@@ -1193,6 +1193,7 @@ async function runSingleHandshake(s) {
     if (ev.track.kind === "video") {
       const v = document.getElementById("remoteVideo");
       v.srcObject = stream;
+      v.onloadedmetadata = () => { v.play().catch(() => {}); };
       v.play().catch(() => {});
     } else if (ev.track.kind === "audio") {
       const a = document.getElementById("remoteAudio");
@@ -1385,6 +1386,10 @@ function enterLive(s) {
   document.getElementById("connectOverlay").classList.add("hidden");
   document.getElementById("homeView").classList.add("hidden");
   document.getElementById("remoteView").classList.remove("hidden");
+  const rv = document.getElementById("remoteVideo");
+  if (rv && rv.srcObject) rv.play().catch(() => {});
+  const ra = document.getElementById("remoteAudio");
+  if (ra && ra.srcObject) ra.play().catch(() => {});
   resetViewport();
   setKeepAwake(true);
 
@@ -1719,7 +1724,7 @@ function sendMove(u, v) {
             longFired = true;
             haptic(18);
             showRipple(p0.x, p0.y);
-            sendClick(2, uv.u, uv.v);
+            sendClick(1, uv.u, uv.v);
           }
         }, 400);
       }
@@ -1843,11 +1848,11 @@ function sendMove(u, v) {
       mode = "idle";
     } else if (mode === "two" && e.touches.length === 0) {
       if (!twoZooming && twoMoved < 18 && elapsed < 260 && session.controlling) {
-        // Quick 2-finger tap = Right Click!
+        // Quick 2-finger tap = Right Click (protocol button 1)!
         const uv = session.touchMode === "touchpad" ? { u: vp.cursorU, v: vp.cursorV } : screenToRemoteUV(twoPrevMid.x, twoPrevMid.y);
         const pt = session.touchMode === "touchpad" ? remoteUVToScreen(uv.u, uv.v) : twoPrevMid;
         showRipple(pt.x, pt.y);
-        sendClick(2, uv.u, uv.v);
+        sendClick(1, uv.u, uv.v);
         haptic(14);
       }
       mode = "idle";
@@ -2204,8 +2209,8 @@ document.getElementById("shortcutBar").addEventListener("click", (e) => {
   if (btn.dataset.combo === "copy") sendChord(29, false, 46, false);       // Ctrl+C
   else if (btn.dataset.combo === "paste") sendChord(29, false, 47, false); // Ctrl+V
   else if (btn.dataset.combo === "alttab") sendChord(56, false, 15, false);// Alt+Tab
-  else if (btn.dataset.action === "rclick") sendClick(2, vp.cursorU, vp.cursorV);
-  else if (btn.dataset.action === "mclick") sendClick(1, vp.cursorU, vp.cursorV);
+  else if (btn.dataset.action === "rclick") sendClick(1, vp.cursorU, vp.cursorV);
+  else if (btn.dataset.action === "mclick") sendClick(2, vp.cursorU, vp.cursorV);
   else if (btn.dataset.action === "ime") openIME();
   else if (btn.dataset.action === "closebar") {
     releaseStickyMods();

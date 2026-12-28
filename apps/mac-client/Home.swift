@@ -1,4 +1,5 @@
 import SwiftUI
+import Combine
 import CoreImage.CIFilterBuiltins
 
 private struct QRCodeView: View {
@@ -191,6 +192,9 @@ private struct ConnectionForm: View {
     @State private var editingAddress = ""
     @State private var approveInput = true
     @State private var approveTrust = true
+    @State private var hasScreenRec = MacPermissions.hasScreenRecording
+    @State private var hasAccess = MacPermissions.hasAccessibility
+    private let permTimer = Timer.publish(every: 1.5, on: .main, in: .common).autoconnect()
 
     var body: some View {
         VStack(alignment:.leading,spacing:18) {
@@ -393,17 +397,35 @@ private struct ConnectionForm: View {
             }
             // macOS permission hints for being controlled
             HStack(spacing: 14) {
-                permBadge("屏幕录制", granted: MacPermissions.hasScreenRecording) {
+                permBadge("屏幕录制", granted: hasScreenRec) {
                     MacPermissions.requestScreenRecording()
                     MacPermissions.openScreenRecordingSettings()
                 }
-                permBadge("辅助功能（键鼠）", granted: MacPermissions.hasAccessibility) {
+                permBadge("辅助功能（键鼠）", granted: hasAccess) {
                     MacPermissions.openAccessibilitySettings()
                 }
                 Spacer()
                 Text(model.host.statusNote).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
             }
+            if !hasScreenRec || !hasAccess {
+                Text("提示：若系统设置里「璐线」开关已是蓝色但此处仍显示感叹号，请选中「璐线」点左下角「−」移除旧版签名记录，再点「+」重新添加本版「璐线」并开启开关即可永久生效。")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }.panel(18)
+        .onAppear { refreshPermissions() }
+        .onReceive(permTimer) { _ in
+            if !hasScreenRec || !hasAccess { refreshPermissions() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            refreshPermissions()
+        }
+    }
+
+    private func refreshPermissions() {
+        hasScreenRec = MacPermissions.hasScreenRecording
+        hasAccess = MacPermissions.hasAccessibility
     }
 
     private func permBadge(_ title: String, granted: Bool, action: @escaping () -> Void) -> some View {
