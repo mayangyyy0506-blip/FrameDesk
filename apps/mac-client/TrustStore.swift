@@ -33,14 +33,7 @@ final class TrustStore: ObservableObject {
 
     private let privateKey: Curve25519.Signing.PrivateKey
     private let fileURL: URL
-    private var tlsKeychain: SecKeychain?
-    private var tlsKeychainPath: String?
     var stateDirectory: URL { fileURL.deletingLastPathComponent() }
-
-    deinit {
-        tlsKeychain = nil
-        if let p = tlsKeychainPath { try? FileManager.default.removeItem(atPath: p) }
-    }
 
     init(directory: URL? = nil) {
         let dir: URL
@@ -212,57 +205,22 @@ final class TrustStore: ObservableObject {
             try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: p12URL.path)
         }
         guard let data = try? Data(contentsOf: p12URL) else { return nil }
-        // Import into a process-private ephemeral keychain with open process ACL so macOS
-        // login.keychain-db NEVER blocks TLS handshakes after rebuilds or re-signing!
-        if let old = tlsKeychainPath {
-            tlsKeychain = nil
-            try? FileManager.default.removeItem(atPath: old)
-            tlsKeychainPath = nil
+        // Pure in-memory import (kSecImportToMemoryOnly): never touches login.keychain-db,
+        // never creates a keychain file, never auto-locks, and never pops up password dialogs!
+        var items: CFArray?
+        var opts: [String: Any] = [
+            kSecImportExportPassphrase as String: pass
+        ]
+        if #available(macOS 15.0, *) {
+            opts[kSecImportToMemoryOnly as String] = true
         }
-        let tmpKCPath = NSTemporaryDirectory() + "luxian-tls-\(getpid())-\(UUID().uuidString.prefix(8)).keychain-db"
-        try? FileManager.default.removeItem(atPath: tmpKCPath)
-        var kc: SecKeychain?
-        let kcPass = "lx-\(UUID().uuidString)"
-        var secId: SecIdentity?
-        if SecKeychainCreate(tmpKCPath, UInt32(kcPass.utf8.count), kcPass, false, nil, &kc) == errSecSuccess,
-           let kc {
-            var access: SecAccess?
-            _ = SecAccessCreate("LuXianTLS" as CFString, nil, &access)
-            var kp = SecItemImportExportKeyParameters(
-                version: UInt32(SEC_KEY_IMPORT_EXPORT_PARAMS_VERSION),
-                flags: [],
-                passphrase: Unmanaged.passUnretained(pass as CFString),
-                alertTitle: nil,
-                alertPrompt: nil,
-                accessRef: access != nil ? Unmanaged.passUnretained(access!) : nil,
-                keyUsage: nil,
-                keyAttributes: nil
-            )
-            var fmt = SecExternalFormat.formatPKCS12
-            var itemType = SecExternalItemType.itemTypeAggregate
-            var outItems: CFArray?
-            if SecItemImport(data as CFData, "host-tls.p12" as CFString, &fmt, &itemType, [], &kp, kc, &outItems) == errSecSuccess,
-               let arr = outItems as? [Any],
-               let first = arr.first,
-               CFGetTypeID(first as CFTypeRef) == SecIdentityGetTypeID() {
-                secId = (first as! SecIdentity)
-                self.tlsKeychain = kc
-                self.tlsKeychainPath = tmpKCPath
-            } else {
-                try? FileManager.default.removeItem(atPath: tmpKCPath)
-            }
+        let status = SecPKCS12Import(data as CFData, opts as CFDictionary, &items)
+        guard status == errSecSuccess,
+              let arr = items as? [[String: Any]],
+              let rawId = arr.first?[kSecImportItemIdentity as String] else {
+            return nil
         }
-        if secId == nil {
-            var items: CFArray?
-            let status = SecPKCS12Import(data as CFData, [kSecImportExportPassphrase as String: pass] as CFDictionary, &items)
-            guard status == errSecSuccess,
-                  let arr = items as? [[String: Any]],
-                  let rawId = arr.first?[kSecImportItemIdentity as String] else {
-                return nil
-            }
-            secId = (rawId as! SecIdentity)
-        }
-        guard let finalId = secId else { return nil }
+        let finalId = rawId as! SecIdentity
         var certRef: SecCertificate?
         guard SecIdentityCopyCertificate(finalId, &certRef) == errSecSuccess,
               let cert = certRef,
