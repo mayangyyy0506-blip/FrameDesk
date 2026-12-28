@@ -17,8 +17,6 @@ struct Index {
   @State computers: SavedComputer[] = [];
   @State addrInput: string = '';
   @State codeInput: string = '';
-  @State relayInput: string = '';
-  @State roomInput: string = '';
   @State notice: string = '';
   @State noticeError: boolean = false;
   @State currentVersion: string = APP_NATIVE_VERSION;
@@ -121,55 +119,49 @@ struct Index {
       };
       const result: scanBarcode.ScanResult = await scanBarcode.startScanForResult(getContext(this), options);
       const parsed = DeviceStore.parseScannedQR(result.originalValue ?? '');
-      if (!parsed || !parsed.endpoint) {
+      if (!parsed || (!parsed.endpoint && !parsed.roomId)) {
         this.showNotice('未识别到有效的璐线二维码', true);
         return;
       }
-      this.addrInput = parsed.endpoint;
+      this.addrInput = parsed.endpoint || parsed.roomId;
       this.codeInput = parsed.code;
-      this.relayInput = parsed.relayUrl;
-      this.roomInput = parsed.roomId;
-      this.openRemote(parsed.endpoint, parsed.code, '', parsed.relayUrl, parsed.roomId, false);
+      this.openRemote(parsed.endpoint, parsed.code, '', '', parsed.relayUrl, parsed.roomId);
     } catch {
-      this.showNotice('已取消扫码，也可在下方手动输入电脑地址和控制码', false);
+      this.showNotice('已取消扫码，也可在下方输入电脑地址或设备号连接', false);
     }
   }
 
-  private connectManual(forceWAN: boolean): void {
-    const ep = DeviceStore.normalizeEndpoint(this.addrInput);
+  private connectManual(): void {
+    const rawAddr = this.addrInput.trim();
     const pin = this.codeInput.replace(/[\s-]/g, '').toLowerCase();
-    const relay = this.relayInput.trim();
-    const room = this.roomInput.trim();
-    if (forceWAN) {
-      if (!relay || !room) {
-        this.showNotice('外网 5G 直连需填写中继地址与电脑房间号', true);
-        return;
-      }
-      this.openRemote(ep, pin, '', relay, room, true);
-      return;
-    }
-    if (!ep) {
-      this.showNotice('请输入电脑局域网 IP 地址（例如 192.168.1.10）', true);
-      return;
-    }
-    if (!DeviceStore.isPrivateLANHost(ep)) {
-      this.showNotice('请输入局域网私网 IPv4 地址（192.168.x.x / 10.x.x.x / 172.16-31.x.x）', true);
+    if (!rawAddr) {
+      this.showNotice('请输入电脑局域网 IP（如 192.168.1.10）或 16 位跨网设备号', true);
       return;
     }
     if (pin.length > 0 && pin.length !== 20 && pin.length !== 64) {
       this.showNotice('控制码应为 20 位或 64 位字符', true);
       return;
     }
-    this.openRemote(ep, pin, '', relay, room, false);
+    if (DeviceStore.isRoomId(rawAddr)) {
+      const room = rawAddr.replace(/\s+/g, '').toLowerCase();
+      this.openRemote('', pin, '', '', '', room);
+      return;
+    }
+    const ep = DeviceStore.normalizeEndpoint(rawAddr);
+    if (!DeviceStore.isPrivateLANHost(ep)) {
+      this.showNotice('请输入局域网 IP（192.168.x.x / 10.x.x.x）或 16 位电脑设备号', true);
+      return;
+    }
+    this.openRemote(ep, pin, '', '', '', '');
   }
 
   private openRemote(
     endpoint: string,
     code: string,
     trustedPub: string,
+    name: string,
     relayUrl: string,
-    roomId: string,
-    preferWAN: boolean
+    roomId: string
   ): void {
     this.notice = '';
     router.pushUrl({
@@ -178,9 +170,9 @@ struct Index {
         endpoint: endpoint,
         code: code,
         trustedPub: trustedPub,
+        name: name,
         relayUrl: relayUrl,
-        roomId: roomId,
-        preferWAN: preferWAN
+        roomId: roomId
       }
     }).catch(() => {
       this.showNotice('无法打开远程控制页面', true);
@@ -201,7 +193,7 @@ struct Index {
   trustedCard() {
     Column({ space: 12 }) {
       Row() {
-        Text('已信任电脑（免码直连）')
+        Text('我的电脑（一键自动直连）')
           .fontSize(16)
           .fontWeight(FontWeight.Bold)
           .fontColor('#F8FAFC')
@@ -213,65 +205,51 @@ struct Index {
       .width('100%')
 
       if (this.computers.length === 0) {
-        Text('首次扫码或输入电脑 20 位控制码并批准后，电脑会自动保存在这里；若电脑已开启外网穿透，出门切 5G 也能一键直连。')
+        Text('首次扫码配对并批准后，电脑会自动保存在这里。无论你在家连 Wi-Fi 还是出门用 5G / 异地 Wi-Fi，点一下「连接」自动直达。')
           .fontSize(13)
           .lineHeight(20)
           .fontColor('#94A3B8')
           .width('100%')
       } else {
         ForEach(this.computers, (item: SavedComputer) => {
-          Column({ space: 8 }) {
-            Row({ space: 8 }) {
-              Column({ space: 3 }) {
-                Text(item.name || item.endpoint)
-                  .fontSize(14)
-                  .fontWeight(FontWeight.Bold)
-                  .fontColor('#FFFFFF')
-                  .maxLines(1)
-                  .textOverflow({ overflow: TextOverflow.Ellipsis })
-                Text(`${item.endpoint}${item.relayUrl ? ' · 支持5G穿透' : ''}`)
-                  .fontSize(11)
-                  .fontColor('#94A3B8')
-                  .maxLines(1)
-              }
-              .alignItems(HorizontalAlign.Start)
-              .layoutWeight(1)
-
-              Button('局域网直连')
-                .height(36)
-                .fontSize(12.5)
+          Row({ space: 10 }) {
+            Column({ space: 3 }) {
+              Text(item.name || item.endpoint || item.roomId)
+                .fontSize(15)
                 .fontWeight(FontWeight.Bold)
-                .backgroundColor('#2B63EB')
                 .fontColor('#FFFFFF')
-                .borderRadius(10)
-                .onClick(() => this.openRemote(item.endpoint, '', item.pubKey, item.relayUrl, item.roomId, false))
-
-              Button('删')
-                .height(36)
-                .fontSize(12)
-                .backgroundColor('#33DC2626')
-                .fontColor('#FCA5A5')
-                .borderRadius(10)
-                .onClick(() => this.removeComputer(item.pubKey))
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+              Text('Wi-Fi / 5G 自动切换 · 免码直连')
+                .fontSize(11.5)
+                .fontColor('#94A3B8')
+                .maxLines(1)
             }
-            .width('100%')
+            .alignItems(HorizontalAlign.Start)
+            .layoutWeight(1)
 
-            if (item.relayUrl.length > 0 && item.roomId.length > 0) {
-              Button('🌐 5G / 跨网直连家里电脑')
-                .width('100%')
-                .height(36)
-                .fontSize(12.5)
-                .fontWeight(FontWeight.Bold)
-                .backgroundColor('#1E3A8A')
-                .fontColor('#DBEAFE')
-                .borderRadius(9)
-                .onClick(() => this.openRemote(item.endpoint, '', item.pubKey, item.relayUrl, item.roomId, true))
-            }
+            Button('连接')
+              .height(38)
+              .padding({ left: 18, right: 18 })
+              .fontSize(13.5)
+              .fontWeight(FontWeight.Bold)
+              .backgroundColor('#2B63EB')
+              .fontColor('#FFFFFF')
+              .borderRadius(10)
+              .onClick(() => this.openRemote(item.endpoint, '', item.pubKey, item.name, item.relayUrl, item.roomId))
+
+            Button('删')
+              .height(38)
+              .fontSize(12)
+              .backgroundColor('#33DC2626')
+              .fontColor('#FCA5A5')
+              .borderRadius(10)
+              .onClick(() => this.removeComputer(item.pubKey))
           }
           .width('100%')
-          .padding(12)
+          .padding(13)
           .backgroundColor('#18243E')
-          .borderRadius(13)
+          .borderRadius(14)
         }, (item: SavedComputer) => item.pubKey)
       }
     }
@@ -285,13 +263,13 @@ struct Index {
   @Builder
   connectCard() {
     Column({ space: 10 }) {
-      Text('连接电脑（Windows / Mac）')
+      Text('添加新电脑（Windows / Mac）')
         .fontSize(16)
         .fontWeight(FontWeight.Bold)
         .fontColor('#F8FAFC')
         .width('100%')
 
-      Button('📷 扫码直连电脑（推荐）')
+      Button('📷 扫码连接电脑（推荐）')
         .width('100%')
         .height(48)
         .fontSize(15)
@@ -301,7 +279,7 @@ struct Index {
         .borderRadius(13)
         .onClick(() => this.scanQRCode())
 
-      TextInput({ placeholder: '局域网地址，例如 192.168.1.10', text: this.addrInput })
+      TextInput({ placeholder: '电脑局域网 IP 或 16 位跨网设备号', text: this.addrInput })
         .height(42)
         .backgroundColor('#090F1C')
         .fontColor('#FFFFFF')
@@ -317,46 +295,15 @@ struct Index {
         .borderRadius(11)
         .onChange((val: string) => { this.codeInput = val; })
 
-      TextInput({ placeholder: '可选：5G 外网中继地址 (https://xxx.workers.dev)', text: this.relayInput })
-        .height(40)
-        .fontSize(12.5)
-        .backgroundColor('#090F1C')
+      Button('连接电脑（自动识别局域网 / 5G）')
+        .width('100%')
+        .height(46)
+        .fontSize(14.5)
+        .fontWeight(FontWeight.Bold)
+        .backgroundColor('#1D4ED8')
         .fontColor('#FFFFFF')
-        .placeholderColor('#64748B')
-        .borderRadius(10)
-        .onChange((val: string) => { this.relayInput = val; })
-
-      TextInput({ placeholder: '可选：电脑房间号（16 位字符）', text: this.roomInput })
-        .height(40)
-        .fontSize(12.5)
-        .backgroundColor('#090F1C')
-        .fontColor('#FFFFFF')
-        .placeholderColor('#64748B')
-        .borderRadius(10)
-        .onChange((val: string) => { this.roomInput = val; })
-
-      Row({ space: 8 }) {
-        Button('局域网连接')
-          .layoutWeight(1)
-          .height(44)
-          .fontSize(14)
-          .fontWeight(FontWeight.Bold)
-          .backgroundColor('#1D4ED8')
-          .fontColor('#FFFFFF')
-          .borderRadius(12)
-          .onClick(() => this.connectManual(false))
-
-        Button('5G 跨网连接')
-          .layoutWeight(1)
-          .height(44)
-          .fontSize(14)
-          .fontWeight(FontWeight.Bold)
-          .backgroundColor('#1E3A8A')
-          .fontColor('#DBEAFE')
-          .borderRadius(12)
-          .onClick(() => this.connectManual(true))
-      }
-      .width('100%')
+        .borderRadius(12)
+        .onClick(() => this.connectManual())
 
       if (this.notice.length > 0) {
         Text(this.notice)
@@ -390,7 +337,7 @@ struct Index {
               .fontSize(this.isUnfoldedLayout() ? 22 : 19)
               .fontWeight(FontWeight.Bold)
               .fontColor('#FFFFFF')
-            Text(`v${this.currentVersion} · 华为 Pura Max 专属适配`)
+            Text(`v${this.currentVersion} · 任意网络一键直连`)
               .fontSize(11.5)
               .fontColor('#94A3B8')
           }
@@ -465,12 +412,12 @@ struct Index {
         }
 
         Column({ space: 6 }) {
-          Text('纯手指手势（三层物理防误触）')
+          Text('纯手指手势与全自动网络切换')
             .fontSize(14)
             .fontWeight(FontWeight.Bold)
             .fontColor('#E2E8F0')
             .width('100%')
-          Text('• 单指（默认指哪点哪）：轻点左键、按住拖动、长按右键\n• 双指专属：双指轻点右键、双指滑动鼠标滚轮（绝不误放大）\n• 三指专属：三指张合无级放大 1.0×~4.0×、三指拖动平移视野\n• 右滑退出控屏时电脑瞬间恢复亮屏；悬浮球仅停靠左右安全区且支持震动开关')
+          Text('• 全网络自适应：同 Wi-Fi 秒走局域网高清直连，切 5G 或异地 Wi-Fi 自动跨网穿透，点一个「连接」搞定\n• 单指（默认指哪点哪）：轻点左键、按住拖动、长按右键\n• 双指专属：双指轻点右键、双指滑动滚轮（绝不误放大）\n• 三指专属：三指张合无级放大 1.0×~4.0×、三指拖动平移视野\n• 右滑退出控屏时电脑瞬间恢复亮屏；悬浮球仅停靠左右安全区')
             .fontSize(12)
             .lineHeight(20)
             .fontColor('#94A3B8')

@@ -2,6 +2,7 @@ import Foundation
 import ScreenCaptureKit
 import CoreMedia
 import AVFoundation
+import QuartzCore
 import WebRTC
 
 /// Captures the Mac's primary display (and optional 48kHz stereo system audio)
@@ -18,6 +19,12 @@ final class MacCapture: NSObject, SCStreamOutput, SCStreamDelegate {
     private var captureAudio: Bool
     private var showsCursor = true
     private var pcmCarry = Data()
+    private var lastPixelBuffer: CVPixelBuffer?
+    private var lastFrameAt: Double = 0
+    private var startedAt: Double = 0
+    private var receivedFrameCount: Int = 0
+    private var watchdogFired = false
+    private var keepaliveTimer: DispatchSourceTimer?
     var excludedWindowNumbers: (() -> Set<CGWindowID>)?
     var onAudioPCM: ((Data) -> Void)?
     var onInfo: ((String) -> Void)?
@@ -34,6 +41,13 @@ final class MacCapture: NSObject, SCStreamOutput, SCStreamDelegate {
 
     func start(retriesLeft: Int = 2) {
         stopped = false
+        videoQueue.async { [weak self] in
+            guard let self else { return }
+            self.startedAt = CACurrentMediaTime()
+            self.receivedFrameCount = 0
+            self.watchdogFired = false
+            self.startKeepaliveTimer()
+        }
         SCShareableContent.getExcludingDesktopWindows(false, onScreenWindowsOnly: false) { [weak self] content, error in
             guard let self, !self.stopped else { return }
             if let error {
@@ -43,7 +57,7 @@ final class MacCapture: NSObject, SCStreamOutput, SCStreamDelegate {
                     }
                     return
                 }
-                self.onError?("无法获取 Mac 屏幕（请检查屏幕录制权限）：\(error.localizedDescription)")
+                self.onError?("无法获取 Mac 屏幕（请检查系统设置→屏幕录制权限）：\(error.localizedDescription)")
                 return
             }
             guard let content else {
@@ -85,6 +99,47 @@ final class MacCapture: NSObject, SCStreamOutput, SCStreamDelegate {
                 self.onError?("配置 Mac 屏幕采集失败：\(error.localizedDescription)")
             }
         }
+    }
+
+    func pushLatestFrameNow() {
+        videoQueue.async { [weak self] in
+            guard let self, !self.stopped, let buf = self.lastPixelBuffer else { return }
+            self.emitPixelBuffer(buf)
+        }
+    }
+
+    private func startKeepaliveTimer() {
+        keepaliveTimer?.cancel()
+        let timer = DispatchSource.makeTimerSource(queue: videoQueue)
+        timer.schedule(deadline: .now() + 0.25, repeating: 0.25)
+        timer.setEventHandler { [weak self] in
+            guard let self, !self.stopped else { return }
+            let now = CACurrentMediaTime()
+            if let buf = self.lastPixelBuffer {
+                // Re-push static desktop frames frequently during initial 8s connect ramp,
+                // then periodically so late ICE/DTLS receivers or static screens never stay black.
+                let interval = (now - self.startedAt) < 8.0 ? 0.22 : 0.75
+                if now - self.lastFrameAt >= interval {
+                    self.emitPixelBuffer(buf)
+                }
+            } else if !self.watchdogFired && self.startedAt > 0 && (now - self.startedAt) >= 3.5 {
+                self.watchdogFired = true
+                if !MacPermissions.hasScreenRecording {
+                    self.onError?("Mac 尚未获得屏幕录制权限：请打开系统设置→屏幕录制，选中旧「璐线」点「−」删除，再点「+」重新添加本版「璐线」并开启开关。")
+                }
+            }
+        }
+        timer.resume()
+        keepaliveTimer = timer
+    }
+
+    private func emitPixelBuffer(_ pixelBuffer: CVPixelBuffer) {
+        let rtcBuffer = RTCCVPixelBuffer(pixelBuffer: pixelBuffer)
+        let now = CACurrentMediaTime()
+        lastFrameAt = now
+        let timeNs = Int64(now * 1_000_000_000)
+        let frame = RTCVideoFrame(buffer: rtcBuffer, rotation: ._0, timeStampNs: timeNs)
+        videoSource.capturer(dummyCapturer, didCapture: frame)
     }
 
     func refreshExclusions() {
@@ -130,6 +185,11 @@ final class MacCapture: NSObject, SCStreamOutput, SCStreamDelegate {
 
     func stop() {
         stopped = true
+        videoQueue.async { [weak self] in
+            self?.keepaliveTimer?.cancel()
+            self?.keepaliveTimer = nil
+            self?.lastPixelBuffer = nil
+        }
         let s = stream
         stream = nil
         s?.stopCapture(completionHandler: nil)
@@ -137,8 +197,17 @@ final class MacCapture: NSObject, SCStreamOutput, SCStreamDelegate {
 
     private func findExcludedWindows(in content: SCShareableContent) -> [SCWindow] {
         let ids = excludedWindowNumbers?() ?? []
-        guard !ids.isEmpty else { return [] }
-        return content.windows.filter { ids.contains($0.windowID) }
+        let myPID = getpid()
+        let saverLayer = Int(CGWindowLevelForKey(.screenSaverWindow))
+        return content.windows.filter { w in
+            if ids.contains(w.windowID) { return true }
+            if w.owningApplication?.processID == myPID {
+                if w.title == "LuXianPrivacyCurtain" || Int(w.windowLayer) >= saverLayer {
+                    return true
+                }
+            }
+            return false
+        }
     }
 
     private func makeConfig(display: SCDisplay, quality: Quality, showsCursor: Bool) -> SCStreamConfiguration {
@@ -152,6 +221,7 @@ final class MacCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         let h = max(64, Int((srcH * scale).rounded()) & ~1)
         cfg.width = w
         cfg.height = h
+        cfg.scalesToFit = true
         cfg.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
         cfg.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(max(1, quality.FPS)))
         cfg.queueDepth = 3
@@ -168,12 +238,12 @@ final class MacCapture: NSObject, SCStreamOutput, SCStreamDelegate {
     func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
         guard sampleBuffer.isValid else { return }
         if type == .screen {
-            guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
-            let rtcBuffer = RTCCVPixelBuffer(pixelBuffer: pixelBuffer)
-            let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
-            let timeNs = Int64(CMTimeGetSeconds(pts) * 1_000_000_000)
-            let frame = RTCVideoFrame(buffer: rtcBuffer, rotation: ._0, timeStampNs: timeNs)
-            videoSource.capturer(dummyCapturer, didCapture: frame)
+            guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer),
+                  CVPixelBufferGetWidth(pixelBuffer) > 0,
+                  CVPixelBufferGetHeight(pixelBuffer) > 0 else { return }
+            lastPixelBuffer = pixelBuffer
+            receivedFrameCount += 1
+            emitPixelBuffer(pixelBuffer)
             return
         }
         if type == .audio, let onAudioPCM {

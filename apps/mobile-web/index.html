@@ -194,6 +194,17 @@ body.posture-folded .brand h1{font-size:18px}
   max-width:86vw;text-align:center;pointer-events:none;opacity:0;transition:opacity .2s;
 }
 #remoteToast.show{opacity:1}
+#videoWaitOverlay{
+  position:fixed;inset:0;z-index:20;display:flex;flex-direction:column;
+  align-items:center;justify-content:center;gap:12px;padding:24px;text-align:center;
+  background:rgba(4,8,18,.82);pointer-events:auto;
+}
+#videoWaitOverlay .vw-msg{font-size:14px;font-weight:600;color:#e2e8f0;max-width:340px;line-height:1.55}
+#videoWaitOverlay .vw-sub{font-size:12px;color:#94a3b8;max-width:340px;line-height:1.5}
+#videoWaitOverlay .vw-btn{
+  padding:9px 18px;border-radius:10px;border:none;background:#2b63eb;color:#fff;
+  font-size:13px;font-weight:700;cursor:pointer;
+}
 
 /* ===== Floating Edge-Docking Orb (Left/Right Safe Edges Only, Never Unresponsive!) ===== */
 #floatingOrb{
@@ -385,6 +396,12 @@ body.posture-folded #orbPanel{padding:12px;border-radius:16px}
   <!-- Zoom reset HUD -->
   <div id="zoomHud" class="hidden"><span id="zoomHudText">1.5×</span><span style="color:#60a5fa">点击复原 1×</span></div>
   <div id="remoteToast"></div>
+  <div id="videoWaitOverlay" class="hidden">
+    <div class="spinner" style="margin:0"></div>
+    <div id="videoWaitMsg" class="vw-msg">正在接收电脑首帧画面…</div>
+    <div id="videoWaitSub" class="vw-sub">已建立加密通道，请稍候</div>
+    <button id="videoWaitRetry" class="vw-btn hidden">刷新画面</button>
+  </div>
 
   <!-- Floating Edge-Docking Orb -->
   <div id="floatingOrb" title="璐线菜单">
@@ -766,25 +783,37 @@ const LuXianCrypto = (() => {
  * ==========================================================================*/
 const STORE_KEY = "luxian_mobile_state_v1";
 function loadStore() {
+  let nativeSeedHex = "";
+  try {
+    if (window.LuXianHarmony && typeof window.LuXianHarmony.getSeedHex === "function") {
+      const s = String(window.LuXianHarmony.getSeedHex() || "").trim().toLowerCase();
+      if (/^[0-9a-f]{64}$/.test(s)) nativeSeedHex = s;
+    }
+  } catch {}
   try {
     const raw = localStorage.getItem(STORE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw);
-      const seed = LuXianCrypto.fromHex(parsed.seedHex);
+      const effectiveHex = nativeSeedHex || parsed.seedHex;
+      const seed = LuXianCrypto.fromHex(effectiveHex);
       if (seed && seed.length === 32) {
         const pub = LuXianCrypto.toHex(LuXianCrypto.publicKeyFromSeed(seed));
-        return {
-          seedHex: parsed.seedHex,
+        const st = {
+          seedHex: effectiveHex,
           pubHex: pub,
           deviceID: LuXianCrypto.fingerprint(pub),
           deviceName: parsed.deviceName || "华为 Pura Max",
           hapticEnabled: parsed.hapticEnabled !== false,
           devices: Array.isArray(parsed.devices) ? parsed.devices : []
         };
+        if (!nativeSeedHex && window.LuXianHarmony && typeof window.LuXianHarmony.saveSeedHex === "function") {
+          try { window.LuXianHarmony.saveSeedHex(effectiveHex); } catch {}
+        }
+        return st;
       }
     }
   } catch {}
-  const seed = LuXianCrypto.randomSeed();
+  const seed = nativeSeedHex ? LuXianCrypto.fromHex(nativeSeedHex) : LuXianCrypto.randomSeed();
   const seedHex = LuXianCrypto.toHex(seed);
   const pubHex = LuXianCrypto.toHex(LuXianCrypto.publicKeyFromSeed(seed));
   const st = {
@@ -796,6 +825,9 @@ function loadStore() {
     devices: []
   };
   saveStore(st);
+  if (!nativeSeedHex && window.LuXianHarmony && typeof window.LuXianHarmony.saveSeedHex === "function") {
+    try { window.LuXianHarmony.saveSeedHex(seedHex); } catch {}
+  }
   return st;
 }
 function saveStore(st) {
@@ -896,13 +928,13 @@ window.addEventListener("resize", () => updatePosture());
 if (window.visualViewport) window.visualViewport.addEventListener("resize", () => updatePosture());
 
 function nativeScreenQuality(fps = 60, matchPortrait = false, isWAN = false) {
-  // Huawei Pura Max / foldable ultra-sharp physical pixel calculation (minimum 1920-2120px long edge so text is razor-sharp)
+  // Huawei Pura Max / foldable razor-sharp resolution capped safely within H.264 Level 5.0 hardware decode limits
   const dpr = Math.max(2, Math.min(window.devicePixelRatio || 3, 3.5));
   const rawLong = Math.round(Math.max(posture.width, posture.height) * dpr);
   const rawShort = Math.round(Math.min(posture.width, posture.height) * dpr);
   let longEdge = rawLong;
   let shortEdge = rawShort;
-  const minLong = posture.mode === "unfolded" ? 2120 : 1920;
+  const minLong = posture.mode === "unfolded" ? 2048 : 1920;
   if (longEdge < minLong) {
     const s = minLong / Math.max(1, longEdge);
     longEdge = Math.round(longEdge * s);
@@ -914,11 +946,17 @@ function nativeScreenQuality(fps = 60, matchPortrait = false, isWAN = false) {
     longEdge = Math.round(longEdge * s);
     shortEdge = Math.round(shortEdge * s);
   }
+  const maxPixels = isWAN ? (1920 * 1200) : (2560 * 1440);
+  if (longEdge * shortEdge > maxPixels) {
+    const s = Math.sqrt(maxPixels / (longEdge * shortEdge));
+    longEdge = Math.round(longEdge * s);
+    shortEdge = Math.round(shortEdge * s);
+  }
   let w = (matchPortrait && !posture.landscape) ? shortEdge : longEdge;
   let h = (matchPortrait && !posture.landscape) ? longEdge : shortEdge;
   w = Math.max(1080, w & ~1);
   h = Math.max(720, h & ~1);
-  let kbps = isWAN ? (fps >= 100 ? 16000 : 12000) : (fps >= 100 ? 40000 : 32000);
+  let kbps = isWAN ? (fps >= 100 ? 14000 : 10000) : (fps >= 100 ? 36000 : 26000);
   return { Width: w, Height: h, FPS: fps, Kbps: kbps };
 }
 
@@ -1077,8 +1115,28 @@ function normalizeEndpoint(raw) {
   if (!s) s = location.host;
   s = s.replace(/^https?:\/\//i, "").replace(/\/.*$/, "");
   if (s.includes("#")) s = s.split("#")[0].trim();
-  if (!s.includes(":")) s += ":47988";
+  if (s && !s.includes(":")) s += ":47988";
   return s;
+}
+
+function isUsableLANEndpoint(ep) {
+  const clean = normalizeEndpoint(ep || "");
+  const host = clean.split(":")[0].toLowerCase();
+  if (!host || host === "luxian.local" || host === "localhost") return false;
+  if (host === "127.0.0.1") return true;
+  const parts = host.split(".").map(Number);
+  if (parts.length !== 4 || parts.some(n => Number.isNaN(n) || n < 0 || n > 255)) return false;
+  return parts[0] === 10 || (parts[0] === 192 && parts[1] === 168) || (parts[0] === 172 && parts[1] >= 16 && parts[1] <= 31);
+}
+
+function deriveRoomId(target) {
+  if (!target) return "";
+  if (target.roomId) return String(target.roomId).replace(/\s+/g, "").toLowerCase();
+  if (target.deviceID) return String(target.deviceID).replace(/\s+/g, "").toLowerCase();
+  if (target.pubKey && target.pubKey.length === 64) {
+    return LuXianCrypto.fingerprint(target.pubKey).replace(/\s+/g, "").toLowerCase();
+  }
+  return "";
 }
 
 function detectWANPageContext() {
@@ -1099,18 +1157,242 @@ function buildBaseUrl(target) {
   return "https://" + ep;
 }
 
-async function postJSON(url, body, signal) {
-  const res = await fetch(url, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-    cache: "no-store",
-    signal
-  });
-  let data = null;
-  try { data = await res.json(); } catch {}
-  return { status: res.status, data };
+async function postJSON(url, body, signal, timeoutMs = 0) {
+  let timer = null;
+  let ctrl = null;
+  let effSignal = signal;
+  if (timeoutMs > 0) {
+    ctrl = new AbortController();
+    if (signal) {
+      if (signal.aborted) ctrl.abort();
+      else signal.addEventListener("abort", () => ctrl.abort(), { once: true });
+    }
+    timer = setTimeout(() => ctrl.abort(), timeoutMs);
+    effSignal = ctrl.signal;
+  }
+  try {
+    const res = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+      cache: "no-store",
+      signal: effSignal
+    });
+    let data = null;
+    try { data = await res.json(); } catch {}
+    return { status: res.status, data };
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
+
+/* Zero-Config Built-in MQTT 3.1.1 over WSS Signaling Client (EMQX primary + HiveMQ fallback) */
+const LuXianMQTT = (() => {
+  const BROKERS = [
+    "wss://broker.emqx.io:8084/mqtt",
+    "wss://broker.hivemq.com:8884/mqtt"
+  ];
+  const enc = new TextEncoder();
+  const dec = new TextDecoder();
+
+  function encRemLen(n) {
+    const out = [];
+    do {
+      let b = n & 0x7f;
+      n >>= 7;
+      if (n > 0) b |= 0x80;
+      out.push(b);
+    } while (n > 0);
+    return new Uint8Array(out);
+  }
+  function encStr(s) {
+    const b = enc.encode(s);
+    const out = new Uint8Array(2 + b.length);
+    out[0] = (b.length >> 8) & 0xff;
+    out[1] = b.length & 0xff;
+    out.set(b, 2);
+    return out;
+  }
+  function cat(...parts) {
+    let n = 0; for (const p of parts) n += p.length;
+    const out = new Uint8Array(n);
+    let o = 0; for (const p of parts) { out.set(p, o); o += p.length; }
+    return out;
+  }
+  function pktConnect(cid) {
+    const body = cat(encStr("MQTT"), new Uint8Array([4, 2, 0, 30]), encStr(cid));
+    return cat(new Uint8Array([0x10]), encRemLen(body.length), body);
+  }
+  function pktSub(pid, topic) {
+    const body = cat(new Uint8Array([(pid >> 8) & 0xff, pid & 0xff]), encStr(topic), new Uint8Array([0]));
+    return cat(new Uint8Array([0x82]), encRemLen(body.length), body);
+  }
+  function pktPub(topic, text) {
+    const body = cat(encStr(topic), enc.encode(text));
+    return cat(new Uint8Array([0x30]), encRemLen(body.length), body);
+  }
+  function popPkt(buf) {
+    if (buf.length < 2) return null;
+    const type = buf[0] >> 4;
+    let mult = 1, rem = 0, idx = 1;
+    while (true) {
+      if (idx >= buf.length) return null;
+      const b = buf[idx++];
+      rem += (b & 0x7f) * mult;
+      if ((b & 0x80) === 0) break;
+      mult *= 128;
+      if (idx > 4) return null;
+    }
+    if (buf.length < idx + rem) return null;
+    return { type, payload: buf.subarray(idx, idx + rem), rest: buf.subarray(idx + rem) };
+  }
+  function decPub(payload) {
+    if (payload.length < 2) return null;
+    const tLen = (payload[0] << 8) | payload[1];
+    if (payload.length < 2 + tLen) return null;
+    return {
+      topic: dec.decode(payload.subarray(2, 2 + tLen)),
+      text: dec.decode(payload.subarray(2 + tLen))
+    };
+  }
+
+  class Client {
+    constructor(roomId) {
+      this.roomId = roomId.toLowerCase();
+      this.ws = null;
+      this.rx = new Uint8Array(0);
+      this.pending = new Map();
+      this.pid = 1;
+      this.connected = false;
+      this.closed = false;
+    }
+    async connect(signal) {
+      if (this.connected && this.ws && this.ws.readyState === WebSocket.OPEN) return;
+      let lastErr = new Error("无法连接跨网穿透通道");
+      for (const url of BROKERS) {
+        if (signal && signal.aborted) throw new Error("已取消连接");
+        try {
+          await this._openOne(url, signal);
+          return;
+        } catch (e) {
+          lastErr = e;
+        }
+      }
+      throw lastErr;
+    }
+    _openOne(url, signal) {
+      return new Promise((resolve, reject) => {
+        const ws = new WebSocket(url, ["mqtt"]);
+        ws.binaryType = "arraybuffer";
+        this.ws = ws;
+        this.rx = new Uint8Array(0);
+        let settled = false;
+        const done = (ok, err) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          if (ok) resolve();
+          else { try { ws.close(); } catch {} reject(err); }
+        };
+        const timer = setTimeout(() => done(false, new Error("跨网信令握手超时")), 6500);
+        if (signal) {
+          signal.addEventListener("abort", () => done(false, new Error("已取消连接")), { once: true });
+        }
+        ws.onopen = () => {
+          const rnd = LuXianCrypto.toHex(LuXianCrypto.randomSeed().subarray(0, 6));
+          ws.send(pktConnect("lxp_" + rnd));
+        };
+        ws.onerror = () => done(false, new Error("跨网信令通道不可达"));
+        ws.onclose = () => {
+          this.connected = false;
+          done(false, new Error("跨网信令通道已关闭"));
+          for (const [, p] of this.pending) p.reject(new Error("跨网信令通道中断"));
+          this.pending.clear();
+        };
+        ws.onmessage = (ev) => {
+          const chunk = new Uint8Array(ev.data);
+          this.rx = cat(this.rx, chunk);
+          while (true) {
+            const p = popPkt(this.rx);
+            if (!p) break;
+            this.rx = p.rest;
+            if (p.type === 2) {
+              if (p.payload.length >= 2 && p.payload[1] === 0) {
+                this.connected = true;
+                done(true);
+              } else {
+                done(false, new Error("跨网信令拒绝连接"));
+              }
+            } else if (p.type === 3) {
+              const pub = decPub(p.payload);
+              if (!pub) continue;
+              try {
+                const msg = JSON.parse(pub.text);
+                const waiter = this.pending.get(msg.id);
+                if (waiter) {
+                  this.pending.delete(msg.id);
+                  clearTimeout(waiter.timer);
+                  let parsed = null;
+                  try { parsed = JSON.parse(msg.body || "{}"); } catch {}
+                  waiter.resolve({ status: msg.status || 200, data: parsed });
+                }
+              } catch {}
+            }
+          }
+        };
+      });
+    }
+    async post(path, body, signal, timeoutMs = 15000) {
+      await this.connect(signal);
+      const reqId = LuXianCrypto.toHex(LuXianCrypto.randomSeed().subarray(0, 8));
+      const resTopic = `luxian/v1/${this.roomId}/res/${reqId}`;
+      const reqTopic = `luxian/v1/${this.roomId}/req`;
+      const pid = (this.pid++ & 0x7fff) || 1;
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+          this.pending.delete(reqId);
+          reject(new Error(path === "/challenge" ? "电脑当前不在线或尚未启动璐线" : "等待电脑批准或响应超时"));
+        }, timeoutMs);
+        if (signal) {
+          signal.addEventListener("abort", () => {
+            clearTimeout(timer);
+            this.pending.delete(reqId);
+            reject(new Error("已取消连接"));
+          }, { once: true });
+        }
+        this.pending.set(reqId, { resolve, reject, timer });
+        try {
+          this.ws.send(pktSub(pid, resTopic));
+          const envelope = JSON.stringify({ id: reqId, path, body: JSON.stringify(body || {}) });
+          setTimeout(() => {
+            if (this.ws && this.ws.readyState === WebSocket.OPEN && this.pending.has(reqId)) {
+              this.ws.send(pktPub(reqTopic, envelope));
+            }
+          }, 90);
+        } catch (e) {
+          clearTimeout(timer);
+          this.pending.delete(reqId);
+          reject(e);
+        }
+      });
+    }
+    fireAndForget(path, body) {
+      if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+      try {
+        const reqId = LuXianCrypto.toHex(LuXianCrypto.randomSeed().subarray(0, 6));
+        const envelope = JSON.stringify({ id: reqId, path, body: JSON.stringify(body || {}) });
+        this.ws.send(pktPub(`luxian/v1/${this.roomId}/req`, envelope));
+      } catch {}
+    }
+    close() {
+      this.closed = true;
+      this.connected = false;
+      try { if (this.ws) this.ws.close(); } catch {}
+      this.ws = null;
+    }
+  }
+  return { Client };
+})();
 
 function sendImmediateBye(s) {
   if (!s) return;
@@ -1120,14 +1402,18 @@ function sendImmediateBye(s) {
     }
   } catch {}
   try {
-    const base = s.activeBase != null ? s.activeBase : buildBaseUrl(s.target);
-    const payload = JSON.stringify({ DevicePub: store.pubHex });
-    fetch(base + "/bye", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: payload,
-      keepalive: true
-    }).catch(() => {});
+    const payloadObj = { DevicePub: store.pubHex };
+    if (s.routeMode === "wan-mqtt" && s.mqtt) {
+      s.mqtt.fireAndForget("/bye", payloadObj);
+    } else {
+      const base = s.activeBase != null ? s.activeBase : buildBaseUrl(s.target);
+      fetch(base + "/bye", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payloadObj),
+        keepalive: true
+      }).catch(() => {});
+    }
   } catch {}
 }
 
@@ -1143,12 +1429,18 @@ function startSession(target, isSilentReconnect = false) {
     t.relayUrl = t.relayUrl || wanPageCtx.relayUrl;
     t.roomId = t.roomId || wanPageCtx.roomId;
   }
+  t.roomId = deriveRoomId(t);
   lastTarget = t;
 
   const ctrl = new AbortController();
   const s = {
     target: t,
     activeBase: buildBaseUrl(t),
+    routeMode: "lan", // "lan" | "wan-http" | "wan-mqtt"
+    mqtt: null,
+    videoStream: null,
+    videoCheckTimer: null,
+    keyframeTimers: [],
     ctrl,
     pc: null,
     dc: null,
@@ -1163,8 +1455,8 @@ function startSession(target, isSilentReconnect = false) {
     privacyActive: true,
     fillMode: false,
     touchMode: "direct", // Default to Direct-Touch ("指哪点哪") per user preference!
-    peerName: t.name || t.endpoint || t.roomId,
-    quality: nativeScreenQuality(60, false, !!t.isWAN),
+    peerName: t.name || t.endpoint || t.roomId || "远程电脑",
+    quality: nativeScreenQuality(60, false, false),
     seq: 0,
     pingSentAt: {},
     rttMs: 0,
@@ -1178,20 +1470,20 @@ function startSession(target, isSilentReconnect = false) {
   session = s;
 
   if (!isSilentReconnect) {
-    document.getElementById("connTitle").textContent = t.trusted ? ("正在免码直连 " + s.peerName + "…") : "正在加密连接电脑…";
-    document.getElementById("connSub").textContent = t.isWAN ? ("外网 5G 穿透 · 房间 " + t.roomId) : ("局域网 " + t.endpoint);
+    document.getElementById("connTitle").textContent = t.trusted ? ("正在直连 " + s.peerName + "…") : "正在加密连接电脑…";
+    document.getElementById("connSub").textContent = "自动选择最快线路（局域网 / 5G 跨网自适应）";
     document.getElementById("connDigits").classList.add("hidden");
     document.getElementById("connHint").textContent = t.trusted ? "已信任设备，正在建立高清低延迟通道…" : "首次配对需在电脑端核对 4 组确认码";
     document.getElementById("connectOverlay").classList.remove("hidden");
   } else {
-    showToast("网络恢复，正在静默重连 " + s.peerName + "…");
+    showToast("网络恢复，正在自动选择最快线路重连 " + s.peerName + "…");
   }
 
   runHandshakeWithRetry(s, isSilentReconnect);
 }
 
 async function runHandshakeWithRetry(s, isSilentReconnect) {
-  const maxAttempts = 3;
+  const maxAttempts = 2;
   let lastErr = "无法连接电脑，请确认电脑端璐线已开启";
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     if (s.ended || s !== session) return;
@@ -1202,7 +1494,7 @@ async function runHandshakeWithRetry(s, isSilentReconnect) {
       lastErr = err && err.message ? err.message : String(err);
       const fatal = err && err.fatal;
       if (fatal || s.ended || s !== session || attempt >= maxAttempts) break;
-      await new Promise(r => setTimeout(r, attempt * 350));
+      await new Promise(r => setTimeout(r, 450));
     }
   }
   if (s.ended || s !== session) return;
@@ -1210,14 +1502,64 @@ async function runHandshakeWithRetry(s, isSilentReconnect) {
   finishSession(s, lastErr, !shouldAutoRetry);
 }
 
-async function runSingleHandshake(s) {
-  const base = buildBaseUrl(s.target);
-  s.activeBase = base;
+async function transportPost(s, path, body, timeoutMs) {
+  if (s.routeMode === "wan-mqtt") {
+    return await s.mqtt.post(path, body, s.ctrl.signal, timeoutMs || (path === "/pair" ? 55000 : 12000));
+  }
+  return await postJSON(s.activeBase + path, body, s.ctrl.signal, timeoutMs || 0);
+}
 
-  // Step 1: POST /challenge FIRST so we verify host identity & obtain any WAN TURN config before ICE!
-  const chRes = await postJSON(base + "/challenge", {}, s.ctrl.signal);
+async function runSingleHandshake(s) {
+  const roomId = deriveRoomId(s.target);
+  const canTryLAN = !wanPageCtx.isWAN && isUsableLANEndpoint(s.target.endpoint);
+  let chRes = null;
+
+  // Step 1: Smart Auto-Route! Probe LAN first (~1.1s fast timeout); if away on 5G/other Wi-Fi, seamlessly switch to WAN!
+  if (canTryLAN) {
+    try {
+      const lanBase = buildBaseUrl({ ...s.target, isWAN: false });
+      const r = await postJSON(lanBase + "/challenge", {}, s.ctrl.signal, roomId ? 1150 : 4000);
+      if (r.status === 200 && r.data && r.data.Nonce) {
+        s.routeMode = "lan";
+        s.activeBase = lanBase;
+        s.target.isWAN = false;
+        s.quality = nativeScreenQuality(60, false, false);
+        chRes = r;
+        document.getElementById("connSub").textContent = "局域网极速直连 · " + s.target.endpoint;
+      }
+    } catch {}
+  }
+
+  if (!chRes) {
+    if (!roomId) {
+      throw new Error("局域网无法直连该电脑，且缺少跨网设备号，请扫码或输入电脑设备号");
+    }
+    s.target.isWAN = true;
+    s.quality = nativeScreenQuality(60, false, true);
+    document.getElementById("connSub").textContent = "正在通过跨网通道直连电脑（5G / 异地 Wi-Fi）…";
+
+    // Try custom Cloudflare Worker if configured on this computer, else built-in zero-config WSS MQTT!
+    if (s.target.relayUrl) {
+      try {
+        const wanBase = buildBaseUrl({ ...s.target, isWAN: true, roomId });
+        const r = await postJSON(wanBase + "/challenge", {}, s.ctrl.signal, 8000);
+        if (r.status === 200 && r.data && r.data.Nonce) {
+          s.routeMode = "wan-http";
+          s.activeBase = wanBase;
+          chRes = r;
+        }
+      } catch {}
+    }
+    if (!chRes) {
+      s.routeMode = "wan-mqtt";
+      if (s.mqtt) s.mqtt.close();
+      s.mqtt = new LuXianMQTT.Client(roomId);
+      chRes = await s.mqtt.post("/challenge", {}, s.ctrl.signal, 12000);
+    }
+  }
+
   if (chRes.status === 504) {
-    throw new Error((chRes.data && chRes.data.detail) || "家里电脑未在线或未开启外网穿透");
+    throw new Error((chRes.data && chRes.data.detail) || "电脑当前不在线，请确认电脑端璐线已开启");
   }
   if (chRes.status !== 200 || !chRes.data || !chRes.data.Nonce) {
     throw new Error("无法连接电脑服务，请确认电脑端璐线已启动");
@@ -1247,7 +1589,14 @@ async function runSingleHandshake(s) {
   // Configure LAN direct OR WAN STUN/TURN ICE servers
   const iceServers = [];
   if (s.target.isWAN) {
-    iceServers.push({ urls: ["stun:stun.l.google.com:19302", "stun:stun.miwifi.com:3478", "stun:stun.qq.com:3478"] });
+    iceServers.push({
+      urls: [
+        "stun:stun.miwifi.com:3478",
+        "stun:stun.qq.com:3478",
+        "stun:stun.chat.bilibili.com:3478",
+        "stun:stun.l.google.com:19302"
+      ]
+    });
     const turnUrl = ch.TurnURL || s.target.turnUrl || "";
     const turnUser = ch.TurnUser || s.target.turnUser || "";
     const turnPass = ch.TurnPass || s.target.turnPass || "";
@@ -1293,10 +1642,8 @@ async function runSingleHandshake(s) {
     } catch {}
     const stream = ev.streams && ev.streams[0] ? ev.streams[0] : new MediaStream([ev.track]);
     if (ev.track.kind === "video") {
-      const v = document.getElementById("remoteVideo");
-      v.srcObject = stream;
-      v.onloadedmetadata = () => { v.play().catch(() => {}); };
-      v.play().catch(() => {});
+      s.videoStream = stream;
+      attachAndPlayVideo(s);
     } else if (ev.track.kind === "audio") {
       const a = document.getElementById("remoteAudio");
       a.srcObject = stream;
@@ -1310,6 +1657,7 @@ async function runSingleHandshake(s) {
     const st = pc.iceConnectionState;
     if (st === "connected" || st === "completed") {
       clearTimeout(s.discTimer); s.discTimer = null;
+      attachAndPlayVideo(s);
     } else if (st === "disconnected") {
       if (!s.discTimer) {
         s.discTimer = setTimeout(() => {
@@ -1318,16 +1666,20 @@ async function runSingleHandshake(s) {
       }
     } else if (st === "failed" || st === "closed") {
       clearTimeout(s.discTimer); s.discTimer = null;
-      if (s.live) finishSession(s, "连接已断开", false);
+      if (s.live) {
+        finishSession(s, "连接已断开", false);
+      } else if (s.target.isWAN) {
+        finishSession(s, "当前运营商 5G 属于严格对称 NAT，直连打洞失败（可在电脑端高级网络设置填入 TURN 中继解决）", true);
+      }
     }
   };
 
   const offer = await pc.createOffer();
   await pc.setLocalDescription(offer);
-  // Wait for ICE gathering (1.4s on LAN, 3.2s on WAN STUN/TURN)
+  // Wait for ICE gathering (1.2s on LAN, 3.2s on WAN STUN/IPv6/TURN)
   if (pc.iceGatheringState !== "complete") {
     await new Promise(resolve => {
-      const t = setTimeout(resolve, s.target.isWAN ? 3200 : 1400);
+      const t = setTimeout(resolve, s.target.isWAN ? 3200 : 1200);
       pc.onicegatheringstatechange = () => {
         if (pc.iceGatheringState === "complete") { clearTimeout(t); resolve(); }
       };
@@ -1344,7 +1696,7 @@ async function runSingleHandshake(s) {
     document.getElementById("connHint").textContent = "请在电脑弹窗中核对以上 4 组数字，点击「核对一致，开始共享」";
   }
 
-  // Step 2: Sign & POST /pair
+  // Step 2: Sign & POST /pair via chosen route (LAN or WAN)
   const seed = LuXianCrypto.fromHex(store.seedHex);
   const clientPayload = LuXianCrypto.enc.encode(`framedesk-client-v2|${ch.Nonce.toLowerCase()}|${certHash}|${fp.full.toUpperCase()}`);
   const sigHex = LuXianCrypto.toHex(LuXianCrypto.sign(seed, clientPayload));
@@ -1364,7 +1716,7 @@ async function runSingleHandshake(s) {
     ScreenHeight: s.quality.Height,
     Privacy: true
   };
-  const pairRes = await postJSON(base + "/pair", reqBody, s.ctrl.signal);
+  const pairRes = await transportPost(s, "/pair", reqBody, 55000);
   if (pairRes.status === 409) throw new Error("电脑当前已有活跃远程会话，稍后自动重试");
   if (pairRes.status === 403) {
     const code = pairRes.data && pairRes.data.error;
@@ -1378,27 +1730,49 @@ async function runSingleHandshake(s) {
   }
 
   const ans = pairRes.data;
-  s.peerName = ans.DeviceName || ch.DeviceName || s.target.endpoint;
+  s.peerName = ans.DeviceName || ch.DeviceName || s.target.endpoint || roomId;
   s.canControl = !!ans.Input;
   s.canHear = !!ans.Audio;
   s.privacyActive = ans.PrivacyActive !== false;
 
   const extraMeta = {
     relayUrl: ch.RelayURL || s.target.relayUrl || "",
-    roomId: ch.RoomID || s.target.roomId || "",
+    roomId: ch.RoomID || roomId || "",
     turnUrl: ch.TurnURL || s.target.turnUrl || "",
     turnUser: ch.TurnUser || s.target.turnUser || "",
     turnPass: ch.TurnPass || s.target.turnPass || ""
   };
   if (ans.Trusted && s.target.requestTrust) {
-    upsertTrusted(ans.DevicePub || ch.DevicePub, s.peerName, s.target.endpoint, ans.DeviceID || ch.DeviceID, extraMeta);
+    upsertTrusted(ans.DevicePub || ch.DevicePub, s.peerName, isUsableLANEndpoint(s.target.endpoint) ? s.target.endpoint : "", ans.DeviceID || ch.DeviceID, extraMeta);
     s.target = { ...s.target, ...extraMeta, trusted: true, pubKey: (ans.DevicePub || ch.DevicePub).toLowerCase(), name: s.peerName };
     lastTarget = s.target;
   } else if (s.target.trusted) {
-    upsertTrusted(s.target.pubKey, s.peerName, s.target.endpoint, ans.DeviceID || ch.DeviceID, extraMeta);
+    upsertTrusted(s.target.pubKey, s.peerName, isUsableLANEndpoint(s.target.endpoint) ? s.target.endpoint : "", ans.DeviceID || ch.DeviceID, extraMeta);
   }
 
   await pc.setRemoteDescription({ type: "answer", sdp: ans.SDP });
+}
+
+function attachAndPlayVideo(s) {
+  if (!s || s !== session || s.ended || !s.videoStream) return;
+  const v = document.getElementById("remoteVideo");
+  if (!v) return;
+  if (v.srcObject !== s.videoStream) {
+    v.srcObject = s.videoStream;
+  }
+  v.muted = true;
+  const hideWaitIfReady = () => {
+    if (v.videoWidth > 0 && v.videoHeight > 0) {
+      const ov = document.getElementById("videoWaitOverlay");
+      if (ov) ov.classList.add("hidden");
+    }
+  };
+  v.onloadedmetadata = () => { v.play().catch(() => {}); hideWaitIfReady(); };
+  v.onloadeddata = hideWaitIfReady;
+  v.onplaying = hideWaitIfReady;
+  v.onresize = hideWaitIfReady;
+  v.play().catch(() => {});
+  hideWaitIfReady();
 }
 
 function bindControlChannel(s, dc) {
@@ -1468,8 +1842,19 @@ function enterLive(s) {
   document.getElementById("connectOverlay").classList.add("hidden");
   document.getElementById("homeView").classList.add("hidden");
   document.getElementById("remoteView").classList.remove("hidden");
+
   const rv = document.getElementById("remoteVideo");
-  if (rv && rv.srcObject) rv.play().catch(() => {});
+  const ov = document.getElementById("videoWaitOverlay");
+  const ovMsg = document.getElementById("videoWaitMsg");
+  const ovSub = document.getElementById("videoWaitSub");
+  const ovBtn = document.getElementById("videoWaitRetry");
+  if (ov && (!rv || rv.videoWidth === 0)) {
+    ovMsg.textContent = "正在接收电脑首帧画面…";
+    ovSub.textContent = s.target.isWAN ? "5G / 跨网直连通道已就绪" : "局域网高清通道已就绪";
+    ovBtn.classList.add("hidden");
+    ov.classList.remove("hidden");
+  }
+  attachAndPlayVideo(s);
   const ra = document.getElementById("remoteAudio");
   if (ra && ra.srcObject) ra.play().catch(() => {});
   resetViewport();
@@ -1480,6 +1865,33 @@ function enterLive(s) {
     sendControl({ type: "activate" });
     sendControl({ type: "cursor", show: s.touchMode === "direct" });
   }
+  // Kick keyframe + play retries so static Mac/Windows screens render frame #1 immediately!
+  const enteredAt = performance.now();
+  [0, 350, 1000, 2200].forEach(delay => {
+    const t = setTimeout(() => {
+      if (s !== session || s.ended) return;
+      if (rv && rv.videoWidth === 0) {
+        sendControl({ type: "keyframe" });
+        attachAndPlayVideo(s);
+      }
+    }, delay);
+    s.keyframeTimers.push(t);
+  });
+  s.videoCheckTimer = setInterval(() => {
+    if (s !== session || s.ended) return;
+    if (rv && rv.videoWidth > 0) {
+      if (ov) ov.classList.add("hidden");
+      clearInterval(s.videoCheckTimer);
+      s.videoCheckTimer = null;
+      return;
+    }
+    attachAndPlayVideo(s);
+    if (performance.now() - enteredAt > 4800 && ov) {
+      ovMsg.textContent = "等待电脑画面中…";
+      ovSub.textContent = "若一直无画面，请在 Mac 系统设置 → 隐私与安全性 → 屏幕录制 中删除旧「璐线」并重新添加本版后重启";
+      ovBtn.classList.remove("hidden");
+    }
+  }, 500);
   syncPanelUI();
   initOrbPosition();
   scheduleOrbDock();
@@ -1514,7 +1926,7 @@ function enterLive(s) {
     syncStatsLabel();
   }, 1000);
 
-  showToast("已连接 " + s.peerName + " · 默认指哪点哪 · 三指可缩放");
+  showToast((s.target.isWAN ? "🌐 跨网已连 " : "⚡ 局域网已连 ") + s.peerName + " · 默认指哪点哪");
 }
 
 function stopSession(reason = "已断开连接", userStopped = true) {
@@ -1549,10 +1961,15 @@ function finishSession(s, reason, noAutoReconnect) {
   s.ended = true;
   clearTimeout(s.discTimer);
   clearInterval(s.statsTimer);
+  clearInterval(s.videoCheckTimer);
+  if (Array.isArray(s.keyframeTimers)) s.keyframeTimers.forEach(t => clearTimeout(t));
   if (s.stopTicker) s.stopTicker();
   try { s.ctrl.abort(); } catch {}
+  try { if (s.mqtt) s.mqtt.close(); } catch {}
   try { if (s.dc) s.dc.close(); } catch {}
   try { if (s.pc) s.pc.close(); } catch {}
+  const ov = document.getElementById("videoWaitOverlay");
+  if (ov) ov.classList.add("hidden");
 
   const canSilentReconnect = !noAutoReconnect && !s.userClosed && !s.peerStopped && s.live && s.target && s.target.trusted;
   if (session === s) session = null;
@@ -2396,6 +2813,7 @@ function renderTrusted() {
         trusted: true,
         pubKey: d.pubKey,
         name: d.name,
+        deviceID: d.deviceID || "",
         relayUrl: d.relayUrl || "",
         roomId: d.roomId || "",
         turnUrl: d.turnUrl || "",
@@ -2417,8 +2835,8 @@ document.getElementById("deviceNameInput").addEventListener("change", (e) => {
   store.deviceName = e.target.value.trim() || "华为 Pura Max";
   saveStore(store);
 });
-document.getElementById("addrInput").value = location.host || "";
-document.getElementById("hostAddrBadge").textContent = location.host || "";
+document.getElementById("addrInput").value = isUsableLANEndpoint(location.host) ? location.host : "";
+document.getElementById("hostAddrBadge").textContent = isUsableLANEndpoint(location.host) ? location.host : "自动路由";
 document.getElementById("devFootInfo").textContent = "本机指纹 " + store.deviceID;
 if (window.LuXianHarmony) {
   document.getElementById("pwaModeInfo").textContent = "鸿蒙原生 ArkTS 客户端";
@@ -2428,7 +2846,7 @@ if (window.LuXianHarmony) {
 
 document.getElementById("connectBtn").addEventListener("click", () => {
   showHomeNotice("");
-  const addrRaw = document.getElementById("addrInput").value.trim() || location.host;
+  const addrRaw = document.getElementById("addrInput").value.trim() || (isUsableLANEndpoint(location.host) ? location.host : "");
   let pinRaw = document.getElementById("codeInput").value.trim();
   let endpoint = addrRaw;
   if (addrRaw.includes("#")) {
@@ -2437,15 +2855,18 @@ document.getElementById("connectBtn").addEventListener("click", () => {
     pinRaw = parts[1].trim();
   }
   const pin = pinRaw.replace(/[\s-]/g, "").toLowerCase();
-  if (!endpoint) { showHomeNotice("请输入电脑局域网地址", true); return; }
+  if (!endpoint) { showHomeNotice("请输入电脑局域网 IP 或 16 位跨网设备号", true); return; }
   if (!/^[0-9a-f]{20}$/.test(pin) && !/^[0-9a-f]{64}$/.test(pin)) {
     showHomeNotice("控制码应为 20 位或 64 位字符，请核对电脑端控制码", true);
     return;
   }
   store.deviceName = document.getElementById("deviceNameInput").value.trim() || "华为 Pura Max";
   saveStore(store);
+  const compact = endpoint.replace(/\s+/g, "").toLowerCase();
+  const isRoomOnly = /^[0-9a-f]{16}$/.test(compact);
   startSession({
-    endpoint: normalizeEndpoint(endpoint),
+    endpoint: isRoomOnly ? "" : normalizeEndpoint(endpoint),
+    roomId: isRoomOnly ? compact : "",
     pin,
     trusted: false,
     requestTrust: document.getElementById("trustCheck").checked
@@ -2453,11 +2874,17 @@ document.getElementById("connectBtn").addEventListener("click", () => {
 });
 
 document.getElementById("cancelConnBtn").addEventListener("click", () => stopSession("已取消连接", true));
+document.getElementById("videoWaitRetry").addEventListener("click", () => {
+  if (!session) return;
+  sendControl({ type: "keyframe" });
+  attachAndPlayVideo(session);
+  showToast("已向电脑重新请求关键帧画面…");
+});
 document.getElementById("addDesktopHintBtn").addEventListener("click", () => {
   alert("在华为浏览器底部点「≡ 菜单」→「添加到桌面」，即可像原生鸿蒙 App 一样全屏图标直达，支持展开与合盖全屏！");
 });
 
-// Parse QR fragment: #code=<20hex>&host=<ip:port>&relay=<url>&room=<id>&trusted=<pub>
+// Parse QR / HarmonyOS fragment: #code=<20hex>&host=<ip:port>&relay=<url>&room=<id>&trusted=<pub>&name=<name>&auto=1
 (() => {
   const hash = (location.hash || "").replace(/^#/, "");
   const params = new URLSearchParams(hash);
@@ -2465,10 +2892,12 @@ document.getElementById("addDesktopHintBtn").addEventListener("click", () => {
   const host = params.get("host");
   const relay = params.get("relay") || wanPageCtx.relayUrl;
   const room = params.get("room") || wanPageCtx.roomId;
+  const peerName = params.get("name") || "";
+  const autoStart = params.get("auto") === "1";
   if (host) document.getElementById("addrInput").value = host;
   if (code) {
     document.getElementById("codeInput").value = code;
-    showHomeNotice("已自动读取电脑控制码，点击下方蓝色「发起连接」即可开始！", false);
+    showHomeNotice("已自动读取电脑控制码，正在发起连接…", false);
   }
   if (window.LuXianHarmony && typeof window.LuXianHarmony.getFoldInfo === "function") {
     try {
@@ -2482,21 +2911,30 @@ document.getElementById("addDesktopHintBtn").addEventListener("click", () => {
   const trustedPub = params.get("trusted");
   if (trustedPub) {
     const dev = store.devices.find(d => d.pubKey === trustedPub.toLowerCase());
-    if (dev) {
-      startSession({
-        endpoint: dev.endpoint,
-        trusted: true,
-        pubKey: dev.pubKey,
-        name: dev.name,
-        relayUrl: relay || dev.relayUrl || "",
-        roomId: room || dev.roomId || "",
-        turnUrl: dev.turnUrl || "",
-        turnUser: dev.turnUser || "",
-        turnPass: dev.turnPass || "",
-        isWAN: wanPageCtx.isWAN,
-        requestTrust: true
-      });
-    }
+    startSession({
+      endpoint: (dev && dev.endpoint) || host || (isUsableLANEndpoint(location.host) ? location.host : ""),
+      trusted: true,
+      pubKey: trustedPub.toLowerCase(),
+      name: (dev && dev.name) || peerName || "已信任电脑",
+      deviceID: (dev && dev.deviceID) || "",
+      relayUrl: relay || (dev && dev.relayUrl) || "",
+      roomId: room || (dev && dev.roomId) || "",
+      turnUrl: (dev && dev.turnUrl) || "",
+      turnUser: (dev && dev.turnUser) || "",
+      turnPass: (dev && dev.turnPass) || "",
+      isWAN: wanPageCtx.isWAN,
+      requestTrust: true
+    });
+  } else if (code && autoStart) {
+    const pin = code.replace(/[\s-]/g, "").toLowerCase();
+    startSession({
+      endpoint: host || (isUsableLANEndpoint(location.host) ? location.host : ""),
+      pin,
+      roomId: room || "",
+      relayUrl: relay || "",
+      trusted: false,
+      requestTrust: true
+    });
   } else if (wanPageCtx.isWAN && store.devices.length === 1 && !code) {
     const dev = store.devices[0];
     startSession({
@@ -2504,6 +2942,7 @@ document.getElementById("addDesktopHintBtn").addEventListener("click", () => {
       trusted: true,
       pubKey: dev.pubKey,
       name: dev.name,
+      deviceID: dev.deviceID || "",
       relayUrl: wanPageCtx.relayUrl,
       roomId: wanPageCtx.roomId,
       isWAN: true,

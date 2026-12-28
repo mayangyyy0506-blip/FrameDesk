@@ -93,7 +93,12 @@ func (h *Host) negotiate(ctx context.Context, cancel context.CancelCauseFunc, re
 		cfg.SetNetworkTypes([]webrtc.NetworkType{webrtc.NetworkTypeUDP4, webrtc.NetworkTypeUDP6})
 		cfg.SetICETimeouts(10*time.Second, 18*time.Second, 2*time.Second)
 		servers := []webrtc.ICEServer{
-			{URLs: []string{"stun:stun.l.google.com:19302", "stun:stun.miwifi.com:3478", "stun:stun.qq.com:3478"}},
+			{URLs: []string{
+				"stun:stun.miwifi.com:3478",
+				"stun:stun.qq.com:3478",
+				"stun:stun.chat.bilibili.com:3478",
+				"stun:stun.l.google.com:19302",
+			}},
 		}
 		h.mu.Lock()
 		rCfg := h.relay

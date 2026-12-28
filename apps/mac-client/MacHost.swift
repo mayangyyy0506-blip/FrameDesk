@@ -75,6 +75,7 @@ final class MacHost: NSObject, ObservableObject {
     )
     private var pc: RTCPeerConnection?
     private var videoSender: RTCRtpSender?
+    private var activeQuality = Quality()
     private var dc: RTCDataChannel?
     private var audioDC: RTCDataChannel?
     private var capture: MacCapture?
@@ -92,12 +93,13 @@ final class MacHost: NSObject, ObservableObject {
     private var lastClipText = ""
     private var lastClipCheck: Double = 0
 
-    // WAN Relay (Cloudflare Worker / custom stateless signaling)
+    // WAN Relay (Built-in zero-config WSS MQTT auto-relay + optional custom Cloudflare Worker)
     private var relayURL = ""
     private var turnURL = ""
     private var turnUser = ""
     private var turnPass = ""
     private var relayTask: Task<Void, Never>?
+    private var mqttRelay: MQTTSignalingRelay?
     var relayRoomID: String { store.deviceID.replacingOccurrences(of: " ", with: "").lowercased() }
 
     init(store: TrustStore) {
@@ -182,14 +184,36 @@ final class MacHost: NSObject, ObservableObject {
         self.turnURL = turnURL.trimmingCharacters(in: .whitespacesAndNewlines)
         self.turnUser = turnUser.trimmingCharacters(in: .whitespacesAndNewlines)
         self.turnPass = turnPass.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !self.relayURL.isEmpty, !headlessTestMode else {
+        guard !headlessTestMode else {
             DispatchQueue.main.async { self.relayStatus = "" }
             return
         }
-        startRelayLoop()
+        // Always start built-in zero-config WSS MQTT auto-relay so 5G / remote Wi-Fi works out of the box!
+        let mqtt = MQTTSignalingRelay(
+            roomID: relayRoomID,
+            onStatus: { [weak self] msg in
+                DispatchQueue.main.async {
+                    guard let self, self.relayURL.isEmpty else { return }
+                    self.relayStatus = msg
+                }
+            },
+            onRequest: { [weak self] path, bodyData, replyFn in
+                guard let self else { return }
+                self.netQueue.async {
+                    self.handleProtocolPOST(path: path, body: bodyData, remoteIP: "跨网 5G/Wi-Fi", isWAN: true, reply: replyFn)
+                }
+            }
+        )
+        self.mqttRelay = mqtt
+        mqtt.start()
+        if !self.relayURL.isEmpty {
+            startRelayLoop()
+        }
     }
 
     private func stopRelay() {
+        mqttRelay?.stop()
+        mqttRelay = nil
         relayTask?.cancel()
         relayTask = nil
     }
@@ -269,10 +293,10 @@ final class MacHost: NSObject, ObservableObject {
         let formatted = stride(from: 0, to: 20, by: 5).map {
             String(prefix.dropFirst($0).prefix(5))
         }.joined(separator: " ")
-        var mobileURL = "https://\(self.listeningIP):\(self.listeningPort)/mobile#code=\(prefix)"
+        var mobileURL = "https://\(self.listeningIP):\(self.listeningPort)/mobile#code=\(prefix)&room=\(self.relayRoomID)"
         if !self.relayURL.isEmpty {
             let encRelay = self.relayURL.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? self.relayURL
-            mobileURL += "&relay=\(encRelay)&room=\(self.relayRoomID)"
+            mobileURL += "&relay=\(encRelay)"
         }
         DispatchQueue.main.async {
             self.inviteString = full
@@ -610,10 +634,14 @@ final class MacHost: NSObject, ObservableObject {
 
     private func applyVideoEncoding(sender: RTCRtpSender, quality: Quality) {
         let params = sender.parameters
+        guard !params.encodings.isEmpty else { return }
         params.degradationPreference = NSNumber(value: RTCDegradationPreference.maintainResolution.rawValue)
-        let maxBps = max(quality.Kbps, 12000) * 1000
-        let minBps = min(max(maxBps / 3, 4_000_000), 12_000_000)
+        let maxBps = max(quality.Kbps, 8000) * 1000
+        // Keep minBitrate modest (800 kbps) so libwebrtc starts encoding frame #1 immediately
+        // without stalling on initial BWE ramp, while maxBitrate & maintainResolution deliver crisp detail.
+        let minBps = 800_000
         for enc in params.encodings {
+            enc.isActive = true
             enc.maxBitrateBps = NSNumber(value: maxBps)
             enc.minBitrateBps = NSNumber(value: minBps)
             enc.maxFramerate = NSNumber(value: quality.FPS)
@@ -628,7 +656,12 @@ final class MacHost: NSObject, ObservableObject {
         cfg.sdpSemantics = .unifiedPlan
         if isWAN {
             var servers: [RTCIceServer] = [
-                RTCIceServer(urlStrings: ["stun:stun.l.google.com:19302", "stun:stun.miwifi.com:3478", "stun:stun.qq.com:3478"])
+                RTCIceServer(urlStrings: [
+                    "stun:stun.miwifi.com:3478",
+                    "stun:stun.qq.com:3478",
+                    "stun:stun.chat.bilibili.com:3478",
+                    "stun:stun.l.google.com:19302"
+                ])
             ]
             if !turnURL.isEmpty {
                 servers.append(RTCIceServer(urlStrings: [turnURL], username: turnUser.isEmpty ? nil : turnUser, credential: turnPass.isEmpty ? nil : turnPass))
@@ -647,6 +680,7 @@ final class MacHost: NSObject, ObservableObject {
             return
         }
         self.pc = peer
+        self.activeQuality = offer.Quality
         self.allowInput = allowInput
         self.inputActive = false
         self.activePeer = peerLabel
@@ -687,11 +721,9 @@ final class MacHost: NSObject, ObservableObject {
                     videoTransceiver.sender.streamIds = ["framedesk"]
                     videoTransceiver.sender.track = videoTrack
                     self.videoSender = videoTransceiver.sender
-                    self.applyVideoEncoding(sender: videoTransceiver.sender, quality: offer.Quality)
                 } else {
                     let sender = peer.add(videoTrack, streamIds: ["framedesk"])
                     self.videoSender = sender
-                    if let sender { self.applyVideoEncoding(sender: sender, quality: offer.Quality) }
                 }
                 if allowAudio && !self.headlessTestMode {
                     let adcCfg = RTCDataChannelConfiguration()
@@ -716,6 +748,9 @@ final class MacHost: NSObject, ObservableObject {
                                     reply(422, self.jsonErrorData("negotiate", detail: err.localizedDescription))
                                     self.stopActiveSession("本地媒体配置失败：\(err.localizedDescription)")
                                     return
+                                }
+                                if let sender = self.videoSender {
+                                    self.applyVideoEncoding(sender: sender, quality: offer.Quality)
                                 }
                                 var adapt = MacDisplayAdaptResult(width: offer.Quality.Width, height: offer.Quality.Height, exactAspect: true, privacyActive: false, privacyNote: "")
                                 if !self.headlessTestMode {
@@ -833,6 +868,10 @@ extension MacHost: RTCPeerConnectionDelegate, RTCDataChannelDelegate {
             case .connected, .completed:
                 self.disconnectGraceWork?.cancel()
                 self.disconnectGraceWork = nil
+                if let sender = self.videoSender {
+                    self.applyVideoEncoding(sender: sender, quality: self.activeQuality)
+                }
+                self.capture?.pushLatestFrameNow()
             case .disconnected:
                 if self.disconnectGraceWork == nil {
                     let work = DispatchWorkItem { [weak self] in
@@ -855,6 +894,7 @@ extension MacHost: RTCPeerConnectionDelegate, RTCDataChannelDelegate {
             self.dc = dataChannel
             dataChannel.delegate = self
             self.lastPing = CACurrentMediaTime()
+            self.capture?.pushLatestFrameNow()
         }
     }
 
@@ -876,6 +916,7 @@ extension MacHost: RTCPeerConnectionDelegate, RTCDataChannelDelegate {
                 if let seq = msg["seq"] { self.sendControl(["type": "pong", "seq": seq]) }
             case "keyframe":
                 self.capture?.refreshExclusions()
+                self.capture?.pushLatestFrameNow()
             case "activate":
                 self.inputActive = self.allowInput
                 self.capture?.setShowCursor(!self.inputActive)
@@ -892,6 +933,7 @@ extension MacHost: RTCPeerConnectionDelegate, RTCDataChannelDelegate {
                    let data = try? JSONSerialization.data(withJSONObject: qDict),
                    let q = try? JSONDecoder().decode(Quality.self, from: data), q.valid {
                     // Never cancel user's mouse/keyboard control on quality change!
+                    self.activeQuality = q
                     self.injector.releaseAll()
                     if let sender = self.videoSender {
                         self.applyVideoEncoding(sender: sender, quality: q)

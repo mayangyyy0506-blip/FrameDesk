@@ -2,6 +2,7 @@ import { router, window } from '@kit.ArkUI';
 import { webview } from '@kit.ArkWeb';
 import { common } from '@kit.AbilityKit';
 import { vibrator } from '@kit.SensorServiceKit';
+import { util } from '@kit.ArkTS';
 import { DeviceStore, SavedComputer } from '../model/DeviceStore';
 import { UpdateManager } from '../model/UpdateManager';
 
@@ -9,9 +10,9 @@ interface RemoteRouteParams {
   endpoint: string;
   code: string;
   trustedPub: string;
+  name?: string;
   relayUrl?: string;
   roomId?: string;
-  preferWAN?: boolean;
 }
 
 class HarmonyJSBridge {
@@ -30,6 +31,14 @@ class HarmonyJSBridge {
     const left = AppStorage.get<number>('safeLeftVp') ?? 0;
     const right = AppStorage.get<number>('safeRightVp') ?? 0;
     return JSON.stringify({ status, width, height, top, bottom, left, right });
+  }
+
+  getSeedHex(): string {
+    return DeviceStore.getSeedHexSync(this.ctx);
+  }
+
+  saveSeedHex(hex: string): void {
+    DeviceStore.saveSeedHexSync(this.ctx, hex);
   }
 
   setKeepScreenOn(on: boolean): void {
@@ -65,14 +74,15 @@ class HarmonyJSBridge {
       const obj = JSON.parse(rawJson) as Record<string, Object>;
       const pub = String(obj['pubKey'] ?? '').toLowerCase();
       const ep = String(obj['endpoint'] ?? '');
+      const devId = String(obj['deviceID'] ?? '');
       const relayUrl = String(obj['relayUrl'] ?? '');
-      const roomId = String(obj['roomId'] ?? '');
-      if (pub.length === 64 && (ep.length > 0 || (relayUrl.length > 0 && roomId.length > 0))) {
+      const roomId = String(obj['roomId'] ?? '') || devId.replace(/\s+/g, '').toLowerCase();
+      if (pub.length === 64 && (ep.length > 0 || roomId.length > 0)) {
         const dev = new SavedComputer(
           pub,
-          String(obj['name'] ?? ep),
+          String(obj['name'] ?? (ep || roomId)),
           ep,
-          String(obj['deviceID'] ?? ''),
+          devId,
           Date.now(),
           relayUrl,
           roomId
@@ -95,47 +105,60 @@ struct RemotePage {
   private controller: webview.WebviewController = new webview.WebviewController();
   private bridge: HarmonyJSBridge | null = null;
   private exiting: boolean = false;
-  private fallbackWANUrl: string = '';
-  private switchedToWAN: boolean = false;
-  private cachedOTAHtml: string = '';
+  private localBundleHtml: string = '';
   @State targetUrl: string = '';
   @State endpoint: string = '';
+
+  private loadControllerHtml(ctx: common.UIAbilityContext): string {
+    const ota = UpdateManager.readLocalBundleIfNewer(ctx);
+    if (ota.length > 0) {
+      return ota;
+    }
+    try {
+      const bytes = ctx.resourceManager.getRawFileContentSync('mobile/index.html');
+      const decoder = util.TextDecoder.create('utf-8');
+      return decoder.decodeToString(bytes);
+    } catch {
+      return '';
+    }
+  }
 
   aboutToAppear(): void {
     const ctx = getContext(this) as common.UIAbilityContext;
     this.bridge = new HarmonyJSBridge(ctx);
-    this.cachedOTAHtml = UpdateManager.readLocalBundleIfNewer(ctx);
+    // Serve local/OTA controller HTML instantly (0ms) so 5G/remote Wi-Fi NEVER hangs on unreachable LAN IP!
+    this.localBundleHtml = this.loadControllerHtml(ctx);
     const params = router.getParams() as RemoteRouteParams | undefined;
     const ep = DeviceStore.normalizeEndpoint(params?.endpoint ?? '');
     this.endpoint = ep;
     const code = (params?.code ?? '').trim();
     const trustedPub = (params?.trustedPub ?? '').trim();
+    const name = (params?.name ?? '').trim();
     const relayUrl = (params?.relayUrl ?? '').trim().replace(/\/+$/, '');
-    const roomId = (params?.roomId ?? '').trim();
-    const preferWAN = !!params?.preferWAN;
+    const roomId = (params?.roomId ?? '').trim().replace(/\s+/g, '').toLowerCase();
 
     const hashParts: string[] = [];
     if (trustedPub.length === 64) {
       hashParts.push(`trusted=${encodeURIComponent(trustedPub)}`);
     } else if (code.length > 0) {
       hashParts.push(`code=${encodeURIComponent(code)}`);
+      hashParts.push('auto=1');
     }
-    if (relayUrl.length > 0 && roomId.length > 0) {
+    if (ep.length > 0) {
+      hashParts.push(`host=${encodeURIComponent(ep)}`);
+    }
+    if (name.length > 0) {
+      hashParts.push(`name=${encodeURIComponent(name)}`);
+    }
+    if (relayUrl.length > 0) {
       hashParts.push(`relay=${encodeURIComponent(relayUrl)}`);
+    }
+    if (roomId.length > 0) {
       hashParts.push(`room=${encodeURIComponent(roomId)}`);
     }
     const hash = hashParts.length > 0 ? `#${hashParts.join('&')}` : '';
-
-    if (relayUrl.length > 0 && roomId.length > 0) {
-      this.fallbackWANUrl = `${relayUrl}/r/${encodeURIComponent(roomId)}/mobile?native=1${hash}`;
-    }
-
-    if (preferWAN && this.fallbackWANUrl.length > 0) {
-      this.switchedToWAN = true;
-      this.targetUrl = this.fallbackWANUrl;
-    } else {
-      this.targetUrl = `https://${ep}/mobile?native=1${hash}`;
-    }
+    const originHost = ep.length > 0 ? ep : 'luxian.local';
+    this.targetUrl = `https://${originHost}/mobile?native=1${hash}`;
   }
 
   // Intercept Huawei Pura Max system right-swipe back so Mac/Windows restores screen in <50ms!
@@ -198,24 +221,34 @@ struct RemotePage {
           .javaScriptProxy({
             object: this.bridge,
             name: 'LuXianHarmony',
-            methodList: ['getFoldInfo', 'setKeepScreenOn', 'setOrientation', 'vibrate', 'saveDevice', 'closeRemote'],
+            methodList: [
+              'getFoldInfo',
+              'getSeedHex',
+              'saveSeedHex',
+              'setKeepScreenOn',
+              'setOrientation',
+              'vibrate',
+              'saveDevice',
+              'closeRemote'
+            ],
             controller: this.controller
           })
           .onSslErrorEventReceive((event) => {
-            if (DeviceStore.isPrivateLANHost(this.endpoint)) {
+            if (DeviceStore.isPrivateLANHost(this.endpoint) || this.endpoint.length === 0) {
               event.handler.handleConfirm();
             } else {
               event.handler.handleCancel();
             }
           })
           .onInterceptRequest((event) => {
-            // If user applied an in-app online OTA hot-update, serve the newest cached HTML
-            // under the exact same HTTPS host origin (zero USB sideloading required!).
-            if (this.cachedOTAHtml.length > 0 && event && event.request.isMainFrame()) {
+            // Serve embedded/OTA mobile controller instantaneously under the computer's HTTPS origin:
+            // - On home Wi-Fi: same-origin LAN /challenge responds in ~15ms -> direct LAN WebRTC!
+            // - On 5G / other Wi-Fi: 0ms page load, LAN probe fails fast -> auto WSS MQTT WAN route!
+            if (this.localBundleHtml.length > 0 && event && event.request.isMainFrame()) {
               const reqUrl = event.request.getRequestUrl();
               if (reqUrl.includes('/mobile')) {
                 const resp = new WebResourceResponse();
-                resp.setResponseData(this.cachedOTAHtml);
+                resp.setResponseData(this.localBundleHtml);
                 resp.setResponseEncoding('utf-8');
                 resp.setResponseMimeType('text/html');
                 resp.setResponseCode(200);
@@ -225,15 +258,6 @@ struct RemotePage {
               }
             }
             return null;
-          })
-          .onErrorReceive((event) => {
-            // If LAN IP is unreachable (e.g. phone switched to 5G), auto-fallback to WAN Relay!
-            if (!this.switchedToWAN && this.fallbackWANUrl.length > 0 && event && event.request.isMainFrame()) {
-              this.switchedToWAN = true;
-              try {
-                this.controller.loadUrl(this.fallbackWANUrl);
-              } catch {}
-            }
           })
           .onPageEnd(() => {
             this.onFoldMetricsUpdated();

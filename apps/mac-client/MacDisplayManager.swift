@@ -158,6 +158,7 @@ final class MacDisplayManager {
                 defer: false
             )
             win.isReleasedWhenClosed = false
+            win.title = "LuXianPrivacyCurtain"
             win.backgroundColor = .black
             win.isOpaque = true
             win.hasShadow = false

@@ -142,7 +142,7 @@ private struct Heading: View {
                 Text(title).font(.system(size:27,weight:.bold))
                 Spacer()
                 if network {
-                    Label("局域网双向互控",systemImage:"arrow.left.arrow.right.circle").font(.system(size:12,weight:.medium))
+                    Label("局域网 + 5G 自动穿透",systemImage:"arrow.left.arrow.right.circle").font(.system(size:12,weight:.medium))
                         .foregroundStyle(highlight).padding(.horizontal,11).padding(.vertical,6)
                         .background(highlight.opacity(0.11),in:Capsule())
                 }
@@ -353,7 +353,7 @@ private struct ConnectionForm: View {
                         Text(model.host.invitePin)
                             .font(.system(size: 20, weight: .semibold, design: .monospaced))
                             .foregroundStyle(highlight)
-                        Text("5 分钟有效 · 电脑输入上方控制码，或鸿蒙手机扫码直连").font(.caption).foregroundStyle(.secondary)
+                        Text("5 分钟有效 · 手机扫码或输入本机设备号 \(model.host.relayRoomID) + 控制码，局域网/5G 自动连").font(.caption).foregroundStyle(.secondary)
                         if !model.host.mobileInviteURL.isEmpty {
                             HStack(spacing: 8) {
                                 Text(model.host.mobileBaseURL)
@@ -413,10 +413,18 @@ private struct ConnectionForm: View {
                     .foregroundStyle(.orange)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            if !model.host.relayStatus.isEmpty {
+                HStack(spacing: 6) {
+                    Image(systemName: "globe").foregroundStyle(Color.green).font(.system(size: 11.5))
+                    Text(model.host.relayStatus).font(.system(size: 11.5, weight: .medium)).foregroundStyle(.secondary)
+                    Spacer()
+                    Text("设备号 \(model.host.relayRoomID)").font(.system(size: 11, design: .monospaced)).foregroundStyle(.secondary)
+                }
+            }
             Divider()
-            DisclosureGroup("跨网 / 5G 外网穿透设置（手机在外面用流量直连家里电脑）") {
+            DisclosureGroup("高级网络设置（可选自定义私服中继 / TURN，默认无需配置）") {
                 VStack(alignment: .leading, spacing: 8) {
-                    Toggle("启用免费 Cloudflare Worker 外网中继", isOn: $model.options.relayEnabled)
+                    Toggle("改用自定义 Cloudflare Worker 中继（默认已内置免配置跨网通道）", isOn: $model.options.relayEnabled)
                         .toggleStyle(.switch).controlSize(.small)
                     TextField("中继地址，例如 https://luxian-relay.xxx.workers.dev", text: $model.options.relayURL)
                         .textFieldStyle(.roundedBorder).font(.system(size: 12, design: .monospaced))
@@ -428,15 +436,8 @@ private struct ConnectionForm: View {
                         SecureField("TURN 密码", text: $model.options.turnPass)
                             .textFieldStyle(.roundedBorder).font(.system(size: 11.5))
                     }
-                    HStack {
-                        Text("本机房间号：\(model.host.relayRoomID)").font(.system(size: 11, design: .monospaced)).foregroundStyle(.secondary)
-                        Spacer()
-                        if !model.host.relayStatus.isEmpty {
-                            Text(model.host.relayStatus).font(.system(size: 11, weight: .medium)).foregroundStyle(highlight)
-                        }
-                    }
                 }.padding(.top, 6)
-            }.font(.system(size: 12.5, weight: .medium))
+            }.font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary)
         }.panel(18)
         .onAppear { refreshPermissions() }
         .onReceive(permTimer) { _ in

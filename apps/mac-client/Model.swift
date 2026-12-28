@@ -151,6 +151,7 @@ final class Model: ObservableObject {
         selectedLocalIP = ip
         if !ip.isEmpty && host.allowIncoming {
             host.startListening(ip: ip)
+            host.configureRelay(url: options.relayURL, turnURL: options.turnURL, turnUser: options.turnUser, turnPass: options.turnPass, enabled: options.relayEnabled)
         }
     }
 

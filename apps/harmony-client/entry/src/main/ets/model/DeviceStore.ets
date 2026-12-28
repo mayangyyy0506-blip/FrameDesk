@@ -25,7 +25,8 @@ export class SavedComputer {
     this.deviceID = deviceID;
     this.lastConnected = lastConnected;
     this.relayUrl = relayUrl;
-    this.roomId = roomId;
+    const cleanDevId = deviceID.replace(/\s+/g, '').toLowerCase();
+    this.roomId = roomId ? roomId.replace(/\s+/g, '').toLowerCase() : cleanDevId;
   }
 }
 
@@ -45,8 +46,30 @@ export class ParsedInvite {
 
 const PREF_NAME = 'luxian_devices_v1';
 const KEY_LIST = 'saved_computers';
+const KEY_SEED = 'client_seed_hex';
 
 export class DeviceStore {
+  static getSeedHexSync(ctx: common.Context): string {
+    try {
+      const pref = preferences.getPreferencesSync(ctx, { name: PREF_NAME });
+      return String(pref.getSync(KEY_SEED, '') ?? '').trim().toLowerCase();
+    } catch {
+      return '';
+    }
+  }
+
+  static saveSeedHexSync(ctx: common.Context, hex: string): void {
+    const clean = hex.trim().toLowerCase();
+    if (clean.length !== 64) {
+      return;
+    }
+    try {
+      const pref = preferences.getPreferencesSync(ctx, { name: PREF_NAME });
+      pref.putSync(KEY_SEED, clean);
+      pref.flush().catch(() => {});
+    } catch {}
+  }
+
   static async load(ctx: common.Context): Promise<SavedComputer[]> {
     try {
       const pref = await preferences.getPreferences(ctx, PREF_NAME);
@@ -57,14 +80,15 @@ export class DeviceStore {
         const it = arr[i];
         const pub = String(it['pubKey'] ?? '').toLowerCase();
         const ep = String(it['endpoint'] ?? '');
+        const devId = String(it['deviceID'] ?? '');
         const relayUrl = String(it['relayUrl'] ?? '');
-        const roomId = String(it['roomId'] ?? '');
-        if (pub.length === 64 && (ep.length > 0 || (relayUrl.length > 0 && roomId.length > 0))) {
+        const roomId = String(it['roomId'] ?? '') || devId.replace(/\s+/g, '').toLowerCase();
+        if (pub.length === 64 && (ep.length > 0 || roomId.length > 0)) {
           list.push(new SavedComputer(
             pub,
-            String(it['name'] ?? ep),
+            String(it['name'] ?? (ep || roomId)),
             ep,
-            String(it['deviceID'] ?? ''),
+            devId,
             Number(it['lastConnected'] ?? 0),
             relayUrl,
             roomId
@@ -101,7 +125,7 @@ export class DeviceStore {
     if (!updated) {
       list.unshift(new SavedComputer(
         key,
-        dev.name || dev.endpoint,
+        dev.name || dev.endpoint || dev.roomId,
         dev.endpoint,
         dev.deviceID,
         Date.now(),
@@ -127,6 +151,11 @@ export class DeviceStore {
       await pref.put(KEY_LIST, JSON.stringify(list));
       await pref.flush();
     } catch {}
+  }
+
+  static isRoomId(raw: string): boolean {
+    const compact = raw.replace(/\s+/g, '').toLowerCase();
+    return /^[0-9a-f]{16}$/.test(compact);
   }
 
   static normalizeEndpoint(raw: string): string {
@@ -178,7 +207,7 @@ export class DeviceStore {
           } else if (k === 'relay') {
             relayUrl = v.trim();
           } else if (k === 'room') {
-            roomId = v.trim();
+            roomId = v.trim().toLowerCase();
           }
         }
         return new ParsedInvite(endpoint, code, relayUrl, roomId);
@@ -192,7 +221,7 @@ export class DeviceStore {
     const ep = DeviceStore.normalizeEndpoint(urlStr);
     const colon = ep.indexOf(':');
     const host = colon >= 0 ? ep.substring(0, colon) : ep;
-    if (host === '127.0.0.1') {
+    if (host === '127.0.0.1' || host === 'luxian.local') {
       return true;
     }
     const parts = host.split('.');
