@@ -1,5 +1,5 @@
 import { AbilityConstant, UIAbility, Want } from '@kit.AbilityKit';
-import { Callback } from '@kit.BasicServicesKit';
+import { BusinessError, Callback } from '@kit.BasicServicesKit';
 import { display, window } from '@kit.ArkUI';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 
@@ -27,7 +27,7 @@ export default class EntryAbility extends UIAbility {
       AppStorage.setOrCreate<window.Window>('mainWindow', win);
 
       // Edge-to-edge fullscreen layout for Huawei Pura Max unfolded & folded cover screen
-      win.setWindowLayoutFullScreen(true).catch((e: Error) => {
+      win.setWindowLayoutFullScreen(true).catch((e: BusinessError) => {
         hilog.warn(DOMAIN, 'LuXian', 'setWindowLayoutFullScreen err: %{public}s', e.message);
       });
       win.setWindowSystemBarProperties({
@@ -48,7 +48,7 @@ export default class EntryAbility extends UIAbility {
       win.on('avoidAreaChange', () => {
         this.syncAvoidAreas(win);
       });
-    }).catch((err: Error) => {
+    }).catch((err: BusinessError) => {
       hilog.error(DOMAIN, 'LuXian', 'getMainWindow failed: %{public}s', err.message);
     });
 

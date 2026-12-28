@@ -4,10 +4,10 @@ import { common } from '@kit.AbilityKit';
 import { vibrator } from '@kit.SensorServiceKit';
 import { DeviceStore, SavedComputer } from '../model/DeviceStore';
 
-class RemoteRouteParams {
-  endpoint: string = '';
-  code: string = '';
-  trustedPub: string = '';
+interface RemoteRouteParams {
+  endpoint: string;
+  code: string;
+  trustedPub: string;
 }
 
 class HarmonyJSBridge {
