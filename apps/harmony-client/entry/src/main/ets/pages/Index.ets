@@ -1,7 +1,8 @@
 import { router } from '@kit.ArkUI';
-import { common } from '@kit.AbilityKit';
+import { common, Want } from '@kit.AbilityKit';
 import { scanBarcode, scanCore } from '@kit.ScanKit';
 import { DeviceStore, SavedComputer } from '../model/DeviceStore';
+import { APP_NATIVE_VERSION, UpdateCheckResult, UpdateManager } from '../model/UpdateManager';
 
 @Entry
 @Component
@@ -20,13 +21,86 @@ struct Index {
   @State roomInput: string = '';
   @State notice: string = '';
   @State noticeError: boolean = false;
+  @State currentVersion: string = APP_NATIVE_VERSION;
+  @State updateChecking: boolean = false;
+  @State updateDownloading: boolean = false;
+  @State updateResult: UpdateCheckResult | null = null;
+  @State updateStatusText: string = '';
 
   aboutToAppear(): void {
     this.refreshList();
+    this.loadVersionAndSilentCheck();
   }
 
   onPageShow(): void {
     this.refreshList();
+  }
+
+  private async loadVersionAndSilentCheck(): Promise<void> {
+    const ctx = getContext(this) as common.UIAbilityContext;
+    this.currentVersion = await UpdateManager.getCurrentVersion(ctx);
+    const res = await UpdateManager.checkForUpdate(ctx);
+    if (res.ok && (res.hasHotUpdate || res.hasNativeUpdate)) {
+      this.updateResult = res;
+    }
+  }
+
+  private async manualCheckUpdate(): Promise<void> {
+    if (this.updateChecking || this.updateDownloading) {
+      return;
+    }
+    this.updateChecking = true;
+    this.updateStatusText = '正在联网检查最新版本…';
+    const ctx = getContext(this) as common.UIAbilityContext;
+    const res = await UpdateManager.checkForUpdate(ctx);
+    this.updateChecking = false;
+    this.updateResult = res;
+    if (!res.ok) {
+      this.updateStatusText = res.error;
+    } else if (res.hasHotUpdate) {
+      this.updateStatusText = `发现新版本 v${res.latestVersion}，点下方按钮直接手机在线更新（免连电脑）！`;
+    } else if (res.hasNativeUpdate) {
+      this.updateStatusText = `发现原生外壳新版 v${res.latestVersion}（含图标/系统级更新），可下载 .hap 升级。`;
+    } else {
+      this.updateStatusText = `当前已是最新版本 v${res.currentVersion}`;
+    }
+  }
+
+  private async runHotUpdate(): Promise<void> {
+    const res = this.updateResult;
+    if (!res || !res.bundleUrl || this.updateDownloading) {
+      return;
+    }
+    this.updateDownloading = true;
+    this.updateStatusText = `正在在线下载核心更新 v${res.latestVersion}…`;
+    const ctx = getContext(this) as common.UIAbilityContext;
+    try {
+      const ok = await UpdateManager.applyHotUpdate(ctx, res.bundleUrl, res.latestVersion);
+      if (ok) {
+        this.currentVersion = await UpdateManager.getCurrentVersion(ctx);
+        res.hasHotUpdate = false;
+        this.updateStatusText = `✅ 已免电脑更新至 v${this.currentVersion}，下次进入控屏立即生效！`;
+      } else {
+        this.updateStatusText = '更新包校验失败，已保留原版本，请稍后重试。';
+      }
+    } catch {
+      this.updateStatusText = '在线下载失败，请检查网络连接后重试。';
+    }
+    this.updateDownloading = false;
+  }
+
+  private openExternalUrl(url: string): void {
+    if (!url) {
+      return;
+    }
+    try {
+      const ctx = getContext(this) as common.UIAbilityContext;
+      const want: Want = {
+        action: 'ohos.want.action.viewData',
+        uri: url
+      };
+      ctx.startAbility(want).catch(() => {});
+    } catch {}
   }
 
   private isUnfoldedLayout(): boolean {
@@ -304,29 +378,79 @@ struct Index {
   build() {
     Scroll() {
       Column({ space: 14 }) {
-        Row() {
+        Row({ space: 10 }) {
+          Image($r('app.media.icon'))
+            .width(this.isUnfoldedLayout() ? 46 : 40)
+            .height(this.isUnfoldedLayout() ? 46 : 40)
+            .borderRadius(12)
+            .objectFit(ImageFit.Cover)
+
           Column({ space: 3 }) {
             Text('璐线 · 鸿蒙版')
-              .fontSize(this.isUnfoldedLayout() ? 24 : 20)
+              .fontSize(this.isUnfoldedLayout() ? 22 : 19)
               .fontWeight(FontWeight.Bold)
               .fontColor('#FFFFFF')
-            Text('华为 Pura Max 展开/合盖高清自适应 · 支持 5G 跨网')
-              .fontSize(12)
+            Text(`v${this.currentVersion} · 华为 Pura Max 专属适配`)
+              .fontSize(11.5)
               .fontColor('#94A3B8')
           }
           .alignItems(HorizontalAlign.Start)
 
           Blank()
 
-          Text(this.isUnfoldedLayout() ? '展开大屏态' : '合盖外屏态')
-            .fontSize(11)
-            .fontWeight(FontWeight.Medium)
-            .fontColor('#93C5FD')
-            .backgroundColor('#2B2B63EB')
-            .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+          Button(this.updateChecking ? '检查中…' : '联网更新')
+            .height(32)
+            .fontSize(11.5)
+            .fontWeight(FontWeight.Bold)
+            .backgroundColor(this.updateResult && this.updateResult.hasHotUpdate ? '#22C55E' : '#2B2B63EB')
+            .fontColor('#FFFFFF')
             .borderRadius(999)
+            .onClick(() => this.manualCheckUpdate())
         }
         .width('100%')
+
+        if (this.updateStatusText.length > 0 || (this.updateResult !== null && (this.updateResult.hasHotUpdate || this.updateResult.hasNativeUpdate))) {
+          Column({ space: 8 }) {
+            Text(this.updateStatusText.length > 0
+              ? this.updateStatusText
+              : `发现云端新版 v${this.updateResult?.latestVersion ?? ''}，支持手机端直接在线热更新！`)
+              .fontSize(12.5)
+              .lineHeight(18)
+              .fontColor('#DBEAFE')
+              .width('100%')
+
+            Row({ space: 8 }) {
+              if (this.updateResult && this.updateResult.hasHotUpdate) {
+                Button(this.updateDownloading ? '正在下载更新…' : `一键在线热更新 v${this.updateResult.latestVersion}`)
+                  .layoutWeight(1)
+                  .height(38)
+                  .fontSize(13)
+                  .fontWeight(FontWeight.Bold)
+                  .backgroundColor('#22C55E')
+                  .fontColor('#FFFFFF')
+                  .borderRadius(10)
+                  .enabled(!this.updateDownloading)
+                  .onClick(() => this.runHotUpdate())
+              }
+              if (this.updateResult && this.updateResult.hasNativeUpdate && this.updateResult.hapUrl.length > 0) {
+                Button('下载原生 .hap')
+                  .height(38)
+                  .fontSize(12.5)
+                  .fontWeight(FontWeight.Medium)
+                  .backgroundColor('#1E3A8A')
+                  .fontColor('#DBEAFE')
+                  .borderRadius(10)
+                  .onClick(() => this.openExternalUrl(this.updateResult?.hapUrl ?? ''))
+              }
+            }
+            .width('100%')
+          }
+          .width('100%')
+          .padding(12)
+          .backgroundColor('#162447')
+          .borderRadius(14)
+          .border({ width: 1, color: '#443B82F6' })
+        }
 
         if (this.isUnfoldedLayout()) {
           Row({ space: 14 }) {

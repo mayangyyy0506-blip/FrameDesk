@@ -15,10 +15,11 @@ content="$app/Contents"
 framework="$content/Frameworks/WebRTC.framework"
 win="$stage/LuXian-Windows-x64"
 mkdir -p "$content"/{MacOS,Resources/mobile,Frameworks} "$win"
-cp apps/mobile-web/{index.html,manifest.webmanifest,icon.svg} "$content/Resources/mobile/"
-cp apps/mobile-web/{index.html,manifest.webmanifest,icon.svg} apps/windows-host/internal/link/mobile_assets/
+cp tools/icon/brand-icon.png "$content/Resources/LuXian-brand.png"
+cp apps/mobile-web/{index.html,manifest.webmanifest,icon.png,icon.svg} "$content/Resources/mobile/"
+cp apps/mobile-web/{index.html,manifest.webmanifest,icon.png,icon.svg} apps/windows-host/internal/link/mobile_assets/
 if [[ -d apps/harmony-client/entry/src/main/resources/rawfile/mobile ]]; then
-  cp apps/mobile-web/{index.html,manifest.webmanifest,icon.svg} apps/harmony-client/entry/src/main/resources/rawfile/mobile/
+  cp apps/mobile-web/{index.html,manifest.webmanifest,icon.png,icon.svg} apps/harmony-client/entry/src/main/resources/rawfile/mobile/
 fi
 swiftc -target arm64-apple-macosx14.0 apps/mac-client/Brand.swift tools/icon/main.swift -o "$stage/icon"
 "$stage/icon" "$stage"

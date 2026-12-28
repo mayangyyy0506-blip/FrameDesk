@@ -3,6 +3,7 @@ import { webview } from '@kit.ArkWeb';
 import { common } from '@kit.AbilityKit';
 import { vibrator } from '@kit.SensorServiceKit';
 import { DeviceStore, SavedComputer } from '../model/DeviceStore';
+import { UpdateManager } from '../model/UpdateManager';
 
 interface RemoteRouteParams {
   endpoint: string;
@@ -96,12 +97,14 @@ struct RemotePage {
   private exiting: boolean = false;
   private fallbackWANUrl: string = '';
   private switchedToWAN: boolean = false;
+  private cachedOTAHtml: string = '';
   @State targetUrl: string = '';
   @State endpoint: string = '';
 
   aboutToAppear(): void {
     const ctx = getContext(this) as common.UIAbilityContext;
     this.bridge = new HarmonyJSBridge(ctx);
+    this.cachedOTAHtml = UpdateManager.readLocalBundleIfNewer(ctx);
     const params = router.getParams() as RemoteRouteParams | undefined;
     const ep = DeviceStore.normalizeEndpoint(params?.endpoint ?? '');
     this.endpoint = ep;
@@ -204,6 +207,24 @@ struct RemotePage {
             } else {
               event.handler.handleCancel();
             }
+          })
+          .onInterceptRequest((event) => {
+            // If user applied an in-app online OTA hot-update, serve the newest cached HTML
+            // under the exact same HTTPS host origin (zero USB sideloading required!).
+            if (this.cachedOTAHtml.length > 0 && event && event.request.isMainFrame()) {
+              const reqUrl = event.request.getRequestUrl();
+              if (reqUrl.includes('/mobile')) {
+                const resp = new WebResourceResponse();
+                resp.setResponseData(this.cachedOTAHtml);
+                resp.setResponseEncoding('utf-8');
+                resp.setResponseMimeType('text/html');
+                resp.setResponseCode(200);
+                resp.setReasonMessage('OK');
+                resp.setResponseIsReady(true);
+                return resp;
+              }
+            }
+            return null;
           })
           .onErrorReceive((event) => {
             // If LAN IP is unreachable (e.g. phone switched to 5G), auto-fallback to WAN Relay!

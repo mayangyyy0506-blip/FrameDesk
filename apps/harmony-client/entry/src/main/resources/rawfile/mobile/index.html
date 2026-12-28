@@ -8,7 +8,8 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <link rel="manifest" href="/manifest.webmanifest">
-<link rel="icon" type="image/svg+xml" href="/icon.svg">
+<link rel="icon" type="image/png" href="/icon.png">
+<link rel="apple-touch-icon" href="/icon.png">
 <title>璐线 · 鸿蒙远程控制</title>
 <style>
 :root{
@@ -284,12 +285,8 @@ body.posture-folded #orbPanel{padding:12px;border-radius:16px}
   <div class="home-wrap">
     <div class="header">
       <div class="brand">
-        <div class="brand-icon">
-          <svg viewBox="0 0 64 64" fill="none">
-            <rect x="8" y="13" width="48" height="31" rx="6" stroke="#fff" stroke-width="4.5"/>
-            <path d="M22 52h20" stroke="#fff" stroke-width="4.5" stroke-linecap="round"/>
-            <path d="M18 32c5-8 12-10 18-3s11 4 14-4" stroke="#93c5fd" stroke-width="4" stroke-linecap="round"/>
-          </svg>
+        <div class="brand-icon" style="overflow:hidden;padding:0;background:#fff">
+          <img src="/icon.png" alt="璐线" style="width:100%;height:100%;object-fit:cover;display:block">
         </div>
         <div>
           <h1>璐线 · 鸿蒙端</h1>

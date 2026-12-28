@@ -5,7 +5,7 @@ import (
 	"net/http"
 )
 
-//go:embed mobile_assets/index.html mobile_assets/manifest.webmanifest mobile_assets/icon.svg
+//go:embed mobile_assets/index.html mobile_assets/manifest.webmanifest mobile_assets/icon.png mobile_assets/icon.svg
 var mobileAssets embed.FS
 
 func (h *Host) serveMobileAsset(w http.ResponseWriter, r *http.Request) bool {
@@ -20,6 +20,9 @@ func (h *Host) serveMobileAsset(w http.ResponseWriter, r *http.Request) bool {
 	case "/manifest.webmanifest":
 		file = "mobile_assets/manifest.webmanifest"
 		contentType = "application/manifest+json; charset=utf-8"
+	case "/icon.png":
+		file = "mobile_assets/icon.png"
+		contentType = "image/png"
 	case "/icon.svg":
 		file = "mobile_assets/icon.svg"
 		contentType = "image/svg+xml"

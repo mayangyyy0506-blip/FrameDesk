@@ -480,6 +480,7 @@ final class MacHost: NSObject, ObservableObject {
             switch cleanPath {
             case "/", "/mobile", "/mobile/": asset = ("index.html", "text/html; charset=utf-8")
             case "/manifest.webmanifest": asset = ("manifest.webmanifest", "application/manifest+json; charset=utf-8")
+            case "/icon.png": asset = ("icon.png", "image/png")
             case "/icon.svg": asset = ("icon.svg", "image/svg+xml")
             default: asset = nil
             }

@@ -1,7 +1,7 @@
 {
   "name": "璐线 · 鸿蒙远程控制",
   "short_name": "璐线",
-  "description": "局域网低延迟远程电脑控制（适配华为折叠屏展开/合盖全形态）",
+  "description": "局域网与5G低延迟远程电脑控制（适配华为 Pura Max 展开/合盖全形态）",
   "start_url": "/mobile",
   "scope": "/",
   "display": "fullscreen",
@@ -10,10 +10,15 @@
   "theme_color": "#2b63eb",
   "icons": [
     {
+      "src": "/icon.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
       "src": "/icon.svg",
       "sizes": "any",
-      "type": "image/svg+xml",
-      "purpose": "any maskable"
+      "type": "image/svg+xml"
     }
   ]
 }
