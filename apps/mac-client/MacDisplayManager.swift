@@ -157,6 +157,7 @@ final class MacDisplayManager {
                 backing: .buffered,
                 defer: false
             )
+            win.isReleasedWhenClosed = false
             win.backgroundColor = .black
             win.isOpaque = true
             win.hasShadow = false
@@ -171,11 +172,12 @@ final class MacDisplayManager {
     }
 
     private func removeCurtains() {
-        for win in curtainWindows {
+        let wins = curtainWindows
+        curtainWindows.removeAll()
+        for win in wins {
             win.orderOut(nil)
             win.close()
         }
-        curtainWindows.removeAll()
     }
 
     private func installBreakoutMonitor() {
@@ -204,6 +206,8 @@ final class MacDisplayManager {
     /// Selects the sharpest desktop-usable CGDisplayMode matching the controller's aspect ratio
     /// and target pixel size (preferring HiDPI modes & >= 60Hz, never choosing stretched/blurry low modes).
     static func selectBestMode(modes: [CGDisplayMode], targetW: Int, targetH: Int) -> (CGDisplayMode, Bool)? {
+        // Keep Mac's crisp native landscape mode when controlled by a portrait phone.
+        guard targetW >= targetH else { return nil }
         let usable = modes.filter { $0.isUsableForDesktopGUI() && $0.pixelWidth >= 1024 && $0.pixelHeight >= 600 }
         guard !usable.isEmpty, targetW > 0, targetH > 0 else { return nil }
         let targetRatio = Double(targetW) / Double(targetH)

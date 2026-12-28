@@ -881,12 +881,12 @@ window.__luxianFoldChange = function(status, w, h, top, bottom, left, right) {
 window.addEventListener("resize", () => updatePosture());
 if (window.visualViewport) window.visualViewport.addEventListener("resize", () => updatePosture());
 
-function nativeScreenQuality(fps = 60) {
+function nativeScreenQuality(fps = 60, matchPortrait = false) {
   const pw = Math.round(Math.max(posture.width, posture.height) * posture.dpr);
   const ph = Math.round(Math.min(posture.width, posture.height) * posture.dpr);
-  // Keep crisp aspect ratio matching current orientation
-  let w = posture.landscape ? pw : ph;
-  let h = posture.landscape ? ph : pw;
+  // Default to crisp landscape desktop resolution so PC/Mac screens don't distort when phone starts upright.
+  let w = (matchPortrait && !posture.landscape) ? ph : pw;
+  let h = (matchPortrait && !posture.landscape) ? pw : ph;
   if (w < 960 && h < 960) {
     const scale = 1280 / Math.max(w, h);
     w = Math.round(w * scale);
@@ -1297,7 +1297,8 @@ async function runSingleHandshake(s) {
     throw Object.assign(new Error("电脑端拒绝了本次连接，或控制码已过期"), { fatal: true });
   }
   if (pairRes.status !== 200 || !pairRes.data || !pairRes.data.SDP) {
-    throw new Error("电脑端协商画面失败 (" + pairRes.status + ")");
+    const det = pairRes.data && pairRes.data.detail ? ("：" + pairRes.data.detail) : "";
+    throw new Error("电脑端协商画面失败 (" + pairRes.status + ")" + det);
   }
 
   const ans = pairRes.data;
@@ -2035,7 +2036,7 @@ document.querySelectorAll(".q-btn").forEach(btn => {
     const k = btn.dataset.q;
     let q;
     if (k === "adapt") {
-      q = nativeScreenQuality(60);
+      q = nativeScreenQuality(60, true);
       sendControl({ type: "display", width: q.Width, height: q.Height });
     } else if (k === "120") {
       q = nativeScreenQuality(120);

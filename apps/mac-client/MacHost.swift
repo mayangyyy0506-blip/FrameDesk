@@ -319,8 +319,10 @@ final class MacHost: NSObject, ObservableObject {
         return parts[0] == 10 || (parts[0] == 192 && parts[1] == 168) || (parts[0] == 172 && (16...31).contains(parts[1]))
     }
 
-    private func sendJSONError(_ conn: NWConnection, status: Int, code: String) {
-        let data = (try? JSONSerialization.data(withJSONObject: ["error": code])) ?? Data()
+    private func sendJSONError(_ conn: NWConnection, status: Int, code: String, detail: String? = nil) {
+        var obj: [String: String] = ["error": code]
+        if let detail, !detail.isEmpty { obj["detail"] = detail }
+        let data = (try? JSONSerialization.data(withJSONObject: obj)) ?? Data()
         sendHTTP(conn, status: status, body: data)
     }
 
@@ -350,7 +352,7 @@ final class MacHost: NSObject, ObservableObject {
     }
 
     private func extractSDPFingerprint(_ sdp: String) -> (digits: String, full: String)? {
-        let lines = sdp.components(separatedBy: "\r\n")
+        let lines = sdp.components(separatedBy: .newlines)
         let hashes = lines.compactMap { line -> String? in
             let t = line.trimmingCharacters(in: .whitespacesAndNewlines)
             guard t.hasPrefix("a=fingerprint:sha-256 ") else { return nil }
@@ -487,28 +489,8 @@ final class MacHost: NSObject, ObservableObject {
         self.inputActive = false
         self.activePeer = peerLabel
 
-        // Adapt Mac display resolution to match remote controller + enable zero-capture privacy curtain.
-        var adapt = MacDisplayAdaptResult(width: offer.Quality.Width, height: offer.Quality.Height, exactAspect: true, privacyActive: false, privacyNote: "")
-        if !headlessTestMode {
-            let wantPrivacy = offer.Privacy ?? true
-            adapt = displayManager.prepare(
-                targetWidth: offer.ScreenWidth ?? offer.Quality.Width,
-                targetHeight: offer.ScreenHeight ?? offer.Quality.Height,
-                privacy: wantPrivacy
-            )
-        }
-
         let videoSource = factory.videoSource()
         let videoTrack = factory.videoTrack(with: videoSource, trackId: "screen")
-        peer.add(videoTrack, streamIds: ["framedesk"])
-
-        // Create unordered unreliable audio DataChannel for Mac system sound -> Windows WASAPI player.
-        if allowAudio && !headlessTestMode {
-            let adcCfg = RTCDataChannelConfiguration()
-            adcCfg.isOrdered = false
-            adcCfg.maxRetransmits = 0
-            self.audioDC = peer.dataChannel(forLabel: "framedesk.audio.v1", configuration: adcCfg)
-        }
 
         let cap = MacCapture(videoSource: videoSource, quality: offer.Quality, captureAudio: allowAudio && !headlessTestMode)
         cap.excludedWindowNumbers = { [weak self] in
@@ -529,26 +511,61 @@ final class MacHost: NSObject, ObservableObject {
         }
         self.capture = cap
 
+        // Unified Plan: ALWAYS setRemoteDescription(offer) BEFORE binding videoTrack and creating audioDC
+        // so browser/ArkWeb offers (m=video + m=audio + m=application) match existing transceivers cleanly.
         peer.setRemoteDescription(RTCSessionDescription(type: .offer, sdp: offer.SDP)) { [weak self] err in
-            guard let self else { return }
-            if err != nil {
-                self.sendJSONError(conn, status: 422, code: "negotiate")
-                self.stopActiveSession("协商失败")
-                return
-            }
-            peer.answer(for: constraints) { [weak self] answerSDP, err in
-                guard let self, let answerSDP, err == nil else {
-                    self?.sendJSONError(conn, status: 422, code: "negotiate")
-                    self?.stopActiveSession("无法生成应答")
+            DispatchQueue.main.async {
+                guard let self, self.pc === peer else { return }
+                if let err {
+                    self.sendJSONError(conn, status: 422, code: "negotiate", detail: "setRemoteDescription: \(err.localizedDescription)")
+                    self.stopActiveSession("协商失败：\(err.localizedDescription)")
                     return
                 }
-                peer.setLocalDescription(answerSDP) { [weak self] err in
-                    guard let self, err == nil else {
-                        self?.sendJSONError(conn, status: 422, code: "negotiate")
-                        self?.stopActiveSession("本地媒体配置失败")
-                        return
+                if let videoTransceiver = peer.transceivers.first(where: { $0.mediaType == .video }) {
+                    videoTransceiver.setDirection(.sendOnly, error: nil)
+                    videoTransceiver.sender.track = videoTrack
+                } else {
+                    peer.add(videoTrack, streamIds: ["framedesk"])
+                }
+                // Create unordered unreliable audio DataChannel on the offer's SCTP transport.
+                if allowAudio && !self.headlessTestMode {
+                    let adcCfg = RTCDataChannelConfiguration()
+                    adcCfg.isOrdered = false
+                    adcCfg.maxRetransmits = 0
+                    self.audioDC = peer.dataChannel(forLabel: "framedesk.audio.v1", configuration: adcCfg)
+                }
+
+                peer.answer(for: constraints) { [weak self] answerSDP, err in
+                    DispatchQueue.main.async {
+                        guard let self, self.pc === peer else { return }
+                        guard let answerSDP, err == nil else {
+                            let msg = err?.localizedDescription ?? "无法生成应答"
+                            self.sendJSONError(conn, status: 422, code: "negotiate", detail: msg)
+                            self.stopActiveSession("无法生成应答：\(msg)")
+                            return
+                        }
+                        peer.setLocalDescription(answerSDP) { [weak self] err in
+                            DispatchQueue.main.async {
+                                guard let self, self.pc === peer else { return }
+                                if let err {
+                                    self.sendJSONError(conn, status: 422, code: "negotiate", detail: err.localizedDescription)
+                                    self.stopActiveSession("本地媒体配置失败：\(err.localizedDescription)")
+                                    return
+                                }
+                                // Adapt Mac display & privacy curtain only AFTER WebRTC negotiation succeeds.
+                                var adapt = MacDisplayAdaptResult(width: offer.Quality.Width, height: offer.Quality.Height, exactAspect: true, privacyActive: false, privacyNote: "")
+                                if !self.headlessTestMode {
+                                    let wantPrivacy = offer.Privacy ?? true
+                                    adapt = self.displayManager.prepare(
+                                        targetWidth: offer.ScreenWidth ?? offer.Quality.Width,
+                                        targetHeight: offer.ScreenHeight ?? offer.Quality.Height,
+                                        privacy: wantPrivacy
+                                    )
+                                }
+                                self.waitICEAndReply(peer: peer, conn: conn, allowInput: allowInput, allowAudio: allowAudio, mutualGranted: mutualGranted, adapt: adapt)
+                            }
+                        }
                     }
-                    self.waitICEAndReply(peer: peer, conn: conn, allowInput: allowInput, allowAudio: allowAudio, mutualGranted: mutualGranted, adapt: adapt)
                 }
             }
         }
@@ -557,6 +574,7 @@ final class MacHost: NSObject, ObservableObject {
     private func waitICEAndReply(peer: RTCPeerConnection, conn: NWConnection,
                                  allowInput: Bool, allowAudio: Bool, mutualGranted: Bool,
                                  adapt: MacDisplayAdaptResult, attempts: Int = 50) {
+        guard self.pc === peer else { return }
         if peer.iceGatheringState == .complete || attempts <= 0 {
             guard let sdp = peer.localDescription?.sdp else {
                 sendJSONError(conn, status: 422, code: "negotiate")

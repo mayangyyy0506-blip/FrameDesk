@@ -18,6 +18,7 @@ private final class FloatingChildPanel: NSPanel {
             backing: .buffered,
             defer: false
         )
+        isReleasedWhenClosed = false
         isOpaque = false
         backgroundColor = .clear
         hasShadow = true
