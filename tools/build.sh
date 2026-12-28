@@ -14,7 +14,12 @@ app="$stage/璐线.app"
 content="$app/Contents"
 framework="$content/Frameworks/WebRTC.framework"
 win="$stage/LuXian-Windows-x64"
-mkdir -p "$content"/{MacOS,Resources,Frameworks} "$win"
+mkdir -p "$content"/{MacOS,Resources/mobile,Frameworks} "$win"
+cp apps/mobile-web/{index.html,manifest.webmanifest,icon.svg} "$content/Resources/mobile/"
+cp apps/mobile-web/{index.html,manifest.webmanifest,icon.svg} apps/windows-host/internal/link/mobile_assets/
+if [[ -d apps/harmony-client/entry/src/main/resources/rawfile/mobile ]]; then
+  cp apps/mobile-web/{index.html,manifest.webmanifest,icon.svg} apps/harmony-client/entry/src/main/resources/rawfile/mobile/
+fi
 swiftc -target arm64-apple-macosx14.0 apps/mac-client/Brand.swift tools/icon/main.swift -o "$stage/icon"
 "$stage/icon" "$stage"
 iconutil -c icns "$stage/FrameDesk.iconset" -o "$content/Resources/LuXian.icns"
@@ -56,11 +61,13 @@ sed 's/$/'$'\\r''/' apps/windows-host/resources/Readme.txt >> "$win/Readme.txt"
 llvm-objdump -p "$win/LuXian.exe" > "$root/.build/host-pe.txt"
 grep 'DLL Name:' "$root/.build/host-pe.txt"
 ditto -c -k --keepParent --norsrc "$win" "$stage/LuXian-Windows-x64.zip"
-for name in LuXian-Mac-arm64.zip LuXian-Windows-x64.zip; do
+cp -R apps/harmony-client "$stage/LuXian-HarmonyOS-NEXT"
+ditto -c -k --keepParent --norsrc "$stage/LuXian-HarmonyOS-NEXT" "$stage/LuXian-HarmonyOS-NEXT.zip"
+for name in LuXian-Mac-arm64.zip LuXian-Windows-x64.zip LuXian-HarmonyOS-NEXT.zip; do
   unzip -tq "$stage/$name"
   mv -f "$stage/$name" dist/
 done
 if [[ -e dist/璐线.app ]]; then mv dist/璐线.app "$stage/old.app"; fi
 mv "$app" dist/
 cp "$win/LuXian.exe" dist/
-(cd dist; shasum -a 256 LuXian.exe LuXian-{Mac-arm64,Windows-x64}.zip > SHA256SUMS; shasum -a 256 -c SHA256SUMS)
+(cd dist; shasum -a 256 LuXian.exe LuXian-{Mac-arm64,Windows-x64,HarmonyOS-NEXT}.zip > SHA256SUMS; shasum -a 256 -c SHA256SUMS)

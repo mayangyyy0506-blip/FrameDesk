@@ -1,0 +1,2326 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,minimum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="theme-color" content="#0b1222">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" type="image/svg+xml" href="/icon.svg">
+<title>璐线 · 鸿蒙远程控制</title>
+<style>
+:root{
+  --bg:#090f1c;--card:#121b2f;--card2:#18243e;--line:rgba(255,255,255,.1);
+  --blue:#2b63eb;--blue2:#1d4ed8;--red:#dc2626;--red2:#b91c1c;
+  --green:#22c55e;--amber:#f59e0b;--ink:#f8fafc;--muted:#94a3b8;
+  --sat:env(safe-area-inset-top,0px);--sab:env(safe-area-inset-bottom,0px);
+  --sal:env(safe-area-inset-left,0px);--sar:env(safe-area-inset-right,0px);
+}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent;user-select:none;-webkit-user-select:none}
+html,body{
+  margin:0;padding:0;width:100%;height:100%;overflow:hidden;
+  background:var(--bg);color:var(--ink);
+  font-family:"HarmonyOS Sans SC","PingFang SC","Microsoft YaHei",system-ui,-apple-system,sans-serif;
+  overscroll-behavior:none;touch-action:none;
+}
+input,textarea{user-select:text;-webkit-user-select:text;font-family:inherit}
+.hidden{display:none!important}
+
+/* ===== Home View (Foldable Responsive: Pura Max Unfolded + Folded) ===== */
+#homeView{
+  position:fixed;inset:0;overflow-y:auto;-webkit-overflow-scrolling:touch;
+  touch-action:pan-y;
+  padding:calc(16px + var(--sat)) calc(16px + var(--sar)) calc(28px + var(--sab)) calc(16px + var(--sal));
+  background:radial-gradient(circle at 15% 0%,rgba(43,99,235,.22),transparent 48%),var(--bg);
+}
+.home-wrap{max-width:860px;margin:0 auto;display:flex;flex-direction:column;gap:14px}
+.header{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:4px 2px}
+.brand{display:flex;align-items:center;gap:12px}
+.brand-icon{
+  width:44px;height:44px;border-radius:13px;flex:none;
+  background:linear-gradient(135deg,#3b82f6,#1d4ed8);
+  display:flex;align-items:center;justify-content:center;
+  box-shadow:0 6px 18px rgba(37,99,235,.4);
+}
+.brand-icon svg{width:30px;height:30px}
+.brand h1{margin:0;font-size:21px;font-weight:700;letter-spacing:.3px}
+.brand p{margin:2px 0 0;font-size:12px;color:var(--muted)}
+.posture-pill{
+  font-size:11px;font-weight:600;padding:5px 10px;border-radius:999px;
+  background:rgba(43,99,235,.18);color:#93c5fd;border:1px solid rgba(147,197,253,.24);
+  white-space:nowrap;
+}
+.home-grid{display:grid;grid-template-columns:1fr;gap:14px}
+body.posture-unfolded .home-grid{grid-template-columns:1fr 1fr;align-items:start}
+.card{
+  background:var(--card);border:1px solid var(--line);border-radius:18px;
+  padding:16px;box-shadow:0 8px 24px rgba(0,0,0,.22);
+}
+.card-title{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:12px}
+.card-title h2{margin:0;font-size:15px;font-weight:700}
+.card-title span{font-size:11px;color:var(--muted)}
+.field{margin-bottom:11px}
+.field label{display:block;font-size:12px;color:var(--muted);margin-bottom:5px}
+.input{
+  width:100%;height:44px;border-radius:12px;border:1px solid var(--line);
+  background:rgba(9,15,28,.75);color:var(--ink);padding:0 13px;font-size:14px;
+  font-family:ui-monospace,"SFMono-Regular",Menlo,monospace;outline:none;
+}
+.input:focus{border-color:#60a5fa;box-shadow:0 0 0 3px rgba(59,130,246,.22)}
+.check-row{display:flex;align-items:center;gap:9px;font-size:13px;color:#cbd5e1;margin:10px 0 14px;cursor:pointer}
+.check-row input{width:18px;height:18px;accent-color:var(--blue)}
+.btn{
+  border:none;border-radius:13px;font-size:15px;font-weight:700;cursor:pointer;
+  display:inline-flex;align-items:center;justify-content:center;gap:8px;
+  transition:transform .08s,opacity .12s;
+}
+.btn:active{transform:scale(.97);opacity:.86}
+.btn:disabled{opacity:.45;pointer-events:none}
+.btn-blue{
+  width:100%;height:48px;color:#fff;
+  background:linear-gradient(135deg,#3b82f6,var(--blue));
+  box-shadow:0 6px 18px rgba(43,99,235,.35);
+}
+.btn-red{
+  width:100%;height:48px;color:#fff;
+  background:linear-gradient(135deg,#ef4444,var(--red));
+  box-shadow:0 6px 18px rgba(220,38,38,.35);
+}
+.btn-ghost{
+  height:36px;padding:0 12px;color:#e2e8f0;font-size:12.5px;font-weight:600;
+  background:rgba(255,255,255,.08);border:1px solid var(--line);border-radius:10px;
+}
+.trusted-item{
+  display:flex;align-items:center;justify-content:space-between;gap:10px;
+  padding:11px 12px;border-radius:13px;background:var(--card2);
+  border:1px solid rgba(255,255,255,.07);margin-bottom:9px;
+}
+.trusted-item:last-child{margin-bottom:0}
+.trusted-meta{min-width:0;flex:1}
+.trusted-name{font-size:14px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.trusted-sub{font-size:11px;color:var(--muted);font-family:ui-monospace,monospace;margin-top:2px}
+.trusted-actions{display:flex;align-items:center;gap:6px;flex:none}
+.btn-connect-sm{
+  height:38px;padding:0 14px;border-radius:10px;border:none;color:#fff;font-size:13px;font-weight:700;
+  background:linear-gradient(135deg,#3b82f6,var(--blue));cursor:pointer;
+}
+.btn-del-sm{
+  height:38px;padding:0 10px;border-radius:10px;border:1px solid rgba(248,113,113,.3);
+  background:rgba(220,38,38,.12);color:#fca5a5;font-size:12px;font-weight:600;cursor:pointer;
+}
+.notice{
+  margin-top:10px;padding:10px 12px;border-radius:11px;font-size:12.5px;line-height:1.45;
+  background:rgba(59,130,246,.12);color:#bfdbfe;border:1px solid rgba(59,130,246,.22);
+}
+.notice.error{background:rgba(220,38,38,.14);color:#fecaca;border-color:rgba(248,113,113,.3)}
+.tip-list{margin:0;padding-left:18px;font-size:12.5px;line-height:1.65;color:#cbd5e1}
+.tip-list b{color:#fff}
+.dev-footer{
+  display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;
+  font-size:11.5px;color:var(--muted);padding:6px 4px;
+}
+body.posture-folded #homeView{padding:calc(10px + var(--sat)) calc(10px + var(--sar)) calc(20px + var(--sab)) calc(10px + var(--sal))}
+body.posture-folded .card{padding:13px;border-radius:15px}
+body.posture-folded .brand h1{font-size:18px}
+
+/* ===== Connecting / Approval Overlay ===== */
+#connectOverlay{
+  position:fixed;inset:0;z-index:60;display:flex;align-items:center;justify-content:center;
+  padding:20px;background:rgba(7,11,22,.92);backdrop-filter:blur(12px);
+}
+.connect-box{
+  width:100%;max-width:400px;background:var(--card);border:1px solid var(--line);
+  border-radius:20px;padding:22px;text-align:center;
+}
+.spinner{
+  width:38px;height:38px;margin:0 auto 14px;border-radius:50%;
+  border:3px solid rgba(255,255,255,.15);border-top-color:#60a5fa;
+  animation:spin .8s linear infinite;
+}
+@keyframes spin{to{transform:rotate(360deg)}}
+.digits-box{
+  margin:14px 0;padding:12px;border-radius:13px;
+  background:rgba(43,99,235,.16);border:1px solid rgba(96,165,250,.35);
+  font-family:ui-monospace,monospace;font-size:22px;font-weight:700;letter-spacing:2px;color:#93c5fd;
+}
+
+/* ===== Remote Stage ===== */
+#remoteView{
+  position:fixed;inset:0;background:#000;overflow:hidden;touch-action:none;
+}
+#stageTransform{
+  position:absolute;left:0;top:0;width:100%;height:100%;
+  transform-origin:0 0;will-change:transform;
+}
+#remoteVideo{
+  width:100%;height:100%;display:block;background:#000;
+  object-fit:contain;pointer-events:none;
+}
+#remoteVideo.fill-mode{object-fit:cover}
+#touchLayer{
+  position:fixed;inset:0;z-index:10;touch-action:none;
+}
+
+/* Virtual Finger Cursor (Touchpad mode) */
+#virtualCursor{
+  position:fixed;left:0;top:0;z-index:15;pointer-events:none;
+  width:24px;height:24px;margin-left:-3px;margin-top:-2px;
+  filter:drop-shadow(0 2px 4px rgba(0,0,0,.8));
+  transition:opacity .15s;
+}
+#virtualCursor.drag-active svg path{fill:#60a5fa;stroke:#fff}
+#touchRipple{
+  position:fixed;z-index:14;pointer-events:none;width:36px;height:36px;
+  margin-left:-18px;margin-top:-18px;border-radius:50%;
+  border:2px solid rgba(96,165,250,.95);background:rgba(59,130,246,.22);
+  opacity:0;transform:scale(.4);transition:transform .24s ease-out,opacity .24s ease-out;
+}
+#touchRipple.show{opacity:1;transform:scale(1.25)}
+
+/* Zoom HUD & Toast */
+#zoomHud{
+  position:fixed;top:calc(10px + var(--sat));left:50%;transform:translateX(-50%);
+  z-index:25;padding:6px 13px;border-radius:999px;font-size:12px;font-weight:700;
+  background:rgba(15,23,42,.82);color:#e2e8f0;border:1px solid rgba(148,163,184,.3);
+  backdrop-filter:blur(10px);cursor:pointer;display:flex;align-items:center;gap:8px;
+}
+#remoteToast{
+  position:fixed;top:calc(50px + var(--sat));left:50%;transform:translateX(-50%);
+  z-index:45;padding:8px 14px;border-radius:11px;font-size:12.5px;font-weight:600;
+  background:rgba(15,23,42,.9);color:#f8fafc;border:1px solid rgba(148,163,184,.28);
+  max-width:86vw;text-align:center;pointer-events:none;opacity:0;transition:opacity .2s;
+}
+#remoteToast.show{opacity:1}
+
+/* ===== Floating Edge-Docking Orb (Synced with Desktop!) ===== */
+#floatingOrb{
+  position:fixed;z-index:40;width:50px;height:50px;border-radius:50%;
+  background:linear-gradient(145deg,#3b82f6,#1d4ed8);
+  border:2px solid rgba(255,255,255,.78);
+  box-shadow:0 6px 20px rgba(0,0,0,.55),0 0 0 1px rgba(59,130,246,.5);
+  display:flex;align-items:center;justify-content:center;color:#fff;
+  touch-action:none;cursor:pointer;
+  transition:opacity .25s,transform .22s ease-out;
+}
+body.posture-folded #floatingOrb{width:42px;height:42px}
+#floatingOrb.docked-left{opacity:.52;transform:translateX(-46%)}
+#floatingOrb.docked-right{opacity:.52;transform:translateX(46%)}
+#floatingOrb.docked-top{opacity:.52;transform:translateY(-46%)}
+#floatingOrb.docked-bottom{opacity:.52;transform:translateY(46%)}
+#floatingOrb.view-only{background:linear-gradient(145deg,#475569,#1e293b)}
+#floatingOrb svg{width:24px;height:24px;pointer-events:none}
+body.posture-folded #floatingOrb svg{width:20px;height:20px}
+
+/* ===== Orb Drawer Menu ===== */
+#orbBackdrop{
+  position:fixed;inset:0;z-index:48;background:rgba(2,6,17,.58);backdrop-filter:blur(4px);
+}
+#orbPanel{
+  position:fixed;z-index:50;left:50%;top:50%;transform:translate(-50%,-50%);
+  width:min(410px,calc(100vw - 24px - var(--sal) - var(--sar)));
+  max-height:calc(100dvh - 28px - var(--sat) - var(--sab));
+  overflow-y:auto;-webkit-overflow-scrolling:touch;touch-action:pan-y;
+  background:rgba(15,23,42,.96);border:1px solid rgba(148,163,184,.24);
+  border-radius:20px;padding:15px;box-shadow:0 20px 50px rgba(0,0,0,.65);
+}
+body.posture-folded #orbPanel{padding:12px;border-radius:16px}
+.panel-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px}
+.panel-peer{font-size:15px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.panel-stats{font-size:11px;color:#94a3b8;font-family:ui-monospace,monospace;margin-top:2px}
+.close-x{
+  width:32px;height:32px;border-radius:9px;border:1px solid var(--line);
+  background:rgba(255,255,255,.08);color:#fff;font-size:16px;cursor:pointer;flex:none;
+}
+.sec-label{font-size:11px;font-weight:700;color:#94a3b8;margin:12px 0 6px;letter-spacing:.4px}
+.grid-2{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.grid-3{display:grid;grid-template-columns:1fr 1fr 1fr;gap:7px}
+.pill-btn{
+  min-height:40px;padding:7px 8px;border-radius:11px;border:1px solid var(--line);
+  background:rgba(255,255,255,.06);color:#e2e8f0;font-size:12.5px;font-weight:600;
+  cursor:pointer;display:flex;align-items:center;justify-content:center;gap:5px;text-align:center;
+}
+.pill-btn.active{
+  background:rgba(43,99,235,.28);border-color:#60a5fa;color:#fff;
+}
+.pill-btn.warn.active{
+  background:rgba(245,158,11,.25);border-color:#fbbf24;color:#fef3c7;
+}
+.vol-row{display:flex;align-items:center;gap:10px;background:rgba(255,255,255,.05);padding:8px 10px;border-radius:11px}
+.vol-row input[type=range]{flex:1;accent-color:#3b82f6;height:24px}
+
+/* ===== Virtual Keyboard & Shortcut Bar ===== */
+#shortcutBar{
+  position:fixed;left:calc(8px + var(--sal));right:calc(8px + var(--sar));
+  bottom:calc(8px + var(--sab));z-index:35;
+  background:rgba(15,23,42,.88);border:1px solid rgba(148,163,184,.25);
+  border-radius:14px;padding:6px;backdrop-filter:blur(10px);
+  display:flex;flex-direction:column;gap:5px;
+}
+.sc-row{
+  display:flex;gap:5px;overflow-x:auto;-webkit-overflow-scrolling:touch;
+  touch-action:pan-x;scrollbar-width:none;
+}
+.sc-row::-webkit-scrollbar{display:none}
+.sc-key{
+  flex:none;min-width:44px;height:34px;padding:0 10px;border-radius:8px;
+  border:1px solid rgba(255,255,255,.14);background:rgba(255,255,255,.1);
+  color:#f8fafc;font-size:12px;font-weight:600;cursor:pointer;
+}
+.sc-key.sticky{background:var(--blue);border-color:#93c5fd;color:#fff}
+.sc-key.danger{background:rgba(220,38,38,.35);border-color:rgba(248,113,113,.45)}
+#imeProxy{
+  position:fixed;left:-9999px;top:0;width:1px;height:1px;opacity:0;
+  font-size:16px;
+}
+</style>
+</head>
+<body>
+
+<!-- ===== HOME VIEW ===== -->
+<div id="homeView">
+  <div class="home-wrap">
+    <div class="header">
+      <div class="brand">
+        <div class="brand-icon">
+          <svg viewBox="0 0 64 64" fill="none">
+            <rect x="8" y="13" width="48" height="31" rx="6" stroke="#fff" stroke-width="4.5"/>
+            <path d="M22 52h20" stroke="#fff" stroke-width="4.5" stroke-linecap="round"/>
+            <path d="M18 32c5-8 12-10 18-3s11 4 14-4" stroke="#93c5fd" stroke-width="4" stroke-linecap="round"/>
+          </svg>
+        </div>
+        <div>
+          <h1>璐线 · 鸿蒙端</h1>
+          <p>手机直控 Windows / Mac · 零账号加密</p>
+        </div>
+      </div>
+      <div id="posturePill" class="posture-pill">检测屏幕形态…</div>
+    </div>
+
+    <div class="home-grid">
+      <!-- Trusted Computers Card -->
+      <div class="card">
+        <div class="card-title">
+          <h2>已信任电脑（一键免码直连）</h2>
+          <span id="trustedCount">0 台</span>
+        </div>
+        <div id="trustedList"></div>
+      </div>
+
+      <!-- Connect / Pair Card -->
+      <div class="card">
+        <div class="card-title">
+          <h2>连接当前电脑（输入控制码）</h2>
+          <span id="hostAddrBadge"></span>
+        </div>
+        <div class="field">
+          <label>电脑局域网地址</label>
+          <input id="addrInput" class="input" placeholder="例如 192.168.1.10" autocomplete="off" spellcheck="false">
+        </div>
+        <div class="field">
+          <label>20 位控制码（扫码已自动填入）</label>
+          <input id="codeInput" class="input" placeholder="输入电脑上显示的 20 位控制码" autocomplete="off" spellcheck="false">
+        </div>
+        <div class="field">
+          <label>本机名称（电脑批准弹窗中显示）</label>
+          <input id="deviceNameInput" class="input" placeholder="华为 Pura Max" autocomplete="off">
+        </div>
+        <label class="check-row">
+          <input id="trustCheck" type="checkbox" checked>
+          <span>首次核验后永久信任（下次打开免输控制码）</span>
+        </label>
+        <button id="connectBtn" class="btn btn-blue">发起连接</button>
+        <div id="homeNotice" class="notice hidden"></div>
+      </div>
+    </div>
+
+    <!-- Pure-Finger Guide + PWA Install Hint -->
+    <div class="card">
+      <div class="card-title">
+        <h2>纯手指操控与华为折叠屏指南</h2>
+        <button id="addDesktopHintBtn" class="btn btn-ghost">添加到鸿蒙桌面</button>
+      </div>
+      <ul class="tip-list">
+        <li><b>双指缩放画面</b>：任意模式下两指张合可无级放大 <b>1.0× ~ 4.0×</b>；放大后两指拖动平移视野，单指依然精准点控电脑。</li>
+        <li><b>触控板模式（默认）</b>：单指滑光标 · 单指轻点左键 · 双击按住或长按拖动窗口/游戏 · 双指轻点右键 · 1×下双指滚轮。</li>
+        <li><b>指哪点哪模式</b>：悬浮球内一键切换，点哪里就点击电脑对应位置（放大后点小图标极准）。</li>
+        <li><b>华为 Pura Max 展开 / 合盖无缝切换</b>：使用中随时展开或合上手机不断线、不丢控制权；悬浮球支持一键适配当前形态分辨率。</li>
+      </ul>
+    </div>
+
+    <div class="dev-footer">
+      <span id="devFootInfo">本机指纹加载中…</span>
+      <span id="pwaModeInfo">局域网 WebRTC 硬件解码</span>
+    </div>
+  </div>
+</div>
+
+<!-- ===== CONNECTING OVERLAY ===== -->
+<div id="connectOverlay" class="hidden">
+  <div class="connect-box">
+    <div class="spinner"></div>
+    <h3 id="connTitle" style="margin:0 0 6px;font-size:18px">正在加密连接电脑…</h3>
+    <p id="connSub" style="margin:0;font-size:13px;color:var(--muted)">请保持手机与电脑在同一 Wi-Fi 局域网</p>
+    <div id="connDigits" class="digits-box hidden"></div>
+    <p id="connHint" style="margin:0 0 16px;font-size:12px;color:#94a3b8"></p>
+    <button id="cancelConnBtn" class="btn btn-red">取消连接</button>
+  </div>
+</div>
+
+<!-- ===== REMOTE VIEW ===== -->
+<div id="remoteView" class="hidden">
+  <div id="stageTransform">
+    <video id="remoteVideo" autoplay playsinline muted></video>
+  </div>
+  <audio id="remoteAudio" autoplay playsinline class="hidden"></audio>
+  <div id="touchLayer"></div>
+
+  <!-- Virtual cursor (Touchpad mode) -->
+  <div id="virtualCursor" class="hidden">
+    <svg viewBox="0 0 24 24" fill="none">
+      <path d="M4 2.5L20 12.2L12.6 13.7L9.3 20.5L4 2.5Z" fill="#ffffff" stroke="#0f172a" stroke-width="1.8" stroke-linejoin="round"/>
+    </svg>
+  </div>
+  <div id="touchRipple"></div>
+
+  <!-- Zoom reset HUD -->
+  <div id="zoomHud" class="hidden"><span id="zoomHudText">1.5×</span><span style="color:#60a5fa">点击复原 1×</span></div>
+  <div id="remoteToast"></div>
+
+  <!-- Floating Edge-Docking Orb -->
+  <div id="floatingOrb" title="璐线菜单">
+    <svg viewBox="0 0 24 24" fill="none">
+      <rect x="3" y="4.5" width="18" height="12" rx="2.5" stroke="#fff" stroke-width="2"/>
+      <path d="M8.5 20h7" stroke="#fff" stroke-width="2" stroke-linecap="round"/>
+      <circle cx="12" cy="10.5" r="2.2" fill="#93c5fd"/>
+    </svg>
+  </div>
+
+  <!-- Orb Drawer Panel -->
+  <div id="orbBackdrop" class="hidden"></div>
+  <div id="orbPanel" class="hidden">
+    <div class="panel-head">
+      <div style="min-width:0">
+        <div id="panelPeer" class="panel-peer">远程电脑</div>
+        <div id="panelStats" class="panel-stats">准备中…</div>
+      </div>
+      <button id="closePanelBtn" class="close-x">✕</button>
+    </div>
+
+    <button id="disconnectBtn" class="btn btn-red" style="margin-bottom:10px">结束远程</button>
+
+    <div class="sec-label">纯手指操控模式</div>
+    <div class="grid-2">
+      <button id="btnTouchpad" class="pill-btn active">触控板模式</button>
+      <button id="btnDirect" class="pill-btn">指哪点哪</button>
+      <button id="btnControlToggle" class="pill-btn active">键鼠控制：开</button>
+      <button id="btnShortcutToggle" class="pill-btn">快捷键栏：关</button>
+    </div>
+
+    <div class="sec-label">画面缩放（随时支持双指捏合 1×~4×）</div>
+    <div class="grid-3">
+      <button id="btnZoomOut" class="pill-btn">缩小 −</button>
+      <button id="btnZoomReset" class="pill-btn active">1.0× 复原</button>
+      <button id="btnZoomIn" class="pill-btn">放大 +</button>
+    </div>
+
+    <div class="sec-label">输入与剪贴板</div>
+    <div class="grid-3">
+      <button id="btnKeyboard" class="pill-btn">⌨️ 键盘</button>
+      <button id="btnSendClip" class="pill-btn">发送剪贴板</button>
+      <button id="btnCopyClip" class="pill-btn">复制电脑</button>
+    </div>
+
+    <div class="sec-label">声音控制</div>
+    <div class="vol-row">
+      <button id="btnMute" class="pill-btn" style="min-width:74px;min-height:34px">🔊 声音</button>
+      <input id="volSlider" type="range" min="0" max="100" value="100">
+      <span id="volLabel" style="font-size:12px;min-width:34px;text-align:right">100%</span>
+    </div>
+
+    <div class="sec-label">画质与折叠屏分辨率适配（切换绝不取消操控权）</div>
+    <div class="grid-3">
+      <button class="pill-btn q-btn" data-q="adapt">适配本屏 60帧</button>
+      <button class="pill-btn q-btn" data-q="120">120帧 丝滑</button>
+      <button class="pill-btn q-btn" data-q="4k">4K 60帧</button>
+      <button class="pill-btn q-btn" data-q="2k">2K 60帧</button>
+      <button class="pill-btn q-btn" data-q="1080">1080p 60帧</button>
+      <button class="pill-btn q-btn" data-q="720">720p 省流</button>
+    </div>
+
+    <div class="sec-label">显示、方向与电脑隐私</div>
+    <div class="grid-2">
+      <button id="btnFillMode" class="pill-btn">画面：等比清晰</button>
+      <button id="btnPrivacy" class="pill-btn">电脑息屏：开</button>
+      <button id="btnOrient" class="pill-btn">方向：自适应</button>
+      <button id="btnFullscreen" class="pill-btn">全屏沉浸</button>
+    </div>
+  </div>
+
+  <!-- Dockable Shortcut & Modifier Bar -->
+  <div id="shortcutBar" class="hidden">
+    <div class="sc-row">
+      <button class="sc-key" data-mod="ctrl">Ctrl</button>
+      <button class="sc-key" data-mod="alt">Alt</button>
+      <button class="sc-key" data-mod="win">Win/⌘</button>
+      <button class="sc-key" data-mod="shift">Shift</button>
+      <button class="sc-key" data-scan="1">Esc</button>
+      <button class="sc-key" data-scan="15">Tab</button>
+      <button class="sc-key" data-combo="copy">复制</button>
+      <button class="sc-key" data-combo="paste">粘贴</button>
+      <button class="sc-key" data-combo="alttab">切窗</button>
+      <button class="sc-key" data-action="rclick">右键</button>
+      <button class="sc-key" data-action="mclick">中键</button>
+    </div>
+    <div class="sc-row">
+      <button class="sc-key" data-action="ime">⌨️ 输入文字</button>
+      <button class="sc-key" data-scan="83" data-ext="1">Del</button>
+      <button class="sc-key" data-scan="14">⌫</button>
+      <button class="sc-key" data-scan="28">↵</button>
+      <button class="sc-key" data-scan="75" data-ext="1">←</button>
+      <button class="sc-key" data-scan="72" data-ext="1">↑</button>
+      <button class="sc-key" data-scan="80" data-ext="1">↓</button>
+      <button class="sc-key" data-scan="77" data-ext="1">→</button>
+      <button class="sc-key" data-scan="59">F1</button>
+      <button class="sc-key" data-scan="62">F4</button>
+      <button class="sc-key" data-scan="63">F5</button>
+      <button class="sc-key" data-scan="87">F11</button>
+      <button class="sc-key danger" data-action="closebar">收起</button>
+    </div>
+  </div>
+
+  <input id="imeProxy" type="text" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false">
+</div>
+
+<script>
+"use strict";
+
+/* ============================================================================
+ * 1. Pure-JS SHA-256, SHA-512 & RFC 8032 Ed25519 (Zero dependencies)
+ *    100% interoperable with Go crypto/ed25519 and Apple CryptoKit Curve25519.
+ * ==========================================================================*/
+const LuXianCrypto = (() => {
+  const U8 = (n) => new Uint8Array(n);
+  const enc = new TextEncoder();
+  function toHex(bytes) {
+    let s = "";
+    for (let i = 0; i < bytes.length; i++) s += bytes[i].toString(16).padStart(2, "0");
+    return s;
+  }
+  function fromHex(hex) {
+    const clean = (hex || "").trim().toLowerCase();
+    if (!clean || clean.length % 2 !== 0 || !/^[0-9a-f]+$/.test(clean)) return null;
+    const out = U8(clean.length / 2);
+    for (let i = 0; i < out.length; i++) out[i] = parseInt(clean.slice(i * 2, i * 2 + 2), 16);
+    return out;
+  }
+  function concat(...arrs) {
+    let len = 0;
+    for (const a of arrs) len += a.length;
+    const out = U8(len);
+    let off = 0;
+    for (const a of arrs) { out.set(a, off); off += a.length; }
+    return out;
+  }
+
+  // SHA-256
+  const K256 = new Uint32Array([
+    0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
+    0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
+    0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,
+    0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,
+    0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,
+    0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,
+    0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,
+    0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2
+  ]);
+  function sha256(msg) {
+    const data = typeof msg === "string" ? enc.encode(msg) : msg;
+    const bitLen = data.length * 8;
+    const padLen = ((data.length + 9 + 63) >> 6) << 6;
+    const buf = U8(padLen);
+    buf.set(data);
+    buf[data.length] = 0x80;
+    const dv = new DataView(buf.buffer);
+    dv.setUint32(padLen - 8, Math.floor(bitLen / 0x100000000), false);
+    dv.setUint32(padLen - 4, bitLen >>> 0, false);
+    let h0=0x6a09e667,h1=0xbb67ae85,h2=0x3c6ef372,h3=0xa54ff53a,h4=0x510e527f,h5=0x9b05688c,h6=0x1f83d9ab,h7=0x5be0cd19;
+    const w = new Uint32Array(64);
+    const r = (x, n) => (x >>> n) | (x << (32 - n));
+    for (let i = 0; i < padLen; i += 64) {
+      for (let j = 0; j < 16; j++) w[j] = dv.getUint32(i + j * 4, false);
+      for (let j = 16; j < 64; j++) {
+        const s0 = r(w[j-15], 7) ^ r(w[j-15], 18) ^ (w[j-15] >>> 3);
+        const s1 = r(w[j-2], 17) ^ r(w[j-2], 19) ^ (w[j-2] >>> 10);
+        w[j] = (w[j-16] + s0 + w[j-7] + s1) >>> 0;
+      }
+      let a=h0,b=h1,c=h2,d=h3,e=h4,f=h5,g=h6,h=h7;
+      for (let j = 0; j < 64; j++) {
+        const S1 = r(e,6)^r(e,11)^r(e,25);
+        const ch = (e&f)^(~e&g);
+        const t1 = (h + S1 + ch + K256[j] + w[j]) >>> 0;
+        const S0 = r(a,2)^r(a,13)^r(a,22);
+        const maj = (a&b)^(a&c)^(b&c);
+        const t2 = (S0 + maj) >>> 0;
+        h=g; g=f; f=e; e=(d+t1)>>>0; d=c; c=b; b=a; a=(t1+t2)>>>0;
+      }
+      h0=(h0+a)>>>0; h1=(h1+b)>>>0; h2=(h2+c)>>>0; h3=(h3+d)>>>0;
+      h4=(h4+e)>>>0; h5=(h5+f)>>>0; h6=(h6+g)>>>0; h7=(h7+h)>>>0;
+    }
+    const out = U8(32), od = new DataView(out.buffer);
+    [h0,h1,h2,h3,h4,h5,h6,h7].forEach((v, i) => od.setUint32(i * 4, v, false));
+    return out;
+  }
+
+  // SHA-512 using BigInt (compact, zero overflow bugs)
+  const M64 = (1n << 64n) - 1n;
+  const K512 = [
+    0x428a2f98d728ae22n,0x7137449123ef65cdn,0xb5c0fbcfec4d3b2fn,0xe9b5dba58189dbbcn,
+    0x3956c25bf348b538n,0x59f111f1b605d019n,0x923f82a4af194f9bn,0xab1c5ed5da6d8118n,
+    0xd807aa98a3030242n,0x12835b0145706fben,0x243185be4ee4b28cn,0x550c7dc3d5ffb4e2n,
+    0x72be5d74f27b896fn,0x80deb1fe3b1696b1n,0x9bdc06a725c71235n,0xc19bf174cf692694n,
+    0xe49b69c19ef14ad2n,0xefbe4786384f25e3n,0x0fc19dc68b8cd5b5n,0x240ca1cc77ac9c65n,
+    0x2de92c6f592b0275n,0x4a7484aa6ea6e483n,0x5cb0a9dcbd41fbd4n,0x76f988da831153b5n,
+    0x983e5152ee66dfabn,0xa831c66d2db43210n,0xb00327c898fb213fn,0xbf597fc7beef0ee4n,
+    0xc6e00bf33da88fc2n,0xd5a79147930aa725n,0x06ca6351e003826fn,0x142929670a0e6e70n,
+    0x27b70a8546d22ffcn,0x2e1b21385c26c926n,0x4d2c6dfc5ac42aedn,0x53380d139d95b3dfn,
+    0x650a73548baf63den,0x766a0abb3c77b2a8n,0x81c2c92e47edaee6n,0x92722c851482353bn,
+    0xa2bfe8a14cf10364n,0xa81a664bbc423001n,0xc24b8b70d0f89791n,0xc76c51a30654be30n,
+    0xd192e819d6ef5218n,0xd69906245565a910n,0xf40e35855771202an,0x106aa07032bbd1b8n,
+    0x19a4c116b8d2d0c8n,0x1e376c085141ab53n,0x2748774cdf8eeb99n,0x34b0bcb5e19b48a8n,
+    0x391c0cb3c5c95a63n,0x4ed8aa4ae3418acbn,0x5b9cca4f7763e373n,0x682e6ff3d6b2b8a3n,
+    0x748f82ee5defb2fcn,0x78a5636f43172f60n,0x84c87814a1f0ab72n,0x8cc702081a6439ecn,
+    0x90befffa23631e28n,0xa4506cebde82bde9n,0xbef9a3f7b2c67915n,0xc67178f2e372532bn,
+    0xca273eceea26619cn,0xd186b8c721c0c207n,0xeada7dd6cde0eb1en,0xf57d4f7fee6ed178n,
+    0x06f067aa72176fban,0x0a637dc5a2c898a6n,0x113f9804bef90daen,0x1b710b35131c471bn,
+    0x28db77f523047d84n,0x32caab7b40c72493n,0x3c9ebe0a15c9bebcn,0x431d67c49c100d4cn,
+    0x4cc5d4becb3e42b6n,0x597f299cfc657e2an,0x5fcb6fab3ad6faecn,0x6c44198c4a475817n
+  ];
+  const r64 = (x, n) => ((x >> n) | ((x << (64n - n)) & M64)) & M64;
+  function sha512(msg) {
+    const data = typeof msg === "string" ? enc.encode(msg) : msg;
+    const bitLen = BigInt(data.length) * 8n;
+    const padLen = ((data.length + 17 + 127) >> 7) << 7;
+    const buf = U8(padLen);
+    buf.set(data);
+    buf[data.length] = 0x80;
+    for (let i = 0; i < 8; i++) buf[padLen - 1 - i] = Number((bitLen >> BigInt(i * 8)) & 0xffn);
+    const H = [
+      0x6a09e667f3bcc908n,0xbb67ae8584caa73bn,0x3c6ef372fe94f82bn,0xa54ff53a5f1d36f1n,
+      0x510e527fade682d1n,0x9b05688c2b3e6c1fn,0x1f83d9abfb41bd6bn,0x5be0cd19137e2179n
+    ];
+    const W = new Array(80);
+    for (let off = 0; off < padLen; off += 128) {
+      for (let i = 0; i < 16; i++) {
+        let v = 0n;
+        for (let b = 0; b < 8; b++) v = (v << 8n) | BigInt(buf[off + i * 8 + b]);
+        W[i] = v;
+      }
+      for (let i = 16; i < 80; i++) {
+        const s0 = r64(W[i-15], 1n) ^ r64(W[i-15], 8n) ^ (W[i-15] >> 7n);
+        const s1 = r64(W[i-2], 19n) ^ r64(W[i-2], 61n) ^ (W[i-2] >> 6n);
+        W[i] = (W[i-16] + s0 + W[i-7] + s1) & M64;
+      }
+      let [a,b,c,d,e,f,g,h] = H;
+      for (let i = 0; i < 80; i++) {
+        const S1 = r64(e,14n)^r64(e,18n)^r64(e,41n);
+        const ch = (e&f)^((~e & M64)&g);
+        const t1 = (h + S1 + ch + K512[i] + W[i]) & M64;
+        const S0 = r64(a,28n)^r64(a,34n)^r64(a,39n);
+        const maj = (a&b)^(a&c)^(b&c);
+        const t2 = (S0 + maj) & M64;
+        h=g; g=f; f=e; e=(d+t1)&M64; d=c; c=b; b=a; a=(t1+t2)&M64;
+      }
+      H[0]=(H[0]+a)&M64; H[1]=(H[1]+b)&M64; H[2]=(H[2]+c)&M64; H[3]=(H[3]+d)&M64;
+      H[4]=(H[4]+e)&M64; H[5]=(H[5]+f)&M64; H[6]=(H[6]+g)&M64; H[7]=(H[7]+h)&M64;
+    }
+    const out = U8(64);
+    for (let i = 0; i < 8; i++) {
+      for (let b = 0; b < 8; b++) out[i * 8 + b] = Number((H[i] >> BigInt((7 - b) * 8)) & 0xffn);
+    }
+    return out;
+  }
+
+  // Ed25519 (RFC 8032) over F_p
+  const P = (1n << 255n) - 19n;
+  const L = (1n << 252n) + 27742317777372353535851937790883648493n;
+  const mod = (a, m = P) => { const r = a % m; return r >= 0n ? r : r + m; };
+  function powMod(b, e, m = P) {
+    let r = 1n; b = mod(b, m);
+    while (e > 0n) { if (e & 1n) r = (r * b) % m; b = (b * b) % m; e >>= 1n; }
+    return r;
+  }
+  const inv = (x) => powMod(x, P - 2n);
+  const D = mod(-121665n * inv(121666n));
+  const D2 = mod(2n * D);
+  const SQRT_M1 = powMod(2n, (P - 1n) >> 2n);
+  const By = mod(4n * inv(5n));
+  const Bx = 15112221349535400772501151409588531511454012693041857206046113283949847762202n;
+  const BASE = [Bx, By, 1n, mod(Bx * By)];
+  const ZERO = [0n, 1n, 1n, 0n];
+
+  function pointAdd(p, q) {
+    const [X1,Y1,Z1,T1] = p, [X2,Y2,Z2,T2] = q;
+    const A = mod((Y1 - X1) * (Y2 - X2));
+    const B = mod((Y1 + X1) * (Y2 + X2));
+    const C = mod(T1 * D2 * T2);
+    const DD = mod(2n * Z1 * Z2);
+    const E = mod(B - A), F = mod(DD - C), G = mod(DD + C), H = mod(B + A);
+    return [mod(E * F), mod(G * H), mod(F * G), mod(E * H)];
+  }
+  function pointMul(pt, k) {
+    let r = ZERO, a = pt;
+    while (k > 0n) {
+      if (k & 1n) r = pointAdd(r, a);
+      a = pointAdd(a, a);
+      k >>= 1n;
+    }
+    return r;
+  }
+  function encodePoint(pt) {
+    const zi = inv(pt[2]);
+    const x = mod(pt[0] * zi), y = mod(pt[1] * zi);
+    const b = leBytes(y, 32);
+    if (x & 1n) b[31] |= 0x80;
+    return b;
+  }
+  function decodePoint(bytes) {
+    if (!bytes || bytes.length !== 32) return null;
+    const sign = (bytes[31] >> 7) & 1;
+    const copy = bytes.slice(); copy[31] &= 0x7f;
+    const y = leInt(copy);
+    if (y >= P) return null;
+    const y2 = mod(y * y);
+    const u = mod(y2 - 1n);
+    const v = mod(D * y2 + 1n);
+    const v3 = mod(v * v * v);
+    const v7 = mod(v3 * v3 * v);
+    let x = mod(u * v3 * powMod(mod(u * v7), (P - 5n) >> 3n));
+    const vx2 = mod(v * x * x);
+    if (vx2 !== u) {
+      if (vx2 === mod(-u)) x = mod(x * SQRT_M1);
+      else return null;
+    }
+    if (x === 0n && sign === 1) return null;
+    if (Number(x & 1n) !== sign) x = mod(-x);
+    return [x, y, 1n, mod(x * y)];
+  }
+  function leInt(bytes) {
+    let n = 0n;
+    for (let i = bytes.length - 1; i >= 0; i--) n = (n << 8n) | BigInt(bytes[i]);
+    return n;
+  }
+  function leBytes(n, len) {
+    const out = U8(len);
+    for (let i = 0; i < len; i++) { out[i] = Number((n >> BigInt(i * 8)) & 0xffn); }
+    return out;
+  }
+  function expandSeed(seed32) {
+    const h = sha512(seed32);
+    h[0] &= 248; h[31] &= 127; h[31] |= 64;
+    return { s: leInt(h.subarray(0, 32)), prefix: h.subarray(32, 64) };
+  }
+  function publicKeyFromSeed(seed32) {
+    const { s } = expandSeed(seed32);
+    return encodePoint(pointMul(BASE, s));
+  }
+  function sign(seed32, msgBytes) {
+    const { s, prefix } = expandSeed(seed32);
+    const pub = encodePoint(pointMul(BASE, s));
+    const r = mod(leInt(sha512(concat(prefix, msgBytes))), L);
+    const R = encodePoint(pointMul(BASE, r));
+    const k = mod(leInt(sha512(concat(R, pub, msgBytes))), L);
+    const S = mod(r + k * s, L);
+    return concat(R, leBytes(S, 32));
+  }
+  function verify(pubBytes, msgBytes, sigBytes) {
+    if (!pubBytes || pubBytes.length !== 32 || !sigBytes || sigBytes.length !== 64) return false;
+    const A = decodePoint(pubBytes);
+    const R = decodePoint(sigBytes.subarray(0, 32));
+    if (!A || !R) return false;
+    const S = leInt(sigBytes.subarray(32, 64));
+    if (S >= L) return false;
+    const k = mod(leInt(sha512(concat(sigBytes.subarray(0, 32), pubBytes, msgBytes))), L);
+    const lhs = encodePoint(pointMul(BASE, S));
+    const rhs = encodePoint(pointAdd(R, pointMul(A, k)));
+    for (let i = 0; i < 32; i++) if (lhs[i] !== rhs[i]) return false;
+    return true;
+  }
+  function fingerprint(pubHex) {
+    const raw = fromHex(pubHex);
+    if (!raw || raw.length !== 32) return "";
+    const h = toHex(sha256(raw).subarray(0, 8)).toUpperCase();
+    return [h.slice(0,4),h.slice(4,8),h.slice(8,12),h.slice(12,16)].join(" ");
+  }
+  function randomSeed() {
+    const b = U8(32);
+    if (typeof crypto !== "undefined" && crypto.getRandomValues) crypto.getRandomValues(b);
+    else for (let i = 0; i < 32; i++) b[i] = Math.floor(Math.random() * 256);
+    return b;
+  }
+  return { toHex, fromHex, sha256, sha512, publicKeyFromSeed, sign, verify, fingerprint, randomSeed, enc };
+})();
+
+/* ============================================================================
+ * 2. Persistent Identity & Trusted Device Store (Zero Accounts)
+ * ==========================================================================*/
+const STORE_KEY = "luxian_mobile_state_v1";
+function loadStore() {
+  try {
+    const raw = localStorage.getItem(STORE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      const seed = LuXianCrypto.fromHex(parsed.seedHex);
+      if (seed && seed.length === 32) {
+        const pub = LuXianCrypto.toHex(LuXianCrypto.publicKeyFromSeed(seed));
+        return {
+          seedHex: parsed.seedHex,
+          pubHex: pub,
+          deviceID: LuXianCrypto.fingerprint(pub),
+          deviceName: parsed.deviceName || "华为 Pura Max",
+          devices: Array.isArray(parsed.devices) ? parsed.devices : []
+        };
+      }
+    }
+  } catch {}
+  const seed = LuXianCrypto.randomSeed();
+  const seedHex = LuXianCrypto.toHex(seed);
+  const pubHex = LuXianCrypto.toHex(LuXianCrypto.publicKeyFromSeed(seed));
+  const st = {
+    seedHex,
+    pubHex,
+    deviceID: LuXianCrypto.fingerprint(pubHex),
+    deviceName: "华为 Pura Max",
+    devices: []
+  };
+  saveStore(st);
+  return st;
+}
+function saveStore(st) {
+  try {
+    localStorage.setItem(STORE_KEY, JSON.stringify({
+      seedHex: st.seedHex,
+      deviceName: st.deviceName,
+      devices: st.devices
+    }));
+  } catch {}
+}
+const store = loadStore();
+function upsertTrusted(pubHex, name, endpoint, deviceID) {
+  const key = pubHex.toLowerCase();
+  const now = Date.now();
+  const idx = store.devices.findIndex(d => d.pubKey === key);
+  const item = { pubKey: key, name: name || endpoint, endpoint, deviceID: deviceID || LuXianCrypto.fingerprint(key), lastConnected: now };
+  if (idx >= 0) store.devices[idx] = { ...store.devices[idx], ...item };
+  else store.devices.unshift(item);
+  store.devices.sort((a, b) => (b.lastConnected || 0) - (a.lastConnected || 0));
+  saveStore(store);
+  renderTrusted();
+  try {
+    if (window.LuXianHarmony && typeof window.LuXianHarmony.saveDevice === "function") {
+      window.LuXianHarmony.saveDevice(JSON.stringify(item));
+    }
+  } catch {}
+}
+function revokeTrusted(pubHex) {
+  store.devices = store.devices.filter(d => d.pubKey !== pubHex.toLowerCase());
+  saveStore(store);
+  renderTrusted();
+}
+
+/* ============================================================================
+ * 3. Foldable Posture Detection (Huawei Pura Max Unfolded + Folded)
+ * ==========================================================================*/
+const posture = {
+  mode: "folded", // "unfolded" | "folded"
+  landscape: false,
+  nativeStatus: null,
+  width: window.innerWidth,
+  height: window.innerHeight,
+  dpr: Math.min(window.devicePixelRatio || 2, 3)
+};
+function updatePosture(nativeInfo) {
+  const w = window.innerWidth || document.documentElement.clientWidth || 390;
+  const h = window.innerHeight || document.documentElement.clientHeight || 844;
+  posture.width = w;
+  posture.height = h;
+  posture.dpr = Math.min(window.devicePixelRatio || 2, 3);
+  posture.landscape = w > h;
+  const minSide = Math.min(w, h);
+  const aspect = Math.max(w, h) / Math.max(1, minSide);
+  if (nativeInfo && typeof nativeInfo.status === "string") {
+    posture.nativeStatus = nativeInfo.status;
+    posture.mode = (nativeInfo.status === "expanded" || nativeInfo.status === "half_folded") ? "unfolded" : "folded";
+  } else {
+    // Huawei Pura Max / foldable unfolded inner screen has wide minSide (>=500 CSS px) or near-tablet ratio (<1.68 with >=460px)
+    posture.mode = (minSide >= 500 || (minSide >= 440 && aspect < 1.72)) ? "unfolded" : "folded";
+  }
+  document.body.classList.toggle("posture-unfolded", posture.mode === "unfolded");
+  document.body.classList.toggle("posture-folded", posture.mode === "folded");
+  const label = (posture.mode === "unfolded" ? "展开大屏态" : "合盖外屏态") + " · " + (posture.landscape ? "横屏" : "竖屏");
+  const pill = document.getElementById("posturePill");
+  if (pill) pill.textContent = label;
+  if (session && session.live) {
+    clampViewport();
+    applyStageTransform();
+    snapOrbToEdge(false);
+    updateCursorDOM();
+  }
+}
+window.__luxianFoldChange = function(status, w, h, top, bottom, left, right) {
+  if (typeof top === "number") document.documentElement.style.setProperty("--sat", top + "px");
+  if (typeof bottom === "number") document.documentElement.style.setProperty("--sab", bottom + "px");
+  if (typeof left === "number") document.documentElement.style.setProperty("--sal", left + "px");
+  if (typeof right === "number") document.documentElement.style.setProperty("--sar", right + "px");
+  updatePosture({ status, w, h });
+  if (session && session.live) {
+    showToast(posture.mode === "unfolded" ? "已切换展开大屏态（连接保持在线）" : "已切换合盖外屏态（连接保持在线）");
+  }
+};
+window.addEventListener("resize", () => updatePosture());
+if (window.visualViewport) window.visualViewport.addEventListener("resize", () => updatePosture());
+
+function nativeScreenQuality(fps = 60) {
+  const pw = Math.round(Math.max(posture.width, posture.height) * posture.dpr);
+  const ph = Math.round(Math.min(posture.width, posture.height) * posture.dpr);
+  // Keep crisp aspect ratio matching current orientation
+  let w = posture.landscape ? pw : ph;
+  let h = posture.landscape ? ph : pw;
+  if (w < 960 && h < 960) {
+    const scale = 1280 / Math.max(w, h);
+    w = Math.round(w * scale);
+    h = Math.round(h * scale);
+  }
+  if (w > 2560 || h > 2560) {
+    const scale = 2560 / Math.max(w, h);
+    w = Math.round(w * scale);
+    h = Math.round(h * scale);
+  }
+  w = Math.max(640, w & ~1);
+  h = Math.max(480, h & ~1);
+  const pixels = w * h;
+  let kbps = fps >= 100 ? 28000 : 18000;
+  if (pixels >= 2400 * 1400) kbps = fps >= 100 ? 38000 : 28000;
+  return { Width: w, Height: h, FPS: fps, Kbps: kbps };
+}
+
+/* ============================================================================
+ * 4. Haptic, Audio (Windows Opus + Mac PCM16 DataChannel) & WakeLock
+ * ==========================================================================*/
+function haptic(ms = 12) {
+  try {
+    if (window.LuXianHarmony && typeof window.LuXianHarmony.vibrate === "function") {
+      window.LuXianHarmony.vibrate(ms);
+      return;
+    }
+    if (navigator.vibrate) navigator.vibrate(ms);
+  } catch {}
+}
+
+let audioCtx = null;
+let audioGain = null;
+let pcmNextTime = 0;
+let userVolume = 1.0;
+let userMuted = false;
+let backgroundMuted = false;
+
+function ensureAudioUnlocked() {
+  try {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return;
+    if (!audioCtx) {
+      audioCtx = new AC({ sampleRate: 48000 });
+      audioGain = audioCtx.createGain();
+      audioGain.connect(audioCtx.destination);
+      applyAudioGain();
+    }
+    if (audioCtx.state === "suspended") audioCtx.resume();
+  } catch {}
+}
+function applyAudioGain() {
+  const effective = (userMuted || backgroundMuted) ? 0 : userVolume;
+  const el = document.getElementById("remoteAudio");
+  if (el) {
+    el.muted = effective <= 0.001;
+    el.volume = Math.max(0, Math.min(1, effective));
+  }
+  if (audioGain && audioCtx) {
+    audioGain.gain.setTargetAtTime(effective, audioCtx.currentTime, 0.015);
+  }
+  const btn = document.getElementById("btnMute");
+  if (btn) btn.textContent = userMuted ? "🔇 已静音" : "🔊 声音";
+  const lbl = document.getElementById("volLabel");
+  if (lbl) lbl.textContent = Math.round(userVolume * 100) + "%";
+}
+function playMacPCM16(arrayBuffer) {
+  if (!audioCtx || !audioGain) return;
+  const u8 = new Uint8Array(arrayBuffer);
+  if (u8.length < 8 || u8[0] !== 80 || u8[1] !== 67 || u8[2] !== 77 || u8[3] !== 49) return; // "PCM1"
+  const sampleCount = (u8.length - 4) >> 2; // stereo Int16
+  if (sampleCount <= 0) return;
+  const dv = new DataView(arrayBuffer, 4);
+  const buf = audioCtx.createBuffer(2, sampleCount, 48000);
+  const chL = buf.getChannelData(0), chR = buf.getChannelData(1);
+  for (let i = 0; i < sampleCount; i++) {
+    chL[i] = dv.getInt16(i * 4, true) / 32768;
+    chR[i] = dv.getInt16(i * 4 + 2, true) / 32768;
+  }
+  const now = audioCtx.currentTime;
+  if (pcmNextTime < now - 0.08 || pcmNextTime > now + 0.16) pcmNextTime = now + 0.025;
+  const src = audioCtx.createBufferSource();
+  src.buffer = buf;
+  src.connect(audioGain);
+  src.start(pcmNextTime);
+  pcmNextTime += buf.duration;
+}
+
+let wakeLockSentinel = null;
+async function setKeepAwake(on) {
+  try {
+    if (window.LuXianHarmony && typeof window.LuXianHarmony.setKeepScreenOn === "function") {
+      window.LuXianHarmony.setKeepScreenOn(!!on);
+    }
+  } catch {}
+  try {
+    if (on && navigator.wakeLock) {
+      if (!wakeLockSentinel) wakeLockSentinel = await navigator.wakeLock.request("screen");
+    } else if (!on && wakeLockSentinel) {
+      await wakeLockSentinel.release();
+      wakeLockSentinel = null;
+    }
+  } catch {}
+}
+
+/* ============================================================================
+ * 5. Background-Safe Heartbeat Worker (Resists Mobile App-Switch Throttling)
+ * ==========================================================================*/
+function createPingTicker(cb) {
+  let worker = null, fallback = null;
+  try {
+    const blob = new Blob(["setInterval(()=>postMessage(1),250);"], { type: "application/javascript" });
+    worker = new Worker(URL.createObjectURL(blob));
+    worker.onmessage = cb;
+  } catch {
+    fallback = setInterval(cb, 250);
+  }
+  return () => {
+    if (worker) { worker.terminate(); worker = null; }
+    if (fallback) { clearInterval(fallback); fallback = null; }
+  };
+}
+
+/* ============================================================================
+ * 6. WebRTC Remote Session Engine (Full Desktop v2 Parity + Auto-Reconnect)
+ * ==========================================================================*/
+let session = null;
+let reconnectTimer = null;
+let lastTarget = null;
+let toastTimer = null;
+
+function showToast(msg) {
+  const el = document.getElementById("remoteToast");
+  if (!el) return;
+  el.textContent = msg;
+  el.classList.add("show");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove("show"), 2200);
+}
+function showHomeNotice(msg, isErr = false) {
+  const el = document.getElementById("homeNotice");
+  if (!el) return;
+  if (!msg) { el.classList.add("hidden"); return; }
+  el.textContent = msg;
+  el.classList.toggle("error", isErr);
+  el.classList.remove("hidden");
+}
+
+function extractSDPFingerprint(sdp) {
+  const lines = sdp.split(/\r?\n/);
+  const fps = [];
+  for (const l of lines) {
+    const t = l.trim();
+    if (t.startsWith("a=fingerprint:sha-256 ")) {
+      const hex = t.split(/\s+/)[1].replace(/:/g, "").toUpperCase();
+      if (hex.length === 64) fps.push(hex);
+    }
+  }
+  if (!fps.length) return null;
+  const first = fps[0];
+  if (fps.some(x => x !== first)) return null;
+  return {
+    full: first,
+    digits: [first.slice(0,4),first.slice(4,8),first.slice(8,12),first.slice(12,16)].join(" ")
+  };
+}
+
+function normalizeEndpoint(raw) {
+  let s = (raw || "").trim();
+  if (!s) s = location.host;
+  s = s.replace(/^https?:\/\//i, "").replace(/\/.*$/, "");
+  if (s.includes("#")) s = s.split("#")[0].trim();
+  if (!s.includes(":")) s += ":47988";
+  return s;
+}
+
+function buildBaseUrl(endpoint) {
+  const ep = normalizeEndpoint(endpoint);
+  if (ep === location.host && location.protocol === "https:") return "";
+  return "https://" + ep;
+}
+
+async function postJSON(url, body, signal) {
+  const res = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+    cache: "no-store",
+    signal
+  });
+  let data = null;
+  try { data = await res.json(); } catch {}
+  return { status: res.status, data };
+}
+
+function startSession(target, isSilentReconnect = false) {
+  clearTimeout(reconnectTimer);
+  reconnectTimer = null;
+  ensureAudioUnlocked();
+
+  if (session) stopSession("重新连接", true);
+  lastTarget = target;
+
+  const ctrl = new AbortController();
+  const s = {
+    target,
+    ctrl,
+    pc: null,
+    dc: null,
+    stopTicker: null,
+    live: false,
+    ended: false,
+    userClosed: false,
+    peerStopped: false,
+    canControl: false,
+    controlling: false,
+    canHear: false,
+    privacyActive: true,
+    fillMode: false,
+    touchMode: "touchpad", // "touchpad" | "direct"
+    peerName: target.name || target.endpoint,
+    quality: nativeScreenQuality(60),
+    seq: 0,
+    pingSentAt: {},
+    rttMs: 0,
+    fps: 0,
+    lastFrameCount: 0,
+    lastStatsAt: 0,
+    lastRemoteClip: "",
+    statsTimer: null,
+    discTimer: null
+  };
+  session = s;
+
+  if (!isSilentReconnect) {
+    document.getElementById("connTitle").textContent = target.trusted ? ("正在免码直连 " + s.peerName + "…") : "正在加密连接电脑…";
+    document.getElementById("connSub").textContent = "地址 " + target.endpoint;
+    document.getElementById("connDigits").classList.add("hidden");
+    document.getElementById("connHint").textContent = target.trusted ? "已信任设备，正在快速建立低延迟视频通道…" : "首次配对需在电脑端核对 4 组确认码";
+    document.getElementById("connectOverlay").classList.remove("hidden");
+  } else {
+    showToast("网络恢复，正在静默重连 " + s.peerName + "…");
+  }
+
+  runHandshakeWithRetry(s, isSilentReconnect);
+}
+
+async function runHandshakeWithRetry(s, isSilentReconnect) {
+  const maxAttempts = 3;
+  let lastErr = "无法连接电脑，请确认在同一局域网且电脑端已开启璐线";
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    if (s.ended || s !== session) return;
+    try {
+      await runSingleHandshake(s);
+      return;
+    } catch (err) {
+      lastErr = err && err.message ? err.message : String(err);
+      const fatal = err && err.fatal;
+      if (fatal || s.ended || s !== session || attempt >= maxAttempts) break;
+      await new Promise(r => setTimeout(r, attempt * 350));
+    }
+  }
+  if (s.ended || s !== session) return;
+  const shouldAutoRetry = isSilentReconnect && s.target.trusted && !s.userClosed && !s.peerStopped;
+  finishSession(s, lastErr, !shouldAutoRetry);
+}
+
+async function runSingleHandshake(s) {
+  const base = buildBaseUrl(s.target.endpoint);
+  const pc = new RTCPeerConnection({ iceServers: [], bundlePolicy: "max-bundle" });
+  s.pc = pc;
+
+  const vTrans = pc.addTransceiver("video", { direction: "recvonly" });
+  try {
+    if (RTCRtpReceiver.getCapabilities && vTrans.setCodecPreferences) {
+      const caps = RTCRtpReceiver.getCapabilities("video");
+      if (caps && caps.codecs) {
+        const h264 = caps.codecs.filter(c => /h264/i.test(c.mimeType));
+        const rest = caps.codecs.filter(c => !/h264/i.test(c.mimeType));
+        if (h264.length) vTrans.setCodecPreferences([...h264, ...rest]);
+      }
+    }
+  } catch {}
+  pc.addTransceiver("audio", { direction: "recvonly" });
+
+  const dc = pc.createDataChannel("framedesk.v1", { ordered: true });
+  s.dc = dc;
+  bindControlChannel(s, dc);
+
+  pc.ondatachannel = (ev) => {
+    if (ev.channel && ev.channel.label === "framedesk.audio.v1") {
+      ev.channel.binaryType = "arraybuffer";
+      ev.channel.onmessage = (m) => {
+        if (m.data instanceof ArrayBuffer) playMacPCM16(m.data);
+      };
+    }
+  };
+
+  pc.ontrack = (ev) => {
+    try {
+      if (ev.receiver && "playoutDelayHint" in ev.receiver) ev.receiver.playoutDelayHint = 0;
+    } catch {}
+    const stream = ev.streams && ev.streams[0] ? ev.streams[0] : new MediaStream([ev.track]);
+    if (ev.track.kind === "video") {
+      const v = document.getElementById("remoteVideo");
+      v.srcObject = stream;
+      v.play().catch(() => {});
+    } else if (ev.track.kind === "audio") {
+      const a = document.getElementById("remoteAudio");
+      a.srcObject = stream;
+      applyAudioGain();
+      a.play().catch(() => {});
+    }
+  };
+
+  pc.oniceconnectionstatechange = () => {
+    if (s.ended || s !== session) return;
+    const st = pc.iceConnectionState;
+    if (st === "connected" || st === "completed") {
+      clearTimeout(s.discTimer); s.discTimer = null;
+    } else if (st === "disconnected") {
+      if (!s.discTimer) {
+        s.discTimer = setTimeout(() => {
+          if (s === session && !s.ended) finishSession(s, "局域网连接波动，已断开", false);
+        }, 10000);
+      }
+    } else if (st === "failed" || st === "closed") {
+      clearTimeout(s.discTimer); s.discTimer = null;
+      if (s.live) finishSession(s, "连接已断开", false);
+    }
+  };
+
+  const offer = await pc.createOffer();
+  await pc.setLocalDescription(offer);
+  // Wait for ICE gathering (capped at 1.4s so mDNS never stalls first-click connect)
+  if (pc.iceGatheringState !== "complete") {
+    await new Promise(resolve => {
+      const t = setTimeout(resolve, 1400);
+      pc.onicegatheringstatechange = () => {
+        if (pc.iceGatheringState === "complete") { clearTimeout(t); resolve(); }
+      };
+    });
+  }
+  const localSDP = pc.localDescription.sdp;
+  const fp = extractSDPFingerprint(localSDP);
+  if (!fp) throw Object.assign(new Error("无法生成 DTLS 证书指纹"), { fatal: true });
+
+  // Step 1: POST /challenge
+  const chRes = await postJSON(base + "/challenge", {}, s.ctrl.signal);
+  if (chRes.status !== 200 || !chRes.data || !chRes.data.Nonce) {
+    throw new Error("无法连接电脑服务，请确认电脑端璐线已启动");
+  }
+  const ch = chRes.data;
+  const certHash = (ch.CertHash || "").toLowerCase();
+  if (!certHash || certHash.length !== 64) {
+    throw Object.assign(new Error("电脑端版本过旧，请升级电脑端璐线"), { fatal: true });
+  }
+  if (s.target.trusted) {
+    if ((ch.DevicePub || "").toLowerCase() !== s.target.pubKey.toLowerCase()) {
+      throw Object.assign(new Error("电脑身份指纹变更，已拦截连接"), { fatal: true });
+    }
+  } else {
+    if (!certHash.startsWith(s.target.pin.toLowerCase())) {
+      throw Object.assign(new Error("控制码与该电脑不符，请重新核对"), { fatal: true });
+    }
+  }
+  const hostPayload = LuXianCrypto.enc.encode(`framedesk-host-v2|${ch.Nonce.toLowerCase()}|${certHash}`);
+  const okHost = LuXianCrypto.verify(
+    LuXianCrypto.fromHex(ch.DevicePub),
+    hostPayload,
+    LuXianCrypto.fromHex(ch.Sig)
+  );
+  if (!okHost) throw Object.assign(new Error("电脑身份签名核验失败"), { fatal: true });
+
+  if (!s.target.trusted) {
+    document.getElementById("connTitle").textContent = "等待电脑端批准连接…";
+    document.getElementById("connDigits").textContent = fp.digits;
+    document.getElementById("connDigits").classList.remove("hidden");
+    document.getElementById("connHint").textContent = "请在电脑弹窗中核对以上 4 组数字，点击「核对一致，开始共享」";
+  }
+
+  // Step 2: Sign & POST /pair
+  const seed = LuXianCrypto.fromHex(store.seedHex);
+  const clientPayload = LuXianCrypto.enc.encode(`framedesk-client-v2|${ch.Nonce.toLowerCase()}|${certHash}|${fp.full.toUpperCase()}`);
+  const sigHex = LuXianCrypto.toHex(LuXianCrypto.sign(seed, clientPayload));
+
+  const reqBody = {
+    Version: 2,
+    Mode: s.target.trusted ? "trusted" : "invite",
+    Nonce: ch.Nonce,
+    SDP: localSDP,
+    Quality: s.quality,
+    Audio: true,
+    DeviceName: store.deviceName || "华为 Pura Max",
+    DevicePub: store.pubHex,
+    Signature: sigHex,
+    Trust: !!s.target.requestTrust,
+    ScreenWidth: s.quality.Width,
+    ScreenHeight: s.quality.Height,
+    Privacy: true
+  };
+  const pairRes = await postJSON(base + "/pair", reqBody, s.ctrl.signal);
+  if (pairRes.status === 409) throw new Error("电脑当前已有活跃远程会话，稍后自动重试");
+  if (pairRes.status === 403) {
+    const code = pairRes.data && pairRes.data.error;
+    if (code === "untrusted") throw Object.assign(new Error("电脑已取消对本手机的信任，请重新扫码配对"), { fatal: true });
+    if (code === "invite_closed") throw Object.assign(new Error("电脑未开启控制码，请先点击电脑端「生成本机控制码」"), { fatal: true });
+    throw Object.assign(new Error("电脑端拒绝了本次连接，或控制码已过期"), { fatal: true });
+  }
+  if (pairRes.status !== 200 || !pairRes.data || !pairRes.data.SDP) {
+    throw new Error("电脑端协商画面失败 (" + pairRes.status + ")");
+  }
+
+  const ans = pairRes.data;
+  s.peerName = ans.DeviceName || ch.DeviceName || s.target.endpoint;
+  s.canControl = !!ans.Input;
+  s.canHear = !!ans.Audio;
+  s.privacyActive = ans.PrivacyActive !== false;
+
+  if (ans.Trusted && s.target.requestTrust) {
+    upsertTrusted(ans.DevicePub || ch.DevicePub, s.peerName, s.target.endpoint, ans.DeviceID || ch.DeviceID);
+    s.target = { ...s.target, trusted: true, pubKey: (ans.DevicePub || ch.DevicePub).toLowerCase(), name: s.peerName };
+    lastTarget = s.target;
+  } else if (s.target.trusted) {
+    upsertTrusted(s.target.pubKey, s.peerName, s.target.endpoint, ans.DeviceID || ch.DeviceID);
+  }
+
+  await pc.setRemoteDescription({ type: "answer", sdp: ans.SDP });
+}
+
+function bindControlChannel(s, dc) {
+  dc.onopen = () => {
+    if (s !== session || s.ended) return;
+    enterLive(s);
+  };
+  dc.onclose = () => {
+    if (s !== session || s.ended) return;
+    if (s.live) finishSession(s, "控制通道已关闭", false);
+  };
+  dc.onmessage = (ev) => {
+    if (s !== session || s.ended || typeof ev.data !== "string") return;
+    let msg;
+    try { msg = JSON.parse(ev.data); } catch { return; }
+    switch (msg.type) {
+      case "pong": {
+        const t0 = s.pingSentAt[msg.seq];
+        if (t0) {
+          s.rttMs = Math.round(performance.now() - t0);
+          delete s.pingSentAt[msg.seq];
+        }
+        break;
+      }
+      case "cursorShape":
+        updateCursorShape(msg.shape || "arrow");
+        break;
+      case "clipboard":
+        if (msg.text && msg.text !== s.lastRemoteClip) {
+          s.lastRemoteClip = msg.text;
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(msg.text).catch(() => {});
+          }
+          showToast("已收到电脑剪贴板内容");
+        }
+        break;
+      case "privacy":
+        s.privacyActive = !!msg.enabled;
+        syncPanelUI();
+        showToast(s.privacyActive ? "已开启电脑隐私息屏" : "已恢复电脑亮屏");
+        break;
+      case "quality":
+        showToast(msg.message === "ok" ? "画质切换完成（触控权保持开启）" : "已回退原画质");
+        break;
+      case "inputNotice":
+        if (msg.message) showToast(msg.message);
+        break;
+      case "bye":
+        s.peerStopped = true;
+        finishSession(s, "电脑端主动结束了远程共享", true);
+        break;
+      case "error":
+        if (msg.message) finishSession(s, msg.message, false);
+        break;
+    }
+  };
+}
+
+function sendControl(obj) {
+  if (!session || !session.dc || session.dc.readyState !== "open") return;
+  try { session.dc.send(JSON.stringify(obj)); } catch {}
+}
+
+function enterLive(s) {
+  if (s.live) return;
+  s.live = true;
+  document.getElementById("connectOverlay").classList.add("hidden");
+  document.getElementById("homeView").classList.add("hidden");
+  document.getElementById("remoteView").classList.remove("hidden");
+  resetViewport();
+  setKeepAwake(true);
+
+  if (s.canControl) {
+    s.controlling = true;
+    sendControl({ type: "activate" });
+    sendControl({ type: "cursor", show: false });
+  }
+  syncPanelUI();
+  initOrbPosition();
+  scheduleOrbDock();
+
+  s.stopTicker = createPingTicker(() => {
+    if (s !== session || s.ended) return;
+    if (s.dc && s.dc.readyState === "open") {
+      const seq = ++s.seq;
+      s.pingSentAt[seq] = performance.now();
+      const keys = Object.keys(s.pingSentAt);
+      if (keys.length > 20) delete s.pingSentAt[keys[0]];
+      sendControl({ type: "ping", seq });
+    }
+  });
+
+  s.statsTimer = setInterval(async () => {
+    if (s !== session || s.ended || !s.pc) return;
+    try {
+      const stats = await s.pc.getStats();
+      stats.forEach(r => {
+        if (r.type === "inbound-rtp" && r.kind === "video") {
+          const now = performance.now();
+          if (typeof r.framesPerSecond === "number") s.fps = Math.round(r.framesPerSecond);
+          else if (s.lastStatsAt && r.framesDecoded >= s.lastFrameCount) {
+            s.fps = Math.round((r.framesDecoded - s.lastFrameCount) / ((now - s.lastStatsAt) / 1000));
+          }
+          s.lastFrameCount = r.framesDecoded || 0;
+          s.lastStatsAt = now;
+        }
+      });
+    } catch {}
+    syncStatsLabel();
+  }, 1000);
+
+  showToast("已连接 " + s.peerName + " · 双指捏合可缩放画面");
+}
+
+function stopSession(reason = "已断开连接", userStopped = true) {
+  clearTimeout(reconnectTimer);
+  reconnectTimer = null;
+  if (!session) return;
+  const s = session;
+  s.userClosed = userStopped;
+  if (userStopped) sendControl({ type: "bye" });
+  finishSession(s, reason, true);
+}
+
+function finishSession(s, reason, noAutoReconnect) {
+  if (s.ended) return;
+  s.ended = true;
+  clearTimeout(s.discTimer);
+  clearInterval(s.statsTimer);
+  if (s.stopTicker) s.stopTicker();
+  try { s.ctrl.abort(); } catch {}
+  try { if (s.dc) s.dc.close(); } catch {}
+  try { if (s.pc) s.pc.close(); } catch {}
+
+  const canSilentReconnect = !noAutoReconnect && !s.userClosed && !s.peerStopped && s.live && s.target && s.target.trusted;
+  if (session === s) session = null;
+
+  if (canSilentReconnect) {
+    let delay = 1500;
+    showToast("连接中断，正在自动重连…");
+    reconnectTimer = setTimeout(() => {
+      if (!session && lastTarget) startSession(lastTarget, true);
+    }, delay);
+    return;
+  }
+
+  setKeepAwake(false);
+  closeOrbPanel();
+  document.getElementById("shortcutBar").classList.add("hidden");
+  document.getElementById("connectOverlay").classList.add("hidden");
+  document.getElementById("remoteView").classList.add("hidden");
+  document.getElementById("homeView").classList.remove("hidden");
+  const v = document.getElementById("remoteVideo");
+  v.srcObject = null;
+  const a = document.getElementById("remoteAudio");
+  a.srcObject = null;
+  if (reason) showHomeNotice(reason, !s.userClosed && !s.peerStopped);
+}
+
+// Background / App-switch residency (same as Desktop Space-switch!)
+document.addEventListener("visibilitychange", () => {
+  if (!session || !session.live) return;
+  if (document.hidden) {
+    backgroundMuted = true;
+    applyAudioGain();
+    sendControl({ type: "release" });
+  } else {
+    backgroundMuted = false;
+    applyAudioGain();
+    ensureAudioUnlocked();
+    sendControl({ type: "keyframe" });
+    setKeepAwake(true);
+  }
+});
+
+/* ============================================================================
+ * 7. Viewport Zoom/Pan + Pure-Finger Touch Engine (1.0x ~ 4.0x Pinch-to-Zoom)
+ * ==========================================================================*/
+const vp = {
+  scale: 1.0,
+  panX: 0,
+  panY: 0,
+  cursorU: 0.5,
+  cursorV: 0.5,
+  dragging: false
+};
+
+function getBaseVideoRect() {
+  const cw = window.innerWidth || 1;
+  const ch = window.innerHeight || 1;
+  const v = document.getElementById("remoteVideo");
+  const vw = (v && v.videoWidth) || (session && session.quality.Width) || 1920;
+  const vh = (v && v.videoHeight) || (session && session.quality.Height) || 1080;
+  const fill = !!(session && session.fillMode);
+  const fit = fill ? Math.max(cw / vw, ch / vh) : Math.min(cw / vw, ch / vh);
+  const w = vw * fit, h = vh * fit;
+  return { cw, ch, vw, vh, x: (cw - w) * 0.5, y: (ch - h) * 0.5, w, h };
+}
+
+function clampViewport() {
+  vp.scale = Math.max(1.0, Math.min(4.0, vp.scale));
+  const cw = window.innerWidth || 1, ch = window.innerHeight || 1;
+  if (vp.scale <= 1.005) {
+    vp.scale = 1.0;
+    vp.panX = 0;
+    vp.panY = 0;
+  } else {
+    const minX = cw - cw * vp.scale;
+    const minY = ch - ch * vp.scale;
+    vp.panX = Math.max(minX, Math.min(0, vp.panX));
+    vp.panY = Math.max(minY, Math.min(0, vp.panY));
+  }
+}
+
+function applyStageTransform() {
+  const el = document.getElementById("stageTransform");
+  if (el) el.style.transform = `translate3d(${vp.panX.toFixed(1)}px,${vp.panY.toFixed(1)}px,0) scale(${vp.scale.toFixed(4)})`;
+  const hud = document.getElementById("zoomHud");
+  const txt = document.getElementById("zoomHudText");
+  if (hud && txt) {
+    if (vp.scale > 1.04) {
+      txt.textContent = vp.scale.toFixed(1) + "×";
+      hud.classList.remove("hidden");
+    } else {
+      hud.classList.add("hidden");
+    }
+  }
+  const btnR = document.getElementById("btnZoomReset");
+  if (btnR) btnR.textContent = vp.scale > 1.04 ? (vp.scale.toFixed(1) + "× 复原") : "1.0× 复原";
+  updateCursorDOM();
+}
+
+function resetViewport() {
+  vp.scale = 1.0; vp.panX = 0; vp.panY = 0;
+  applyStageTransform();
+}
+
+function zoomAround(cx, cy, targetScale, dx = 0, dy = 0) {
+  const oldScale = vp.scale;
+  const nextScale = Math.max(1.0, Math.min(4.0, targetScale));
+  const ratio = nextScale / oldScale;
+  vp.panX = cx - (cx - vp.panX) * ratio + dx;
+  vp.panY = cy - (cy - vp.panY) * ratio + dy;
+  vp.scale = nextScale;
+  clampViewport();
+  applyStageTransform();
+}
+
+function screenToRemoteUV(sx, sy) {
+  const r = getBaseVideoRect();
+  const lx = (sx - vp.panX) / vp.scale;
+  const ly = (sy - vp.panY) / vp.scale;
+  const u = Math.max(0, Math.min(1, (lx - r.x) / r.w));
+  const v = Math.max(0, Math.min(1, (ly - r.y) / r.h));
+  return { u, v };
+}
+
+function remoteUVToScreen(u, v) {
+  const r = getBaseVideoRect();
+  const lx = r.x + u * r.w;
+  const ly = r.y + v * r.h;
+  return { x: lx * vp.scale + vp.panX, y: ly * vp.scale + vp.panY };
+}
+
+function updateCursorDOM() {
+  const el = document.getElementById("virtualCursor");
+  if (!el) return;
+  const show = !!(session && session.live && session.controlling && session.touchMode === "touchpad");
+  el.classList.toggle("hidden", !show);
+  if (!show) return;
+  const pt = remoteUVToScreen(vp.cursorU, vp.cursorV);
+  el.style.transform = `translate3d(${pt.x.toFixed(1)}px,${pt.y.toFixed(1)}px,0)`;
+  el.classList.toggle("drag-active", vp.dragging);
+}
+
+function updateCursorShape(shape) {
+  const el = document.getElementById("virtualCursor");
+  if (!el) return;
+  const svg = el.querySelector("svg");
+  if (!svg) return;
+  if (shape === "ibeam") {
+    svg.innerHTML = '<path d="M9 3h6M12 3v18M9 21h6" stroke="#fff" stroke-width="2.2" stroke-linecap="round"/>';
+  } else if (shape === "hand") {
+    svg.innerHTML = '<circle cx="10" cy="10" r="6" fill="rgba(59,130,246,.7)" stroke="#fff" stroke-width="2"/>';
+  } else if (shape === "crosshair") {
+    svg.innerHTML = '<path d="M12 3v18M3 12h18" stroke="#fff" stroke-width="2" stroke-linecap="round"/>';
+  } else {
+    svg.innerHTML = '<path d="M4 2.5L20 12.2L12.6 13.7L9.3 20.5L4 2.5Z" fill="#ffffff" stroke="#0f172a" stroke-width="1.8" stroke-linejoin="round"/>';
+  }
+}
+
+function showRipple(x, y) {
+  const r = document.getElementById("touchRipple");
+  if (!r) return;
+  r.style.left = x + "px"; r.style.top = y + "px";
+  r.classList.remove("show");
+  void r.offsetWidth;
+  r.classList.add("show");
+  setTimeout(() => r.classList.remove("show"), 260);
+}
+
+// Click with 24ms dwell so Windows games / Unity / Unreal / CEF / Mac never drop light finger taps!
+function sendClick(btn, u, v) {
+  if (!session || !session.controlling) return;
+  vp.cursorU = u; vp.cursorV = v;
+  updateCursorDOM();
+  sendControl({ type: "button", button: btn, down: true, x: u, y: v });
+  setTimeout(() => {
+    if (session && session.controlling) {
+      sendControl({ type: "button", button: btn, down: false, x: u, y: v });
+    }
+  }, 24);
+}
+function sendMove(u, v) {
+  if (!session || !session.controlling) return;
+  vp.cursorU = Math.max(0, Math.min(1, u));
+  vp.cursorV = Math.max(0, Math.min(1, v));
+  updateCursorDOM();
+  sendControl({ type: "move", x: vp.cursorU, y: vp.cursorV });
+}
+
+// Pure Finger Touch Gesture State Machine (Touchpad + Direct Touch + Pinch-to-Zoom!)
+(() => {
+  const layer = document.getElementById("touchLayer");
+  let mode = "idle"; // "idle" | "one" | "two"
+  let tStart = 0, lastTapAt = 0;
+  let p0 = { x: 0, y: 0 }, pPrev = { x: 0, y: 0 }, moved = 0;
+  let longTimer = null, longFired = false;
+  let dragHeld = false;
+  let twoStartDist = 0, twoStartScale = 1, twoPrevMid = { x: 0, y: 0 }, twoMoved = 0, twoZooming = false, twoScrollAccY = 0, twoScrollAccX = 0;
+
+  function clearLong() { if (longTimer) { clearTimeout(longTimer); longTimer = null; } }
+  function dist(a, b) { return Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY); }
+  function mid(a, b) { return { x: (a.clientX + b.clientX) * 0.5, y: (a.clientY + b.clientY) * 0.5 }; }
+
+  function releaseDrag() {
+    if (dragHeld) {
+      dragHeld = false;
+      vp.dragging = false;
+      updateCursorDOM();
+      if (session && session.controlling) {
+        const u = vp.cursorU, v = vp.cursorV;
+        const heldMs = performance.now() - tStart;
+        const sendUp = () => {
+          if (session && session.controlling) {
+            sendControl({ type: "button", button: 0, down: false, x: u, y: v });
+          }
+        };
+        if (heldMs < 20) setTimeout(sendUp, 20 - heldMs);
+        else sendUp();
+      }
+    }
+  }
+
+  layer.addEventListener("touchstart", (e) => {
+    e.preventDefault();
+    ensureAudioUnlocked();
+    if (!session || !session.live) return;
+    closeOrbPanel();
+
+    const ts = e.touches;
+    if (ts.length === 1) {
+      clearLong();
+      mode = "one";
+      tStart = performance.now();
+      p0 = { x: ts[0].clientX, y: ts[0].clientY };
+      pPrev = { ...p0 };
+      moved = 0;
+      longFired = false;
+
+      if (!session.controlling) return;
+
+      if (session.touchMode === "touchpad") {
+        // Double-tap-and-hold immediately engages Left Drag!
+        if (tStart - lastTapAt < 280) {
+          dragHeld = true;
+          vp.dragging = true;
+          updateCursorDOM();
+          sendControl({ type: "button", button: 0, down: true, x: vp.cursorU, y: vp.cursorV });
+          haptic(10);
+        } else {
+          // Or hold 380ms to start Left Drag (super natural for moving windows/selecting)
+          longTimer = setTimeout(() => {
+            if (mode === "one" && moved < 10 && session && session.controlling && session.touchMode === "touchpad") {
+              longFired = true;
+              dragHeld = true;
+              vp.dragging = true;
+              updateCursorDOM();
+              sendControl({ type: "button", button: 0, down: true, x: vp.cursorU, y: vp.cursorV });
+              haptic(16);
+              showToast("拖拽模式已激活，滑动拖动，松手释放");
+            }
+          }, 380);
+        }
+      } else {
+        // Direct touch mode: long press 400ms = Right Click
+        const uv = screenToRemoteUV(p0.x, p0.y);
+        vp.cursorU = uv.u; vp.cursorV = uv.v;
+        longTimer = setTimeout(() => {
+          if (mode === "one" && moved < 10 && session && session.controlling && session.touchMode === "direct") {
+            longFired = true;
+            haptic(18);
+            showRipple(p0.x, p0.y);
+            sendClick(2, uv.u, uv.v);
+          }
+        }, 400);
+      }
+    } else if (ts.length >= 2) {
+      clearLong();
+      releaseDrag();
+      mode = "two";
+      tStart = performance.now();
+      twoStartDist = Math.max(10, dist(ts[0], ts[1]));
+      twoStartScale = vp.scale;
+      twoPrevMid = mid(ts[0], ts[1]);
+      twoMoved = 0;
+      twoZooming = false;
+      twoScrollAccX = 0; twoScrollAccY = 0;
+    }
+  }, { passive: false });
+
+  layer.addEventListener("touchmove", (e) => {
+    e.preventDefault();
+    if (!session || !session.live) return;
+    const ts = e.touches;
+
+    if (mode === "one" && ts.length === 1) {
+      const cur = { x: ts[0].clientX, y: ts[0].clientY };
+      const dx = cur.x - pPrev.x, dy = cur.y - pPrev.y;
+      moved += Math.hypot(dx, dy);
+      pPrev = cur;
+      if (moved >= 10) clearLong();
+
+      if (!session.controlling) {
+        // Even in View-Only mode, allow 1-finger pan while zoomed in!
+        if (vp.scale > 1.04) {
+          vp.panX += dx; vp.panY += dy;
+          clampViewport(); applyStageTransform();
+        }
+        return;
+      }
+
+      if (session.touchMode === "touchpad") {
+        const r = getBaseVideoRect();
+        const speed = Math.hypot(dx, dy);
+        // Gentle acceleration curve + finer precision when zoomed in!
+        const gain = (1.15 + Math.min(1.4, speed * 0.032)) / Math.sqrt(vp.scale);
+        const du = (dx * gain) / Math.max(1, r.w);
+        const dv = (dy * gain) / Math.max(1, r.h);
+        sendMove(vp.cursorU + du, vp.cursorV + dv);
+      } else if (!longFired) {
+        // Direct touch drag: finger drags exact remote point
+        const uv = screenToRemoteUV(cur.x, cur.y);
+        if (!dragHeld && moved > 9) {
+          dragHeld = true;
+          vp.dragging = true;
+          const startUV = screenToRemoteUV(p0.x, p0.y);
+          sendControl({ type: "button", button: 0, down: true, x: startUV.u, y: startUV.v });
+        }
+        if (dragHeld) sendMove(uv.u, uv.v);
+      }
+    } else if (ts.length >= 2) {
+      if (mode !== "two") {
+        clearLong(); releaseDrag();
+        mode = "two";
+        twoStartDist = Math.max(10, dist(ts[0], ts[1]));
+        twoStartScale = vp.scale;
+        twoPrevMid = mid(ts[0], ts[1]);
+      }
+      const d = Math.max(10, dist(ts[0], ts[1]));
+      const m = mid(ts[0], ts[1]);
+      const mdx = m.x - twoPrevMid.x;
+      const mdy = m.y - twoPrevMid.y;
+      twoMoved += Math.hypot(mdx, mdy) + Math.abs(d - twoStartDist) * 0.15;
+
+      const distDelta = Math.abs(d - twoStartDist);
+      if (distDelta > 14) twoZooming = true;
+
+      if (twoZooming) {
+        const targetScale = twoStartScale * (d / twoStartDist);
+        zoomAround(m.x, m.y, targetScale, mdx, mdy);
+      } else if (vp.scale > 1.05) {
+        // Zoomed in: 2-finger parallel drag pans the zoomed screen smoothly!
+        vp.panX += mdx; vp.panY += mdy;
+        clampViewport(); applyStageTransform();
+      } else if (session.controlling) {
+        // At 1.0x: 2-finger parallel drag scrolls remote mouse wheel!
+        twoScrollAccY += mdy * 4.5;
+        twoScrollAccX += mdx * 4.5;
+        const wy = Math.trunc(twoScrollAccY);
+        const wx = Math.trunc(twoScrollAccX);
+        if (wy !== 0 || wx !== 0) {
+          twoScrollAccY -= wy; twoScrollAccX -= wx;
+          sendControl({ type: "wheel", dx: wx, dy: wy });
+        }
+      }
+      twoPrevMid = m;
+    }
+  }, { passive: false });
+
+  layer.addEventListener("touchend", (e) => {
+    e.preventDefault();
+    clearLong();
+    if (!session || !session.live) { mode = "idle"; return; }
+    const elapsed = performance.now() - tStart;
+
+    if (mode === "one" && e.touches.length === 0) {
+      if (dragHeld) {
+        releaseDrag();
+        // If user did quick double-tap (no movement), make sure 2nd click finishes cleanly
+        lastTapAt = 0;
+      } else if (!longFired && moved < 14 && elapsed < 260 && session.controlling) {
+        if (session.touchMode === "touchpad") {
+          const pt = remoteUVToScreen(vp.cursorU, vp.cursorV);
+          showRipple(pt.x, pt.y);
+          sendClick(0, vp.cursorU, vp.cursorV);
+          lastTapAt = performance.now();
+        } else {
+          const uv = screenToRemoteUV(p0.x, p0.y);
+          showRipple(p0.x, p0.y);
+          sendClick(0, uv.u, uv.v);
+        }
+        haptic(8);
+      }
+      mode = "idle";
+    } else if (mode === "two" && e.touches.length === 0) {
+      if (!twoZooming && twoMoved < 18 && elapsed < 260 && session.controlling) {
+        // Quick 2-finger tap = Right Click!
+        const uv = session.touchMode === "touchpad" ? { u: vp.cursorU, v: vp.cursorV } : screenToRemoteUV(twoPrevMid.x, twoPrevMid.y);
+        const pt = session.touchMode === "touchpad" ? remoteUVToScreen(uv.u, uv.v) : twoPrevMid;
+        showRipple(pt.x, pt.y);
+        sendClick(2, uv.u, uv.v);
+        haptic(14);
+      }
+      mode = "idle";
+    }
+  }, { passive: false });
+
+  layer.addEventListener("touchcancel", () => {
+    clearLong(); releaseDrag(); mode = "idle";
+  });
+})();
+
+/* ============================================================================
+ * 8. Floating Edge-Docking Orb & Drawer Controls
+ * ==========================================================================*/
+const orb = document.getElementById("floatingOrb");
+let orbPos = { x: 16, y: 120 };
+let orbDockTimer = null;
+
+function orbSize() { return posture.mode === "folded" ? 42 : 50; }
+function initOrbPosition() {
+  const sz = orbSize();
+  orbPos.x = window.innerWidth - sz - 8;
+  orbPos.y = Math.round(window.innerHeight * 0.35);
+  applyOrbPosition();
+}
+function applyOrbPosition() {
+  const sz = orbSize();
+  const maxX = Math.max(0, window.innerWidth - sz);
+  const maxY = Math.max(0, window.innerHeight - sz);
+  orbPos.x = Math.max(0, Math.min(maxX, orbPos.x));
+  orbPos.y = Math.max(0, Math.min(maxY, orbPos.y));
+  orb.style.left = orbPos.x + "px";
+  orb.style.top = orbPos.y + "px";
+}
+function clearOrbDock() {
+  orb.classList.remove("docked-left", "docked-right", "docked-top", "docked-bottom");
+  clearTimeout(orbDockTimer);
+}
+function snapOrbToEdge(dockAfter = true) {
+  const sz = orbSize();
+  const w = window.innerWidth, h = window.innerHeight;
+  const dl = orbPos.x, dr = w - sz - orbPos.x, dt = orbPos.y, db = h - sz - orbPos.y;
+  const m = Math.min(dl, dr, dt, db);
+  let cls = "docked-right";
+  if (m === dl) { orbPos.x = 0; cls = "docked-left"; }
+  else if (m === dr) { orbPos.x = w - sz; cls = "docked-right"; }
+  else if (m === dt) { orbPos.y = 0; cls = "docked-top"; }
+  else { orbPos.y = h - sz; cls = "docked-bottom"; }
+  applyOrbPosition();
+  if (dockAfter) {
+    clearTimeout(orbDockTimer);
+    orbDockTimer = setTimeout(() => {
+      if (document.getElementById("orbPanel").classList.contains("hidden")) orb.classList.add(cls);
+    }, 2400);
+  }
+}
+function scheduleOrbDock() { snapOrbToEdge(true); }
+
+(() => {
+  let drag = false, moved = 0, sx = 0, sy = 0, ox = 0, oy = 0;
+  orb.addEventListener("touchstart", (e) => {
+    e.preventDefault(); e.stopPropagation();
+    clearOrbDock();
+    const t = e.touches[0];
+    drag = true; moved = 0; sx = t.clientX; sy = t.clientY; ox = orbPos.x; oy = orbPos.y;
+  }, { passive: false });
+  orb.addEventListener("touchmove", (e) => {
+    if (!drag) return;
+    e.preventDefault(); e.stopPropagation();
+    const t = e.touches[0];
+    const dx = t.clientX - sx, dy = t.clientY - sy;
+    moved = Math.hypot(dx, dy);
+    orbPos.x = ox + dx; orbPos.y = oy + dy;
+    applyOrbPosition();
+  }, { passive: false });
+  orb.addEventListener("touchend", (e) => {
+    e.preventDefault(); e.stopPropagation();
+    if (!drag) return;
+    drag = false;
+    if (moved < 10) toggleOrbPanel();
+    else snapOrbToEdge(true);
+  }, { passive: false });
+  orb.addEventListener("click", (e) => { e.stopPropagation(); toggleOrbPanel(); });
+})();
+
+function toggleOrbPanel() {
+  const panel = document.getElementById("orbPanel");
+  if (panel.classList.contains("hidden")) {
+    clearOrbDock();
+    syncPanelUI();
+    syncStatsLabel();
+    document.getElementById("orbBackdrop").classList.remove("hidden");
+    panel.classList.remove("hidden");
+  } else {
+    closeOrbPanel();
+  }
+}
+function closeOrbPanel() {
+  document.getElementById("orbBackdrop").classList.add("hidden");
+  document.getElementById("orbPanel").classList.add("hidden");
+  if (session && session.live) scheduleOrbDock();
+}
+document.getElementById("orbBackdrop").addEventListener("click", closeOrbPanel);
+document.getElementById("closePanelBtn").addEventListener("click", closeOrbPanel);
+
+function syncStatsLabel() {
+  if (!session) return;
+  const el = document.getElementById("panelStats");
+  if (!el) return;
+  const pLabel = posture.mode === "unfolded" ? "展开大屏" : "合盖外屏";
+  el.textContent = `${session.fps || 0} fps · ${session.rttMs || "—"} ms · ${vp.scale.toFixed(1)}× · ${pLabel}`;
+}
+
+function syncPanelUI() {
+  if (!session) return;
+  document.getElementById("panelPeer").textContent = session.peerName;
+  document.getElementById("btnTouchpad").classList.toggle("active", session.touchMode === "touchpad");
+  document.getElementById("btnDirect").classList.toggle("active", session.touchMode === "direct");
+  const ctrlBtn = document.getElementById("btnControlToggle");
+  ctrlBtn.classList.toggle("active", session.controlling);
+  ctrlBtn.classList.toggle("warn", !session.controlling);
+  ctrlBtn.textContent = session.controlling ? "键鼠控制：开" : "仅观看防误触";
+  orb.classList.toggle("view-only", !session.controlling);
+  const scOpen = !document.getElementById("shortcutBar").classList.contains("hidden");
+  const scBtn = document.getElementById("btnShortcutToggle");
+  scBtn.classList.toggle("active", scOpen);
+  scBtn.textContent = scOpen ? "快捷键栏：开" : "快捷键栏：关";
+  document.getElementById("btnFillMode").textContent = session.fillMode ? "画面：铺满裁剪" : "画面：等比清晰";
+  document.getElementById("btnFillMode").classList.toggle("active", session.fillMode);
+  document.getElementById("remoteVideo").classList.toggle("fill-mode", session.fillMode);
+  document.getElementById("btnPrivacy").textContent = session.privacyActive ? "电脑息屏：开" : "电脑息屏：关";
+  document.getElementById("btnPrivacy").classList.toggle("active", session.privacyActive);
+  applyAudioGain();
+  updateCursorDOM();
+}
+
+/* ============================================================================
+ * 9. Panel Actions, Virtual Keyboard & Sticky Modifiers
+ * ==========================================================================*/
+document.getElementById("disconnectBtn").addEventListener("click", () => stopSession("已主动结束远程控制", true));
+document.getElementById("btnTouchpad").addEventListener("click", () => {
+  if (!session) return;
+  session.touchMode = "touchpad";
+  if (session.controlling) sendControl({ type: "cursor", show: false });
+  syncPanelUI(); closeOrbPanel();
+  showToast("已切换：纯手指触控板模式");
+});
+document.getElementById("btnDirect").addEventListener("click", () => {
+  if (!session) return;
+  session.touchMode = "direct";
+  if (session.controlling) sendControl({ type: "cursor", show: true });
+  syncPanelUI(); closeOrbPanel();
+  showToast("已切换：指哪点哪模式（双指仍可放大）");
+});
+document.getElementById("btnControlToggle").addEventListener("click", () => {
+  if (!session) return;
+  if (!session.canControl) { showToast("电脑端当前为仅观看授权"); return; }
+  session.controlling = !session.controlling;
+  sendControl({ type: session.controlling ? "activate" : "pause" });
+  if (session.controlling) sendControl({ type: "cursor", show: false });
+  syncPanelUI();
+  showToast(session.controlling ? "已开启手指触控电脑" : "已切换仅观看模式（防误触）");
+});
+document.getElementById("btnShortcutToggle").addEventListener("click", () => {
+  document.getElementById("shortcutBar").classList.toggle("hidden");
+  syncPanelUI(); closeOrbPanel();
+});
+document.getElementById("btnZoomIn").addEventListener("click", () => zoomAround(window.innerWidth / 2, window.innerHeight / 2, vp.scale + 0.5));
+document.getElementById("btnZoomOut").addEventListener("click", () => zoomAround(window.innerWidth / 2, window.innerHeight / 2, vp.scale - 0.5));
+document.getElementById("btnZoomReset").addEventListener("click", () => { resetViewport(); showToast("已复原 1.0× 原始视图"); });
+document.getElementById("zoomHud").addEventListener("click", () => { resetViewport(); showToast("已复原 1.0× 原始视图"); });
+
+document.getElementById("btnMute").addEventListener("click", () => {
+  userMuted = !userMuted;
+  applyAudioGain();
+});
+document.getElementById("volSlider").addEventListener("input", (e) => {
+  userVolume = Number(e.target.value) / 100;
+  if (userVolume > 0) userMuted = false;
+  applyAudioGain();
+});
+
+document.querySelectorAll(".q-btn").forEach(btn => {
+  btn.addEventListener("click", () => {
+    if (!session) return;
+    const k = btn.dataset.q;
+    let q;
+    if (k === "adapt") {
+      q = nativeScreenQuality(60);
+      sendControl({ type: "display", width: q.Width, height: q.Height });
+    } else if (k === "120") {
+      q = nativeScreenQuality(120);
+      if (q.Width > 1920) { q.Width = 1920; q.Height = Math.round(1920 * (q.Height / q.Width)) & ~1; }
+      q.Kbps = 34000;
+    } else if (k === "4k") q = { Width: 3840, Height: 2160, FPS: 60, Kbps: 42000 };
+    else if (k === "2k") q = { Width: 2560, Height: 1440, FPS: 60, Kbps: 30000 };
+    else if (k === "1080") q = { Width: 1920, Height: 1080, FPS: 60, Kbps: 20000 };
+    else q = { Width: 1280, Height: 720, FPS: 60, Kbps: 9000 };
+    session.quality = q;
+    sendControl({ type: "quality", quality: q });
+    document.querySelectorAll(".q-btn").forEach(x => x.classList.toggle("active", x === btn));
+    closeOrbPanel();
+    showToast(`正在切换 ${q.Width}×${q.Height} · ${q.FPS}fps…`);
+  });
+});
+
+document.getElementById("btnFillMode").addEventListener("click", () => {
+  if (!session) return;
+  session.fillMode = !session.fillMode;
+  resetViewport();
+  syncPanelUI();
+});
+document.getElementById("btnPrivacy").addEventListener("click", () => {
+  if (!session) return;
+  const next = !session.privacyActive;
+  session.privacyActive = next;
+  sendControl({ type: "privacy", enabled: next });
+  syncPanelUI();
+});
+
+let orientState = 0; // 0: auto, 1: landscape, 2: portrait
+document.getElementById("btnOrient").addEventListener("click", async () => {
+  orientState = (orientState + 1) % 3;
+  const labels = ["方向：自适应", "方向：锁横屏", "方向：锁竖屏"];
+  const modes = ["auto", "landscape", "portrait"];
+  document.getElementById("btnOrient").textContent = labels[orientState];
+  try {
+    if (window.LuXianHarmony && typeof window.LuXianHarmony.setOrientation === "function") {
+      window.LuXianHarmony.setOrientation(modes[orientState]);
+    } else if (screen.orientation && screen.orientation.lock) {
+      if (orientState === 0 && screen.orientation.unlock) screen.orientation.unlock();
+      else if (orientState === 1) await screen.orientation.lock("landscape");
+      else if (orientState === 2) await screen.orientation.lock("portrait");
+    }
+  } catch { showToast("请在手机系统控制中心解锁屏幕旋转"); }
+});
+
+document.getElementById("btnFullscreen").addEventListener("click", async () => {
+  try {
+    if (!document.fullscreenElement) await document.documentElement.requestFullscreen();
+    else await document.exitFullscreen();
+    closeOrbPanel();
+  } catch { showToast("已处于沉浸视图，添加到桌面可隐藏浏览器栏"); }
+});
+
+document.getElementById("btnSendClip").addEventListener("click", async () => {
+  if (!session || !session.controlling) { showToast("请先开启键鼠控制"); return; }
+  let txt = "";
+  try { txt = await navigator.clipboard.readText(); } catch {}
+  if (!txt) txt = prompt("输入要发送到电脑剪贴板的文字：") || "";
+  if (txt) {
+    session.lastRemoteClip = txt;
+    sendControl({ type: "clipboard", text: txt.slice(0, 6000) });
+    showToast("已发送到电脑剪贴板");
+  }
+  closeOrbPanel();
+});
+document.getElementById("btnCopyClip").addEventListener("click", async () => {
+  const txt = session && session.lastRemoteClip;
+  if (!txt) { showToast("暂未收到电脑剪贴板内容"); return; }
+  try {
+    await navigator.clipboard.writeText(txt);
+    showToast("已复制电脑剪贴板内容");
+  } catch { prompt("电脑剪贴板内容：", txt); }
+  closeOrbPanel();
+});
+
+// Virtual Keyboard IME Proxy
+const imeProxy = document.getElementById("imeProxy");
+let imeComposing = false;
+function openIME() {
+  if (!session || !session.controlling) { showToast("请先开启键鼠控制"); return; }
+  closeOrbPanel();
+  imeProxy.value = "";
+  imeProxy.focus();
+}
+document.getElementById("btnKeyboard").addEventListener("click", openIME);
+imeProxy.addEventListener("compositionstart", () => { imeComposing = true; });
+imeProxy.addEventListener("compositionend", () => {
+  imeComposing = false;
+  if (imeProxy.value) {
+    sendControl({ type: "text", text: imeProxy.value });
+    imeProxy.value = "";
+  }
+});
+imeProxy.addEventListener("input", () => {
+  if (imeComposing) return;
+  if (imeProxy.value) {
+    sendControl({ type: "text", text: imeProxy.value });
+    imeProxy.value = "";
+  }
+});
+imeProxy.addEventListener("keydown", (e) => {
+  if (imeComposing) return;
+  if (e.key === "Backspace") { e.preventDefault(); tapScan(14, false); }
+  else if (e.key === "Enter") { e.preventDefault(); tapScan(28, false); }
+  else if (e.key === "Tab") { e.preventDefault(); tapScan(15, false); }
+  else if (e.key === "Escape") { e.preventDefault(); tapScan(1, false); }
+});
+
+// Sticky Modifiers + Shortcut Dock
+const MOD_SCANS = { ctrl: [29, false], alt: [56, false], win: [91, true], shift: [42, false] };
+const activeMods = new Set();
+function tapScan(scan, ext = false) {
+  if (!session || !session.controlling) return;
+  sendControl({ type: "key", scan, extended: ext, down: true });
+  setTimeout(() => {
+    sendControl({ type: "key", scan, extended: ext, down: false });
+    releaseStickyMods();
+  }, 24);
+}
+function releaseStickyMods() {
+  if (!activeMods.size) return;
+  for (const m of Array.from(activeMods)) {
+    const [scan, ext] = MOD_SCANS[m];
+    sendControl({ type: "key", scan, extended: ext, down: false });
+  }
+  activeMods.clear();
+  document.querySelectorAll("[data-mod]").forEach(b => b.classList.remove("sticky"));
+}
+function sendChord(modScan, modExt, keyScan, keyExt = false) {
+  if (!session || !session.controlling) return;
+  sendControl({ type: "key", scan: modScan, extended: modExt, down: true });
+  setTimeout(() => {
+    sendControl({ type: "key", scan: keyScan, extended: keyExt, down: true });
+    setTimeout(() => {
+      sendControl({ type: "key", scan: keyScan, extended: keyExt, down: false });
+      sendControl({ type: "key", scan: modScan, extended: modExt, down: false });
+    }, 24);
+  }, 16);
+}
+document.getElementById("shortcutBar").addEventListener("click", (e) => {
+  const btn = e.target.closest(".sc-key");
+  if (!btn) return;
+  haptic(8);
+  if (btn.dataset.mod) {
+    const m = btn.dataset.mod;
+    const [scan, ext] = MOD_SCANS[m];
+    if (activeMods.has(m)) {
+      activeMods.delete(m);
+      btn.classList.remove("sticky");
+      sendControl({ type: "key", scan, extended: ext, down: false });
+    } else {
+      activeMods.add(m);
+      btn.classList.add("sticky");
+      sendControl({ type: "key", scan, extended: ext, down: true });
+    }
+    return;
+  }
+  if (btn.dataset.scan) {
+    tapScan(Number(btn.dataset.scan), btn.dataset.ext === "1");
+    return;
+  }
+  if (btn.dataset.combo === "copy") sendChord(29, false, 46, false);       // Ctrl+C
+  else if (btn.dataset.combo === "paste") sendChord(29, false, 47, false); // Ctrl+V
+  else if (btn.dataset.combo === "alttab") sendChord(56, false, 15, false);// Alt+Tab
+  else if (btn.dataset.action === "rclick") sendClick(2, vp.cursorU, vp.cursorV);
+  else if (btn.dataset.action === "mclick") sendClick(1, vp.cursorU, vp.cursorV);
+  else if (btn.dataset.action === "ime") openIME();
+  else if (btn.dataset.action === "closebar") {
+    releaseStickyMods();
+    document.getElementById("shortcutBar").classList.add("hidden");
+    syncPanelUI();
+  }
+});
+
+/* ============================================================================
+ * 10. Home View Wiring & QR Fragment Auto-Fill
+ * ==========================================================================*/
+function renderTrusted() {
+  const box = document.getElementById("trustedList");
+  const cnt = document.getElementById("trustedCount");
+  cnt.textContent = store.devices.length + " 台";
+  if (!store.devices.length) {
+    box.innerHTML = '<div style="font-size:13px;color:var(--muted);padding:10px 2px;line-height:1.5">暂无已信任电脑。扫描电脑端二维码或输入 20 位控制码首次批准后，以后每次打开点一下即可免码直连。</div>';
+    return;
+  }
+  box.innerHTML = "";
+  for (const d of store.devices) {
+    const row = document.createElement("div");
+    row.className = "trusted-item";
+    row.innerHTML = `
+      <div class="trusted-meta">
+        <div class="trusted-name"></div>
+        <div class="trusted-sub"></div>
+      </div>
+      <div class="trusted-actions">
+        <button class="btn-connect-sm">免码直连</button>
+        <button class="btn-del-sm">撤销</button>
+      </div>`;
+    row.querySelector(".trusted-name").textContent = d.name || d.endpoint;
+    row.querySelector(".trusted-sub").textContent = `${d.endpoint} · ${d.deviceID || ""}`;
+    row.querySelector(".btn-connect-sm").addEventListener("click", () => {
+      startSession({ endpoint: d.endpoint, trusted: true, pubKey: d.pubKey, name: d.name, requestTrust: true });
+    });
+    row.querySelector(".btn-del-sm").addEventListener("click", () => {
+      if (confirm("确认撤销对 " + (d.name || d.endpoint) + " 的信任？")) revokeTrusted(d.pubKey);
+    });
+    box.appendChild(row);
+  }
+}
+
+document.getElementById("deviceNameInput").value = store.deviceName;
+document.getElementById("deviceNameInput").addEventListener("change", (e) => {
+  store.deviceName = e.target.value.trim() || "华为 Pura Max";
+  saveStore(store);
+});
+document.getElementById("addrInput").value = location.host || "";
+document.getElementById("hostAddrBadge").textContent = location.host || "";
+document.getElementById("devFootInfo").textContent = "本机指纹 " + store.deviceID;
+if (window.LuXianHarmony) {
+  document.getElementById("pwaModeInfo").textContent = "鸿蒙原生 ArkTS 客户端";
+} else if (window.matchMedia("(display-mode: fullscreen)").matches || window.matchMedia("(display-mode: standalone)").matches) {
+  document.getElementById("pwaModeInfo").textContent = "鸿蒙桌面全屏模式";
+}
+
+document.getElementById("connectBtn").addEventListener("click", () => {
+  showHomeNotice("");
+  const addrRaw = document.getElementById("addrInput").value.trim() || location.host;
+  let pinRaw = document.getElementById("codeInput").value.trim();
+  let endpoint = addrRaw;
+  if (addrRaw.includes("#")) {
+    const parts = addrRaw.split("#");
+    endpoint = parts[0].trim();
+    pinRaw = parts[1].trim();
+  }
+  const pin = pinRaw.replace(/[\s-]/g, "").toLowerCase();
+  if (!endpoint) { showHomeNotice("请输入电脑局域网地址", true); return; }
+  if (!/^[0-9a-f]{20}$/.test(pin) && !/^[0-9a-f]{64}$/.test(pin)) {
+    showHomeNotice("控制码应为 20 位或 64 位字符，请核对电脑端控制码", true);
+    return;
+  }
+  store.deviceName = document.getElementById("deviceNameInput").value.trim() || "华为 Pura Max";
+  saveStore(store);
+  startSession({
+    endpoint: normalizeEndpoint(endpoint),
+    pin,
+    trusted: false,
+    requestTrust: document.getElementById("trustCheck").checked
+  });
+});
+
+document.getElementById("cancelConnBtn").addEventListener("click", () => stopSession("已取消连接", true));
+document.getElementById("addDesktopHintBtn").addEventListener("click", () => {
+  alert("在华为浏览器底部点「≡ 菜单」→「添加到桌面」，即可像原生鸿蒙 App 一样全屏图标直达，支持展开与合盖全屏！");
+});
+
+// Parse QR fragment: #code=<20hex>&host=<ip:port>&auto=1
+(() => {
+  const hash = (location.hash || "").replace(/^#/, "");
+  const params = new URLSearchParams(hash);
+  const code = params.get("code");
+  const host = params.get("host");
+  if (host) document.getElementById("addrInput").value = host;
+  if (code) {
+    document.getElementById("codeInput").value = code;
+    showHomeNotice("已自动读取电脑控制码，点击下方蓝色「发起连接」即可开始！", false);
+  }
+  if (window.LuXianHarmony && typeof window.LuXianHarmony.getFoldInfo === "function") {
+    try {
+      const info = JSON.parse(window.LuXianHarmony.getFoldInfo());
+      window.__luxianFoldChange(info.status, info.width, info.height, info.top, info.bottom, info.left, info.right);
+    } catch {}
+  } else {
+    updatePosture();
+  }
+  renderTrusted();
+  // Auto-connect if launched from HarmonyOS native app with trusted pubKey
+  const trustedPub = params.get("trusted");
+  if (trustedPub) {
+    const dev = store.devices.find(d => d.pubKey === trustedPub.toLowerCase());
+    if (dev) startSession({ endpoint: dev.endpoint, trusted: true, pubKey: dev.pubKey, name: dev.name, requestTrust: true });
+  }
+})();
+</script>
+</body>
+</html>

@@ -42,6 +42,7 @@ const (
 	address = 100 + iota
 	begin
 	copyCode
+	copyMobileURL
 	shareInput
 	shareAudio
 	shareTrust
@@ -297,7 +298,8 @@ func (w *window) createControls() bool {
 	addColoredBtn(connectNewBtn, "发起连接", rx+18, 486, rw-36, 48, "blue")
 
 	// Waiting / Approval / Streaming controls (BIG RED END/STOP BUTTONS)
-	addColoredBtn(copyCode, "复制完整邀请", rx+18, 232, 220, 46, "blue")
+	addColoredBtn(copyCode, "复制电脑邀请", rx+18, 250, 178, 44, "blue")
+	addColoredBtn(copyMobileURL, "复制手机链接", rx+208, 250, 178, 44, "neutral")
 	add(shareInput, "BUTTON", "允许键盘与鼠标", rx+18, 258, 220, 28, 3)
 	add(shareAudio, "BUTTON", "共享系统声音", rx+260, 258, 210, 28, 3)
 	add(shareTrust, "BUTTON", "双向信任此设备（下次免输控制码）", rx+18, 296, 460, 28, 3)
@@ -426,7 +428,7 @@ func (w *window) stage(state int) {
 	for id, h := range w.items {
 		visible := state == idle && (id == begin || id == address || id == diagnose || id == autoStartCheck || id == trustedList || id == connectTrustedBtn || id == revokeTrust || id == remoteAddrEdit || id == remotePinEdit || id == pasteInviteBtn || id == mutualTrustCheck || id == connectNewBtn) ||
 			state == checking && id == cancelCheck ||
-			state == waiting && (id == copyCode || id == finish) ||
+			state == waiting && (id == copyCode || id == copyMobileURL || id == finish) ||
 			state == asking && (id == reject || id == accept || id == shareAudio || id == shareInput || id == shareTrust) ||
 			state == streaming && id == finish
 		if visible {
@@ -597,9 +599,16 @@ func (w *window) command(id int) {
 		setFocus.Call(w.items[copyCode])
 	case w.state == waiting && id == copyCode:
 		if clip(w.hwnd, w.invite) {
-			w.caption = "已复制完整邀请。在对方设备上粘贴即可连接。"
+			w.caption = "已复制完整邀请。在另一台电脑上粘贴即可连接。"
 		} else {
 			w.caption = "无法复制。请手动输入地址和下方控制码。"
+		}
+		w.refresh()
+	case w.state == waiting && id == copyMobileURL:
+		if clip(w.hwnd, mobileInviteURL(w.invite)) {
+			w.caption = "已复制鸿蒙手机直连网址，发到手机华为浏览器打开并点「继续访问」即可。"
+		} else {
+			w.caption = "无法复制手机链接，请直接使用手机扫码。"
 		}
 		w.refresh()
 	case w.state == asking && w.current != nil && id == reject:
@@ -748,11 +757,15 @@ func (w *window) paint(hwnd uintptr) {
 		w.label(dc, w.small, muted, rx+308, 376, 280, 20, "对方 20 位控制码")
 
 	case waiting:
-		w.fill(dc, w.panel, rx, 104, rw, 210)
-		sub(118, "本机配对控制码（5 分钟有效 · 首次核验后永久免码）")
+		w.fill(dc, w.panel, rx, 104, rw, 336)
+		sub(118, "本机配对控制码（5 分钟有效 · 手机扫码或电脑输入）")
 		addr, pin := shortInvite(w.invite)
-		w.label(dc, w.body, ink, rx+18, 152, rw-36, 26, "主机地址      "+addr)
-		code(182, pin)
+		w.label(dc, w.body, ink, rx+18, 152, 370, 26, "主机地址    "+addr)
+		w.label(dc, w.code, accent, rx+18, 184, 380, 44, pin)
+		w.label(dc, w.small, muted, rx+18, 312, 378, 56, "鸿蒙手机（华为 Pura Max 等）直接扫描右侧二维码，在华为浏览器点「继续访问」→「添加到桌面」即可全屏直控。")
+		w.label(dc, w.small, accent, rx+18, 378, 378, 40, "手机地址：https://"+addr+"/mobile")
+		w.paintQR(dc, mobileInviteURL(w.invite), rx+418, 146, 200)
+		w.label(dc, w.small, muted, rx+418, 354, 200, 24, "鸿蒙手机扫码直连")
 
 	case asking:
 		w.fill(dc, w.panel, rx, 104, rw, 240)
@@ -850,4 +863,42 @@ func (w *window) proc(hwnd uintptr, id uint32, wp, lp uintptr) uintptr {
 		return ret
 	}
 	return 0
+}
+
+func (w *window) paintQR(dc uintptr, payload string, x, y, boxSize int) {
+	grid := EncodeQR(payload)
+	if len(grid) == 0 {
+		return
+	}
+	n := len(grid)
+	pxBox := int(w.px(boxSize))
+	pxX := int(w.px(x))
+	pxY := int(w.px(y))
+	// White quiet zone background
+	bg := rect{left: int32(pxX), top: int32(pxY), right: int32(pxX + pxBox), bottom: int32(pxY + pxBox)}
+	fillRect.Call(dc, uintptr(unsafe.Pointer(&bg)), w.white)
+
+	quiet := 2
+	total := n + quiet*2
+	cell := pxBox / total
+	if cell < 1 {
+		cell = 1
+	}
+	ox := pxX + (pxBox-cell*n)/2
+	oy := pxY + (pxBox-cell*n)/2
+	darkBrush, _, _ := createBrush.Call(0x000000)
+	defer deleteObject.Call(darkBrush)
+	for r := 0; r < n; r++ {
+		for c := 0; c < n; c++ {
+			if grid[r][c] {
+				rc := rect{
+					left:   int32(ox + c*cell),
+					top:    int32(oy + r*cell),
+					right:  int32(ox + (c+1)*cell),
+					bottom: int32(oy + (r+1)*cell),
+				}
+				fillRect.Call(dc, uintptr(unsafe.Pointer(&rc)), darkBrush)
+			}
+		}
+	}
 }

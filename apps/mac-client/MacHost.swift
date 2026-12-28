@@ -39,6 +39,8 @@ final class MacHost: NSObject, ObservableObject {
     @Published private(set) var listeningPort: UInt16 = 47988
     @Published private(set) var inviteString = ""
     @Published private(set) var invitePin = ""
+    @Published private(set) var mobileBaseURL = ""
+    @Published private(set) var mobileInviteURL = ""
     @Published private(set) var activePeer = ""
     @Published private(set) var statusNote = ""
     @Published var pendingApproval: PendingHostApproval?
@@ -131,6 +133,7 @@ final class MacHost: NSObject, ObservableObject {
                         self.listening = true
                         self.listeningIP = ip
                         self.listeningPort = ln.port?.rawValue ?? port
+                        self.mobileBaseURL = "https://\(ip):\(self.listeningPort)/mobile"
                         self.statusNote = "已就绪：已信任设备可直接免码连接本机"
                         self.onReadyPort?(self.listeningPort)
                     case .failed(let err):
@@ -172,6 +175,7 @@ final class MacHost: NSObject, ObservableObject {
         DispatchQueue.main.async {
             self.inviteString = full
             self.invitePin = formatted
+            self.mobileInviteURL = "https://\(self.listeningIP):\(self.listeningPort)/mobile#code=\(prefix)"
             self.inviteTimer?.invalidate()
             self.inviteTimer = Timer.scheduledTimer(withTimeInterval: 300, repeats: false) { [weak self] _ in
                 self?.closeInvite()
@@ -186,6 +190,7 @@ final class MacHost: NSObject, ObservableObject {
             self.inviteTimer = nil
             self.inviteString = ""
             self.invitePin = ""
+            self.mobileInviteURL = ""
         }
     }
 
@@ -271,20 +276,47 @@ final class MacHost: NSObject, ObservableObject {
         return (String(parts[0]), String(parts[1]), headers, Data(body))
     }
 
-    private func sendHTTP(_ conn: NWConnection, status: Int, body: Data) {
+    private func sendHTTP(_ conn: NWConnection, status: Int, body: Data, contentType: String = "application/json", headOnly: Bool = false) {
         let statusText: String
         switch status {
         case 200: statusText = "OK"
         case 400: statusText = "Bad Request"
         case 403: statusText = "Forbidden"
+        case 404: statusText = "Not Found"
         case 409: statusText = "Conflict"
         case 422: statusText = "Unprocessable Entity"
         default: statusText = "Error"
         }
-        let head = "HTTP/1.1 \(status) \(statusText)\r\nContent-Type: application/json\r\nCache-Control: no-store\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n"
+        let head = "HTTP/1.1 \(status) \(statusText)\r\nContent-Type: \(contentType)\r\nX-Content-Type-Options: nosniff\r\nCache-Control: no-store\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n"
         var payload = Data(head.utf8)
-        payload.append(body)
+        if !headOnly {
+            payload.append(body)
+        }
         conn.send(content: payload, completion: .contentProcessed { _ in conn.cancel() })
+    }
+
+    private func loadMobileAsset(_ name: String) -> Data? {
+        let parts = name.split(separator: ".", maxSplits: 1).map(String.init)
+        if parts.count == 2,
+           let url = Bundle.main.url(forResource: parts[0], withExtension: parts[1], subdirectory: "mobile"),
+           let data = try? Data(contentsOf: url) {
+            return data
+        }
+        let devPaths = [
+            URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent("apps/mobile-web/\(name)"),
+            Bundle.main.bundleURL.appendingPathComponent("Contents/Resources/mobile/\(name)")
+        ]
+        for u in devPaths {
+            if let data = try? Data(contentsOf: u) { return data }
+        }
+        return nil
+    }
+
+    private func isPrivateOrLoopback(_ ip: String) -> Bool {
+        if ip == "127.0.0.1" || ip == "::1" { return true }
+        let parts = ip.split(separator: ".").compactMap { UInt8($0) }
+        guard parts.count == 4 else { return false }
+        return parts[0] == 10 || (parts[0] == 192 && parts[1] == 168) || (parts[0] == 172 && (16...31).contains(parts[1]))
     }
 
     private func sendJSONError(_ conn: NWConnection, status: Int, code: String) {
@@ -330,24 +362,49 @@ final class MacHost: NSObject, ObservableObject {
     }
 
     private func routeHTTP(conn: NWConnection, method: String, path: String, headers: [String: String], body: Data) {
-        guard method == "POST", headers["origin"] == nil, headers["content-type"]?.contains("application/json") == true else {
+        let ip = remoteIP(conn)
+        guard isPrivateOrLoopback(ip) else {
             sendJSONError(conn, status: 403, code: "forbidden")
             return
         }
-        if path == "/challenge" {
+        let cleanPath = path.split(separator: "?").first.map(String.init) ?? path
+        if method == "GET" || method == "HEAD" {
+            let asset: (String, String)?
+            switch cleanPath {
+            case "/", "/mobile", "/mobile/": asset = ("index.html", "text/html; charset=utf-8")
+            case "/manifest.webmanifest": asset = ("manifest.webmanifest", "application/manifest+json; charset=utf-8")
+            case "/icon.svg": asset = ("icon.svg", "image/svg+xml")
+            default: asset = nil
+            }
+            if let (file, ct) = asset, let data = loadMobileAsset(file) {
+                sendHTTP(conn, status: 200, body: data, contentType: ct, headOnly: method == "HEAD")
+                return
+            }
+            sendJSONError(conn, status: 404, code: "not_found")
+            return
+        }
+        let origin = headers["origin"]
+        let hostHeader = headers["host"] ?? ""
+        let sameOrigin = origin == nil || (!hostHeader.isEmpty && origin == "https://\(hostHeader)")
+        guard method == "POST", sameOrigin, headers["content-type"]?.contains("application/json") == true else {
+            sendJSONError(conn, status: 403, code: "forbidden")
+            return
+        }
+        if cleanPath == "/challenge" {
             let nonce = issueNonce()
             let resp: [String: Any] = [
                 "Nonce": nonce,
                 "DeviceID": store.deviceID,
                 "DeviceName": store.deviceName,
                 "DevicePub": store.publicKeyHex,
-                "Sig": store.signHostChallenge(nonce: nonce, certHash: certHash)
+                "Sig": store.signHostChallenge(nonce: nonce, certHash: certHash),
+                "CertHash": certHash
             ]
             let data = (try? JSONSerialization.data(withJSONObject: resp)) ?? Data()
             sendHTTP(conn, status: 200, body: data)
             return
         }
-        guard path == "/pair" else {
+        guard cleanPath == "/pair" else {
             sendJSONError(conn, status: 404, code: "not_found")
             return
         }
@@ -365,7 +422,6 @@ final class MacHost: NSObject, ObservableObject {
             sendJSONError(conn, status: 403, code: "bad_signature")
             return
         }
-        let ip = remoteIP(conn)
         DispatchQueue.main.async {
             guard self.allowIncoming else {
                 self.sendJSONError(conn, status: 403, code: "disabled")
@@ -665,6 +721,12 @@ extension MacHost: RTCPeerConnectionDelegate, RTCDataChannelDelegate {
                     let (active, note) = self.displayManager.setPrivacy(enabled)
                     self.capture?.refreshExclusions()
                     self.sendControl(["type": "privacy", "enabled": active, "message": note])
+                }
+            case "display":
+                if !self.headlessTestMode, let w = msg["width"] as? Int, let h = msg["height"] as? Int, w >= 320, h >= 180 {
+                    let adapt = self.displayManager.prepare(targetWidth: w, targetHeight: h, privacy: self.displayManager.isPrivacyActive)
+                    self.capture?.refreshExclusions()
+                    self.sendControl(["type": "display", "exactAspect": adapt.exactAspect, "width": adapt.width, "height": adapt.height])
                 }
             case "clipboard":
                 if self.allowInput, let clip = msg["text"] as? String, !clip.isEmpty, clip.utf8.count <= 6000, clip != self.lastClipText {

@@ -100,3 +100,11 @@ func shortInvite(full string) (address, pin string) {
 	}
 	return addr, strings.Join([]string{hash[:5], hash[5:10], hash[10:15], hash[15:20]}, " ")
 }
+
+func mobileInviteURL(full string) string {
+	addr, hash, ok := strings.Cut(full, "#")
+	if !ok || len(hash) < 20 {
+		return ""
+	}
+	return "https://" + addr + "/mobile#code=" + hash[:20]
+}

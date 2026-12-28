@@ -1,4 +1,32 @@
 import SwiftUI
+import CoreImage.CIFilterBuiltins
+
+private struct QRCodeView: View {
+    let text: String
+    var size: CGFloat = 132
+    private let context = CIContext()
+
+    var body: some View {
+        if let img = render() {
+            Image(nsImage: img)
+                .interpolation(.none)
+                .resizable()
+                .frame(width: size, height: size)
+                .padding(8)
+                .background(Color.white, in: RoundedRectangle(cornerRadius: 10))
+        }
+    }
+
+    private func render() -> NSImage? {
+        let filter = CIFilter.qrCodeGenerator()
+        filter.message = Data(text.utf8)
+        filter.correctionLevel = "L"
+        guard let output = filter.outputImage else { return nil }
+        let scaled = output.transformed(by: CGAffineTransform(scaleX: 8, y: 8))
+        guard let cg = context.createCGImage(scaled, from: scaled.extent) else { return nil }
+        return NSImage(cgImage: cg, size: NSSize(width: scaled.extent.width, height: scaled.extent.height))
+    }
+}
 
 let blue = Color(red:0.18,green:0.37,blue:0.92)
 private func adaptive(_ light: NSColor,_ dark: NSColor) -> Color {
@@ -316,15 +344,52 @@ private struct ConnectionForm: View {
                 }
             }
             if !model.host.invitePin.isEmpty {
-                HStack {
-                    Text(model.host.invitePin)
-                        .font(.system(size: 20, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(highlight)
+                HStack(alignment: .center, spacing: 16) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(model.host.invitePin)
+                            .font(.system(size: 20, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(highlight)
+                        Text("5 分钟有效 · 电脑输入上方控制码，或鸿蒙手机扫码直连").font(.caption).foregroundStyle(.secondary)
+                        if !model.host.mobileInviteURL.isEmpty {
+                            HStack(spacing: 8) {
+                                Text(model.host.mobileBaseURL)
+                                    .font(.system(size: 11, design: .monospaced))
+                                    .foregroundStyle(highlight)
+                                    .lineLimit(1)
+                                Button("复制手机链接") {
+                                    NSPasteboard.general.clearContents()
+                                    NSPasteboard.general.setString(model.host.mobileInviteURL, forType: .string)
+                                    model.show("已复制鸿蒙手机直连地址，发到手机华为浏览器打开即可。")
+                                }.controlSize(.small)
+                            }
+                        }
+                    }
                     Spacer()
-                    Text("5 分钟有效 · 首次信任后免码").font(.caption).foregroundStyle(.secondary)
+                    if !model.host.mobileInviteURL.isEmpty {
+                        VStack(spacing: 4) {
+                            QRCodeView(text: model.host.mobileInviteURL, size: 112)
+                            Text("鸿蒙手机扫码").font(.system(size: 10.5, weight: .medium)).foregroundStyle(.secondary)
+                        }
+                    }
                 }
-                .padding(.horizontal, 14).padding(.vertical, 10)
-                .background(blue.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
+                .padding(.horizontal, 14).padding(.vertical, 12)
+                .background(blue.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
+            } else if !model.host.mobileBaseURL.isEmpty {
+                HStack(spacing: 8) {
+                    Image(systemName: "iphone.radiowaves.left.and.right").foregroundStyle(highlight).font(.system(size: 12))
+                    Text("已信任鸿蒙手机直连地址：\(model.host.mobileBaseURL)")
+                        .font(.system(size: 11.5, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    Spacer()
+                    Button("复制") {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(model.host.mobileBaseURL, forType: .string)
+                        model.show("已复制鸿蒙手机访问地址。")
+                    }.buttonStyle(.plain).font(.system(size: 11.5, weight: .medium)).foregroundStyle(highlight)
+                }
+                .padding(.horizontal, 10).padding(.vertical, 6)
+                .background(base.opacity(0.5), in: RoundedRectangle(cornerRadius: 8))
             }
             // macOS permission hints for being controlled
             HStack(spacing: 14) {

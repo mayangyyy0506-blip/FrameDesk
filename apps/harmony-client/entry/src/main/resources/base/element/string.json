@@ -1,0 +1,20 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "璐线鸿蒙远程控制客户端"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "手机远程控制 Windows 与 Mac"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "璐线"
+    },
+    {
+      "name": "camera_reason",
+      "value": "用于扫描电脑端璐线二维码快速配对连接"
+    }
+  ]
+}

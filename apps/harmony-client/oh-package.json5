@@ -1,0 +1,13 @@
+{
+  "modelVersion": "5.0.0",
+  "name": "luxian-harmony",
+  "version": "0.1.0",
+  "description": "璐线 (LuXian) 鸿蒙 NEXT 远程控制客户端，专为华为 Pura Max 展开/合盖双形态适配",
+  "main": "",
+  "author": "LuXian",
+  "license": "MIT",
+  "dependencies": {},
+  "devDependencies": {
+    "@ohos/hypium": "1.0.19"
+  }
+}

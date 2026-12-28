@@ -36,6 +36,7 @@ type challengeResponse struct {
 	DeviceName string
 	DevicePub  string
 	Sig        string
+	CertHash   string
 }
 
 type offer struct {
@@ -258,7 +259,7 @@ func (h *Host) Serve() string {
 		ReadTimeout:       8 * time.Second,
 		ReadHeaderTimeout: 4 * time.Second,
 		WriteTimeout:      65 * time.Second,
-		MaxHeaderBytes:    4096,
+		MaxHeaderBytes:    16384,
 		ErrorLog:          log.New(io.Discard, "", 0),
 	}
 	s.SetKeepAlivesEnabled(false)
@@ -375,7 +376,16 @@ func (h *Host) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer h.running.Done()
 	w.Header().Set("Cache-Control", "no-store")
 	ap, err := netip.ParseAddrPort(r.RemoteAddr)
-	if err != nil || !h.prefix.Contains(ap.Addr()) || (!ap.Addr().IsPrivate() && !h.addr.IsLoopback()) || r.TLS == nil || r.Method != "POST" || r.Header.Get("Origin") != "" || r.Header.Get("Content-Type") != "application/json" {
+	if err != nil || !h.prefix.Contains(ap.Addr()) || (!ap.Addr().IsPrivate() && !h.addr.IsLoopback()) || r.TLS == nil {
+		w.WriteHeader(403)
+		return
+	}
+	if h.serveMobileAsset(w, r) {
+		return
+	}
+	origin := r.Header.Get("Origin")
+	sameOrigin := origin == "" || origin == "https://"+r.Host
+	if r.Method != "POST" || !sameOrigin || !strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
 		w.WriteHeader(403)
 		return
 	}
@@ -401,6 +411,7 @@ func (h *Host) handleChallenge(w http.ResponseWriter) {
 		DeviceName: h.store.DeviceName(),
 		DevicePub:  h.store.PublicKeyHex(),
 		Sig:        h.store.SignHostChallenge(nonce, h.certHash),
+		CertHash:   h.certHash,
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(resp)
