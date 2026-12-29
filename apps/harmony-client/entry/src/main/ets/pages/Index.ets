@@ -27,6 +27,8 @@ struct Index {
   @State updateFailed: boolean = false;
   @State updateResult: UpdateCheckResult | null = null;
   @State updateStatusText: string = '';
+  @State checkSlow: boolean = false;
+  private checkSequence: number = 0;
   private lastAutoCheckAt: number = 0;
 
   aboutToAppear(): void {
@@ -46,6 +48,13 @@ struct Index {
     if (this.updateChecking || this.updateDownloading) {
       return;
     }
+    const sequence = ++this.checkSequence;
+    this.checkSlow = false;
+    const timer = setTimeout(() => {
+      if (this.checkSequence === sequence && this.updateChecking) {
+        this.checkSlow = true;
+      }
+    }, 3500);
     this.lastAutoCheckAt = Date.now();
     this.updateChecking = true;
     this.updateFailed = false;
@@ -55,17 +64,25 @@ struct Index {
       this.updateStatusText = '正在联网检查最新版本…';
     }
     const ctx = getContext(this) as common.UIAbilityContext;
-    this.currentVersion = await UpdateManager.getCurrentVersion(ctx);
-    const res = await UpdateManager.checkForUpdate(ctx);
+    let res = new UpdateCheckResult();
+    try {
+      res = await UpdateManager.checkForUpdate(ctx);
+    } catch {
+      res.error = '无法检查更新，仍可使用当前版本';
+    } finally {
+      clearTimeout(timer);
+    }
+    if (sequence !== this.checkSequence) {
+      return;
+    }
+    this.currentVersion = res.currentVersion;
     this.updateChecking = false;
     this.updateResult = res;
 
     if (!res.ok) {
-      if (!isAuto) {
-        this.updateFailed = true;
-        this.updateProgress = 0;
-        this.updateStatusText = res.error;
-      }
+      this.updateFailed = true;
+      this.updateProgress = 0;
+      this.updateStatusText = res.error || '本次未能检查更新，可以继续使用当前版本。';
       return;
     }
 
@@ -119,7 +136,10 @@ struct Index {
         res.hasHotUpdate = false;
         this.updateProgress = 100;
         this.updateCompleted = true;
-        this.updateStatusText = `✅ 已自动更新完成！当前版本 v${this.currentVersion}（进入控屏立即生效）`;
+        this.updateStatusText = `已更新至 v${this.currentVersion}`;
+        await new Promise<void>((resolve) => {
+          setTimeout(() => { resolve(); }, 650);
+        });
       } else {
         this.updateFailed = true;
         this.updateProgress = 0;
@@ -209,6 +229,9 @@ struct Index {
     relayUrl: string,
     roomId: string
   ): void {
+    if (this.updateChecking || this.updateDownloading) {
+      return;
+    }
     this.notice = '';
     router.pushUrl({
       url: 'pages/RemotePage',
@@ -368,7 +391,97 @@ struct Index {
     .border({ width: 1, color: '#1AFFFFFF' })
   }
 
+  onBackPress(): boolean {
+    return this.updateChecking || this.updateDownloading;
+  }
+
+  @Builder
+  updateDialog() {
+    Column({ space: 16 }) {
+      Image($r('app.media.icon'))
+        .width(54)
+        .height(54)
+        .borderRadius(14)
+      Text(this.updateChecking ? '正在检查更新' : (this.updateCompleted ? '更新完成' : '正在更新璐线'))
+        .fontSize(22)
+        .fontWeight(FontWeight.Bold)
+        .fontColor('#F8FAFC')
+      if (this.updateChecking) {
+        LoadingProgress().width(32).height(32).color('#60A5FA')
+        if (this.checkSlow) {
+          Text('更新服务器响应较慢，可先使用当前版本。')
+            .textAlign(TextAlign.Center)
+            .fontSize(15)
+            .fontColor('#CBD5E1')
+          Button('先使用当前版本')
+            .width('100%')
+            .height(46)
+            .backgroundColor('#244B87')
+            .onClick(() => {
+              if (this.updateChecking && !this.updateDownloading) {
+                this.checkSequence++;
+                this.updateChecking = false;
+                this.updateProgress = 0;
+                this.updateStatusText = '';
+              }
+            })
+        }
+      } else {
+        Text(`${this.updateProgress}%`)
+          .fontSize(32)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(this.updateCompleted ? '#4ADE80' : '#93C5FD')
+        Progress({ value: this.updateProgress, total: 100, type: ProgressType.Linear })
+          .width('100%')
+          .height(8)
+          .borderRadius(4)
+          .color(this.updateCompleted ? '#22C55E' : '#3B82F6')
+          .backgroundColor('#334155')
+        Text(this.updateStatusText)
+          .textAlign(TextAlign.Center)
+          .fontSize(15)
+          .lineHeight(22)
+          .fontColor('#DBEAFE')
+        Text(this.updateCompleted ? '正在进入首页…' : '请保持应用打开，完成后自动进入首页')
+          .textAlign(TextAlign.Center)
+          .fontSize(14)
+          .fontColor('#B6C5DE')
+      }
+    }
+    .constraintSize({ maxWidth: 380 })
+    .width('88%')
+    .padding(24)
+    .borderRadius(22)
+    .border({ width: 1, color: '#324564' })
+    .backgroundColor('#121F36')
+  }
+
   build() {
+    Stack({ alignContent: Alignment.Center }) {
+      if (this.updateChecking || this.updateDownloading) {
+        // Keep interactive home controls out of the tree until installation finishes.
+        Scroll() {
+          Column() {
+            this.updateDialog()
+          }
+          .width('100%')
+          .padding({ top: this.safeTopVp + 12, bottom: this.safeBottomVp + 12 })
+        }
+        .width('100%')
+        .height('100%')
+        .align(Alignment.Center)
+        .scrollBar(BarState.Off)
+      } else {
+        this.homeContent()
+      }
+    }
+    .width('100%')
+    .height('100%')
+    .backgroundColor('#070D19')
+  }
+
+  @Builder
+  homeContent() {
     Scroll() {
       Column({ space: 14 }) {
         Row({ space: 10 }) {
@@ -391,7 +504,7 @@ struct Index {
 
           Blank()
 
-          Button(this.updateDownloading ? `更新 ${this.updateProgress}%` : (this.updateChecking ? '检查中…' : '联网更新'))
+          Button('联网更新')
             .height(32)
             .fontSize(11.5)
             .fontWeight(FontWeight.Bold)

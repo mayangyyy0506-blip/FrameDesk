@@ -246,3 +246,23 @@ func TestLocalVideoCheck(t *testing.T) {
 		t.Fatal("unexpected audio or input")
 	}
 }
+
+func TestLateByeCannotCloseReplacement(t *testing.T) {
+	ctx, cancel := context.WithCancelCause(context.Background())
+	defer cancel(nil)
+	h := &Host{activePeerPub: "phone", activeSessID: "new", sessionStop: cancel}
+	for _, packet := range []string{
+		`{"DevicePub":"phone","SessionID":"old"}`,
+		`{"DevicePub":"phone"}`,
+		`{"DevicePub":"other","SessionID":"new"}`,
+	} {
+		h.handleBye([]byte(packet))
+		if ctx.Err() != nil {
+			t.Fatalf("unrelated bye stopped active session: %s", packet)
+		}
+	}
+	h.handleBye([]byte(`{"DevicePub":"phone","SessionID":"new"}`))
+	if ctx.Err() == nil {
+		t.Fatal("matching bye did not stop active session")
+	}
+}

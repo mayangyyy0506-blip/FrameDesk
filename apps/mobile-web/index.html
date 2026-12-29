@@ -1417,11 +1417,36 @@ const LuXianMQTT = (() => {
       if (signal.aborted) return Promise.reject(new Error("已取消连接"));
       signal.addEventListener("abort", cancel, { once: true });
       const deadline = setTimeout(cancel, timeoutMs);
-      return Promise.any(this.brokers.map(b =>
-        b.postWithId(reqId, path, body, rpc.signal, this.fast)
-      )).catch(() => {
+      const request = (brokers, fast) => Promise.any(brokers.map(b =>
+        b.postWithId(reqId, path, body, rpc.signal, fast)
+      )).then(result => ({ result, brokers }));
+      const primary = this.brokers;
+      const flights = [request(primary, this.fast)];
+      let rescue, timer;
+      // A proxy can acknowledge the subscription while dropping its traffic.
+      // Hedge the read-only lookup, retaining the original sockets until one answers.
+      if (path === "/challenge" && this.fast && timeoutMs > 2600) {
+        flights.push(new Promise((resolve, reject) => {
+          timer = setTimeout(() => {
+            if (this.closed || rpc.signal.aborted) return reject(new Error("已取消连接"));
+            rescue = BROKERS.map((url, idx) => new SingleBroker(url, idx, this.roomId));
+            resolve(request(rescue, false));
+          }, 2400);
+          rpc.signal.addEventListener("abort", () => reject(new Error("已取消连接")), { once: true });
+        }));
+      }
+      return Promise.any(flights).then(({ result, brokers }) => {
+        if (rpc.signal.aborted || this.closed) throw new Error("已取消连接");
+        if (rescue && brokers === rescue) {
+          this.brokers = rescue;
+          primary.forEach(b => b.close());
+        }
+        return result;
+      }).catch(() => {
         throw new Error(path === "/challenge" ? "跨网未收到电脑回应，请检查电脑是否在线" : "跨网通道未收到电脑应答");
       }).finally(() => {
+        clearTimeout(timer);
+        if (rescue && rescue !== this.brokers) rescue.forEach(b => b.close());
         clearTimeout(deadline);
         signal.removeEventListener("abort", cancel);
         cancel();
@@ -1446,7 +1471,9 @@ function sendImmediateBye(s) {
     }
   } catch {}
   try {
-    const payloadObj = { DevicePub: store.pubHex };
+    if (!s.sessionId || s.byeSent) return;
+    s.byeSent = true;
+    const payloadObj = { DevicePub: store.pubHex, SessionID: s.sessionId };
     if (s.routeMode === "wan-mqtt" && s.mqtt) {
       s.mqtt.fireAndForget("/bye", payloadObj);
     } else {
@@ -1525,16 +1552,21 @@ function startSession(target, isSilentReconnect = false) {
     document.getElementById("connHint").textContent = t.trusted ? "已信任设备，正在建立高清低延迟通道…" : "首次配对需在电脑端核对 4 组确认码";
     document.getElementById("connectOverlay").classList.remove("hidden");
   } else {
-    showToast("网络恢复，正在自动选择最快线路重连 " + s.peerName + "…");
+    document.getElementById("connTitle").textContent = "正在重新连接 " + s.peerName;
+    document.getElementById("connSub").textContent = "正在重新选择线路…";
+    document.getElementById("connDigits").classList.add("hidden");
+    document.getElementById("connHint").textContent = "连接恢复后会自动显示桌面";
+    document.getElementById("connectOverlay").classList.remove("hidden");
   }
 
   if (t.trusted) {
     // One budget across all phases and retries. Invitations retain their approval window.
     s.connectLimit = setTimeout(() => {
       if (session !== s || s.live || s.ended) return;
+      if (s.sessionId) sendImmediateBye(s);
       finishSession(s, s.sessionId
         ? "电脑已应答，但画面通道未连通。请切换网络或检查 TURN 中继。"
-        : "未能及时连接，请确认电脑在线并检查网络。", true);
+        : (s.pc ? "已找到电脑，但协商超时，请重试。" : "未收到电脑回应，请检查网络及电脑在线状态。"), true);
     }, 20000);
   }
   runHandshakeWithRetry(s, isSilentReconnect);
@@ -1553,8 +1585,10 @@ async function runHandshakeWithRetry(s, isSilentReconnect) {
       lastErr = err && err.message ? err.message : String(err);
       const fatal = err && err.fatal;
       if (fatal || s.ended || s !== session || s.live || attempt >= maxAttempts || s.inviteSent) break;
-      // Keep LAN available on retry if only its challenge timed out.
-      if (s.pc && s.target.trusted && s.routeMode === "lan" && deriveRoomId(s.target)) s.retryWAN = true;
+      // Keep a working LAN eligible after transient errors. Give WAN a head
+      // start only if local signaling succeeded but its media path failed.
+      s.preferWAN = s.routeMode === "lan" && !!s.sessionId && !!deriveRoomId(s.target);
+      s.byeSent = false;
       s.ctrl.abort();
       s.mqtt?.close();
       s.mqtt = null;
@@ -1573,8 +1607,9 @@ async function runHandshakeWithRetry(s, isSilentReconnect) {
   }
   if (s.ended || s !== session) return;
   if (s.live) return;
-  const shouldAutoRetry = isSilentReconnect && s.target.trusted && !s.userClosed && !s.peerStopped;
-  finishSession(s, lastErr, !shouldAutoRetry);
+  if (s.sessionId) sendImmediateBye(s);
+  const stage = s.sessionId ? "画面通道" : (s.pc ? "电脑协商" : "查找电脑");
+  finishSession(s, stage + " · " + lastErr, true);
 }
 
 async function transportPost(s, path, body, timeoutMs) {
@@ -1686,7 +1721,7 @@ async function buildPeerOffer(s, iceServers, isWAN, hasTurn) {
 async function runSingleHandshake(s) {
   const roomId = deriveRoomId(s.target);
   const signal = s.ctrl.signal;
-  const canTryLAN = !s.retryWAN && !wanPageCtx.isWAN && !s.target.forceWAN && isUsableLANEndpoint(s.target.endpoint);
+  const canTryLAN = !wanPageCtx.isWAN && !s.target.forceWAN && isUsableLANEndpoint(s.target.endpoint);
   const routes = [];
   const probes = new AbortController();
   const stopProbes = () => probes.abort();
@@ -1729,16 +1764,20 @@ async function runSingleHandshake(s) {
   document.getElementById("connSub").textContent = "步骤 1/3：正在查找电脑…";
   if (canTryLAN) {
     const base = buildBaseUrl({ ...s.target, isWAN: false });
-    routes.push(check(postJSON(base + "/challenge", {}, probes.signal, roomId ? 1600 : 4000), "lan", base));
+    routes.push((async () => {
+      if (s.preferWAN) await new Promise(resolve => setTimeout(resolve, 2600));
+      if (probes.signal.aborted) throw new Error("已取消连接");
+      return check(postJSON(base + "/challenge", {}, probes.signal, roomId ? 1600 : 4000), "lan", base);
+    })());
   }
   if (roomId) {
     // Give a healthy LAN a short head start before contacting public brokers.
     routes.push((async () => {
-      if (canTryLAN) await new Promise(resolve => setTimeout(resolve, 120));
+      if (canTryLAN && !s.preferWAN) await new Promise(resolve => setTimeout(resolve, 120));
       if (probes.signal.aborted) throw new Error("已取消连接");
       prewarmPromise = buildPeerOffer(s, DEFAULT_WAN_STUN, true, false).catch(() => null);
       s.mqtt = new LuXianMQTT.Client(roomId, s.attempt === 1);
-      const budget = s.attempt === 1 ? 5700 : 8200;
+      const budget = s.attempt === 1 ? 6900 : 8200;
       const wan = [check(s.mqtt.post("/challenge", {}, probes.signal, budget), "wan-mqtt", "")];
       if (s.target.relayUrl) {
         const base = buildBaseUrl({ ...s.target, isWAN: true, roomId });
@@ -1856,7 +1895,7 @@ async function runSingleHandshake(s) {
         DevicePub: store.pubHex,
         Since: s.trickleHostSince,
         Candidates: toSend
-      }, 1600);
+      }, s.attempt === 1 ? 3000 : 4500);
       if (signal.aborted) return;
       if (r && r.status === 200 && r.data && Array.isArray(r.data.Candidates)) {
         for (const c of r.data.Candidates) {
@@ -1886,7 +1925,8 @@ async function runSingleHandshake(s) {
     (s.target.isWAN && peerState.hasLocalSrflx && (!hasTurn || peerState.hasLocalRelay) && (performance.now() - peerState.gatherStartedAt) >= 260);
   if (!alreadyReady) {
     const elapsed = performance.now() - peerState.gatherStartedAt;
-    const remainingMax = Math.max(180, (s.target.isWAN ? 380 : 700) - elapsed);
+    const gatherBudget = s.attempt === 1 ? 380 : (hasTurn ? 2200 : 1200);
+    const remainingMax = Math.max(0, (s.target.isWAN ? gatherBudget : 700) - elapsed);
     await new Promise(resolve => {
       let settled = false;
       const done = () => {
@@ -1944,6 +1984,9 @@ async function runSingleHandshake(s) {
   s.inviteSent = !s.target.trusted;
   const pairRes = await transportPost(s, "/pair", reqBody, s.inviteSent ? 55000 : (s.attempt === 1 ? 6500 : 9500));
   if (signal.aborted) return;
+  if (pairRes.status === 422 && pairRes.data?.error === "screen_capture_denied") {
+    throw Object.assign(new Error(pairRes.data.detail || "请检查 Mac 屏幕录制权限"), { fatal: true });
+  }
   if (pairRes.status === 409) throw new Error("电脑当前已有活跃远程会话，稍后自动重试");
   if (pairRes.status === 403) {
     const code = pairRes.data && pairRes.data.error;
@@ -2017,6 +2060,17 @@ async function runSingleHandshake(s) {
   });
 }
 
+function firstFrameReady(s, video) {
+  if (s !== session || s.ended || !s.videoStream || !video || video.srcObject !== s.videoStream ||
+      video.readyState < 2 || !video.videoWidth || !video.videoHeight) return false;
+  if (!s.hasFrame && s.live) {
+    s.hasFrame = true;
+    s.target.frameRetry = false;
+    showToast((s.target.isWAN ? "跨网已连接 " : "局域网已连接 ") + s.peerName);
+  }
+  return true;
+}
+
 function attachAndPlayVideo(s) {
   if (!s || s !== session || s.ended || !s.videoStream) return;
   const v = document.getElementById("remoteVideo");
@@ -2026,7 +2080,7 @@ function attachAndPlayVideo(s) {
   }
   v.muted = true;
   const hideWaitIfReady = () => {
-    if (v.videoWidth > 0 && v.videoHeight > 0) {
+    if (firstFrameReady(s, v)) {
       const ov = document.getElementById("videoWaitOverlay");
       if (ov) ov.classList.add("hidden");
     }
@@ -2120,7 +2174,7 @@ function enterLive(s) {
   const ovMsg = document.getElementById("videoWaitMsg");
   const ovSub = document.getElementById("videoWaitSub");
   const ovBtn = document.getElementById("videoWaitRetry");
-  if (ov && (!rv || rv.videoWidth === 0)) {
+  if (ov && !firstFrameReady(s, rv)) {
     ovMsg.textContent = "正在接收电脑首帧画面…";
     ovSub.textContent = s.target.isWAN ? "5G / 跨网直连通道已就绪" : "局域网高清通道已就绪";
     ovBtn.classList.add("hidden");
@@ -2141,10 +2195,10 @@ function enterLive(s) {
   }
   // Kick keyframe + play retries immediately so Frame #1 renders in <50ms!
   const enteredAt = performance.now();
-  [0, 120, 400, 1100].forEach(delay => {
+  [0, 120, 400, 1100, 2400, 4200].forEach(delay => {
     const t = setTimeout(() => {
       if (s !== session || s.ended) return;
-      if (rv && rv.videoWidth === 0) {
+      if (!firstFrameReady(s, rv)) {
         sendControl({ type: "keyframe" });
         attachAndPlayVideo(s);
       }
@@ -2153,16 +2207,24 @@ function enterLive(s) {
   });
   s.videoCheckTimer = setInterval(() => {
     if (s !== session || s.ended) return;
-    if (rv && rv.videoWidth > 0) {
+    if (firstFrameReady(s, rv)) {
       if (ov) ov.classList.add("hidden");
       clearInterval(s.videoCheckTimer);
       s.videoCheckTimer = null;
       return;
     }
     attachAndPlayVideo(s);
+    if (performance.now() - enteredAt > 7500 && s.target.trusted && !s.userClosed && !s.peerStopped) {
+      const retry = !s.target.frameRetry;
+      const target = { ...s.target, frameRetry: true };
+      sendImmediateBye(s);
+      finishSession(s, retry ? "" : "控制通道已连通，但仍未收到画面，请检查电脑端屏幕采集。", true);
+      if (retry) startSession(target);
+      return;
+    }
     if (performance.now() - enteredAt > 4800 && ov) {
-      ovMsg.textContent = "等待电脑画面中…";
-      ovSub.textContent = "若一直无画面，请在 Mac 系统设置 → 隐私与安全性 → 屏幕录制 中删除旧「璐线」并重新添加本版后重启";
+      ovMsg.textContent = "控制通道已连接，尚未收到画面";
+      ovSub.textContent = "正在请求新画面。若仍无画面，请检查电脑端的屏幕采集状态。";
       ovBtn.classList.remove("hidden");
     }
   }, 500);
@@ -2200,13 +2262,18 @@ function enterLive(s) {
     syncStatsLabel();
   }, 1000);
 
-  showToast((s.target.isWAN ? "🌐 跨网已连 " : "⚡ 局域网已连 ") + s.peerName + " · 默认指哪点哪");
+
 }
 
 function stopSession(reason = "已断开连接", userStopped = true) {
   clearTimeout(reconnectTimer);
   reconnectTimer = null;
-  if (!session) return;
+  if (!session) {
+    document.getElementById("connectOverlay").classList.add("hidden");
+    document.getElementById("homeView").classList.remove("hidden");
+    setKeepAwake(false);
+    return;
+  }
   const s = session;
   s.userClosed = userStopped;
   if (userStopped) sendImmediateBye(s);
@@ -2248,15 +2315,27 @@ function finishSession(s, reason, noAutoReconnect) {
   const ov = document.getElementById("videoWaitOverlay");
   if (ov) ov.classList.add("hidden");
 
-  const canSilentReconnect = !noAutoReconnect && !s.userClosed && !s.peerStopped && s.live && s.target && s.target.trusted;
+  const canSilentReconnect = !noAutoReconnect && !s.userClosed && !s.peerStopped && s.live && s.target?.trusted;
+  const failedBeforeFrame = !s.hasFrame;
+  if (canSilentReconnect && failedBeforeFrame && s.target.frameRetry) {
+    reason = "电脑已连接，但在首帧前连续中断。请先重启电脑端璐线并检查屏幕录制权限。";
+  }
   if (session === s) session = null;
 
-  if (canSilentReconnect) {
-    let delay = 1500;
-    showToast("连接中断，正在自动重连…");
+  document.getElementById("remoteVideo").srcObject = null;
+  document.getElementById("remoteAudio").srcObject = null;
+  if (canSilentReconnect && !(failedBeforeFrame && s.target.frameRetry)) {
+    const retryTarget = { ...s.target, frameRetry: failedBeforeFrame };
+    closeOrbPanel();
+    document.getElementById("remoteView").classList.add("hidden");
+    document.getElementById("connTitle").textContent = "连接中断，正在自动重连…";
+    document.getElementById("connSub").textContent = failedBeforeFrame ? "画面尚未传到手机" : "正在恢复远程桌面";
+    document.getElementById("connDigits").classList.add("hidden");
+    document.getElementById("connHint").textContent = "";
+    document.getElementById("connectOverlay").classList.remove("hidden");
     reconnectTimer = setTimeout(() => {
-      if (!session && lastTarget) startSession(lastTarget, true);
-    }, delay);
+      if (!session) startSession(retryTarget, true);
+    }, 650);
     return;
   }
 
@@ -2266,10 +2345,6 @@ function finishSession(s, reason, noAutoReconnect) {
   document.getElementById("connectOverlay").classList.add("hidden");
   document.getElementById("remoteView").classList.add("hidden");
   document.getElementById("homeView").classList.remove("hidden");
-  const v = document.getElementById("remoteVideo");
-  v.srcObject = null;
-  const a = document.getElementById("remoteAudio");
-  a.srcObject = null;
   if (reason) showHomeNotice(reason, !s.userClosed && !s.peerStopped);
 }
 

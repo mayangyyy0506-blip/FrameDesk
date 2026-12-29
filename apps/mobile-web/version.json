@@ -1,12 +1,12 @@
 {
-  "version": "0.1.0-alpha.17",
-  "versionCode": 10017,
-  "nativeVersionCode": 10016,
-  "bundleUrl": "https://cdn.jsdelivr.net/gh/mayangyyy0506-blip/FrameDesk@v0.1.0-alpha.17/apps/mobile-web/index.html",
+  "version": "0.1.0-alpha.18",
+  "versionCode": 10018,
+  "nativeVersionCode": 10018,
+  "bundleUrl": "https://cdn.jsdelivr.net/gh/mayangyyy0506-blip/FrameDesk@v0.1.0-alpha.18/apps/mobile-web/index.html",
   "fallbackBundleUrls": [
-    "https://fastly.jsdelivr.net/gh/mayangyyy0506-blip/FrameDesk@v0.1.0-alpha.17/apps/mobile-web/index.html",
+    "https://fastly.jsdelivr.net/gh/mayangyyy0506-blip/FrameDesk@v0.1.0-alpha.18/apps/mobile-web/index.html",
     "https://github.com/mayangyyy0506-blip/FrameDesk/releases/latest/download/LuXian-Mobile-OTA.html"
   ],
   "hapUrl": "https://github.com/mayangyyy0506-blip/FrameDesk/releases/latest/download/LuXian-HarmonyOS-unsigned.hap",
-  "notes": "指哪点哪模式下取消点按、长按和双指右键的小圆圈，保留触控板反馈。优化跨网连接和失败重试。"
+  "notes": "改善连接中断和首帧恢复，避免旧会话影响重连。覆盖安装新版鸿蒙 HAP 后启用启动更新弹窗，安装完成后自动进入首页。"
 }

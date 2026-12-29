@@ -440,11 +440,12 @@ func (h *Host) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (h *Host) handleBye(raw []byte) (int, []byte) {
 	var body struct {
 		DevicePub string
+		SessionID string
 	}
-	if json.Unmarshal(raw, &body) == nil && body.DevicePub != "" {
+	if json.Unmarshal(raw, &body) == nil && body.DevicePub != "" && body.SessionID != "" {
 		pub := strings.ToLower(strings.TrimSpace(body.DevicePub))
 		h.mu.Lock()
-		match := h.activePeerPub != "" && h.activePeerPub == pub
+		match := h.activeSessID == body.SessionID && h.activePeerPub != "" && h.activePeerPub == pub
 		stop := h.sessionStop
 		h.mu.Unlock()
 		if match && stop != nil {

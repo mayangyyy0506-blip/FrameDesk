@@ -213,7 +213,7 @@ struct RemotePage {
     const baseHash = hashParts.join('&');
     const originHost = ep.length > 0 ? ep : 'luxian.local';
     const wanHash = baseHash.length > 0 ? `#${baseHash}&wan=1` : '#wan=1';
-    this.wanFallbackUrl = `https://${originHost}/mobile?native=1${wanHash}`;
+    this.wanFallbackUrl = `https://${originHost}/mobile?native=1&route=wan${wanHash}`;
 
     // Fast 650ms native TCP probe:
     // - On home Wi-Fi (~5ms): load live HTTPS directly so onSslErrorEventReceive accepts LAN cert!

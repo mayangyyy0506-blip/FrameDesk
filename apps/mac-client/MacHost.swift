@@ -644,9 +644,10 @@ final class MacHost: NSObject, ObservableObject {
     private func handleProtocolPOST(path: String, body: Data, remoteIP ip: String, isWAN: Bool, reply: @escaping (Int, Data) -> Void) {
         if path == "/bye" {
             if let obj = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+               let sid = obj["SessionID"] as? String, !sid.isEmpty,
                let pub = (obj["DevicePub"] as? String)?.lowercased(), !pub.isEmpty {
                 DispatchQueue.main.async {
-                    if !self.activePeerPub.isEmpty && self.activePeerPub == pub {
+                    if self.activeSessionID == sid && self.activePeerPub == pub {
                         self.stopActiveSession("对端已退出远程")
                     }
                 }
@@ -837,6 +838,13 @@ final class MacHost: NSObject, ObservableObject {
     private func negotiateWebRTC(reply: @escaping (Int, Data) -> Void, offer: IncomingOffer, peerLabel: String,
                                  allowInput: Bool, allowAudio: Bool, mutualGranted: Bool, isWAN: Bool,
                                  extraTurnServers: [[String: Any]] = []) {
+        // Tell the phone why video cannot start before opening the control channel.
+        if !headlessTestMode && offer.HideCursor == true && !MacPermissions.hasScreenRecording {
+            let note = "Mac 无法录制屏幕，请先退出并重新打开璐线。若仍失败，请检查系统设置中的屏幕录制权限。"
+            statusNote = note
+            reply(422, jsonErrorData("screen_capture_denied", detail: note))
+            return
+        }
         let cfg = RTCConfiguration()
         cfg.sdpSemantics = .unifiedPlan
         if isWAN {
@@ -897,10 +905,11 @@ final class MacHost: NSObject, ObservableObject {
         cap.onInfo = { [weak self] info in
             DispatchQueue.main.async { self?.sendControl(["type": "media", "message": info]) }
         }
-        cap.onError = { [weak self] err in
+        cap.onError = { [weak self, weak cap] err in
             DispatchQueue.main.async {
-                self?.sendControl(["type": "error", "message": err])
-                self?.stopActiveSession(err)
+                guard let self, let cap, self.capture === cap else { return }
+                self.sendControl(["type": "error", "message": err])
+                self.stopActiveSession(err)
             }
         }
         self.capture = cap
@@ -1108,7 +1117,8 @@ extension MacHost: RTCPeerConnectionDelegate, RTCDataChannelDelegate {
             case .disconnected:
                 if self.disconnectGraceWork == nil {
                     let work = DispatchWorkItem { [weak self] in
-                        self?.stopActiveSession("对端网络连接超时")
+                        guard let self, self.pc === peerConnection else { return }
+                        self.stopActiveSession("对端网络连接超时")
                     }
                     self.disconnectGraceWork = work
                     DispatchQueue.main.asyncAfter(deadline: .now() + 10, execute: work)
@@ -1137,7 +1147,10 @@ extension MacHost: RTCPeerConnectionDelegate, RTCDataChannelDelegate {
 
     func dataChannelDidChangeState(_ dataChannel: RTCDataChannel) {
         if dataChannel.readyState == .closing || dataChannel.readyState == .closed {
-            stopActiveSession("对端已断开")
+            DispatchQueue.main.async {
+                guard self.dc === dataChannel else { return }
+                self.stopActiveSession("对端已断开")
+            }
         }
     }
 
@@ -1146,6 +1159,7 @@ extension MacHost: RTCPeerConnectionDelegate, RTCDataChannelDelegate {
               let msg = try? JSONSerialization.jsonObject(with: buffer.data) as? [String: Any],
               let type = msg["type"] as? String else { return }
         DispatchQueue.main.async {
+            guard self.dc === dataChannel else { return }
             switch type {
             case "ping":
                 self.lastPing = CACurrentMediaTime()

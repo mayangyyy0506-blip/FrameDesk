@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 const html = readFileSync(new URL("../apps/mobile-web/index.html", import.meta.url), "utf8");
 const source = html.slice(html.indexOf("const LuXianMQTT ="), html.indexOf("function sendImmediateBye"));
 
-function fixture(fast, dropFirst = false) {
+function fixture(fast, dropFirst = false, silentCount = 1) {
   const sockets = [];
   class Socket {
     static OPEN = 1;
@@ -23,7 +23,7 @@ function fixture(fast, dropFirst = false) {
       const reply = data => queueMicrotask(() => this.onmessage({ data: Uint8Array.from(data).buffer }));
       if (bytes[0] === 16) reply([32, 2, 0, 0]);
       if (bytes[0] === 130) reply([144, 3, 0, 1, 0]);
-      if (bytes[0] !== 48 || sockets[0] === this) return;
+      if (bytes[0] !== 48 || sockets.indexOf(this) < silentCount) return;
       if (dropFirst) { dropFirst = false; return; }
       const body = new TextEncoder().encode(JSON.stringify({id: "abcd", status: 200, body: "{}"}));
       reply([48, body.length + 3, 0, 1, 97, ...body]);
@@ -57,5 +57,17 @@ test("cancel during socket startup prevents late publishing", async () => {
   ctrl.abort();
   await assert.rejects(pending);
   assert.ok(sockets.every(ws => !ws.sent.some(b => b[0] === 48)));
+  client.close();
+});
+test("a fresh subscription recovers two silent sockets without a second pair", async () => {
+  const { client, sockets } = fixture(true, false, 2);
+  const ctrl = new AbortController();
+  const response = await client.post("/challenge", {}, ctrl.signal, 5000);
+  assert.equal(response.status, 200);
+  assert.equal(sockets.length, 4);
+  assert.ok(sockets.slice(0, 2).every(ws => ws.readyState === 3));
+  assert.deepEqual(sockets[0].sent[2], sockets[2].sent[2]);
+  assert.equal((await client.post("/pair", {}, ctrl.signal, 1000)).status, 200);
+  assert.equal(sockets.length, 4);
   client.close();
 });

@@ -4,8 +4,8 @@ import { preferences } from '@kit.ArkData';
 import { common } from '@kit.AbilityKit';
 import { util } from '@kit.ArkTS';
 
-export const APP_NATIVE_VERSION = '0.1.0-alpha.16';
-export const APP_NATIVE_CODE = 10016;
+export const APP_NATIVE_VERSION = '0.1.0-alpha.18';
+export const APP_NATIVE_CODE = 10018;
 
 const PREF_OTA = 'luxian_ota_v1';
 const KEY_OTA_VER = 'ota_version';
@@ -116,7 +116,7 @@ export class UpdateManager {
     } catch {}
   }
 
-  // Compare semver + prerelease like "0.1.0-alpha.16" vs "0.1.0-alpha.15"
+  // Compare semver + prerelease like "0.1.0-alpha.18" vs "0.1.0-alpha.15"
   static compareVersion(a: string, b: string): number {
     const cleanA = a.trim().replace(/^v/i, '');
     const cleanB = b.trim().replace(/^v/i, '');
@@ -333,7 +333,7 @@ export class UpdateManager {
             onProgress(overall, `正在下载更新 v${cleanVer}… ${overall}%`);
           }
         });
-        if (downloaded.length >= 4000 && downloaded.includes('LuXianCrypto') && downloaded.includes('<!DOCTYPE html>')) {
+        if (downloaded.length >= 4000 && downloaded.includes('LuXianCrypto') && downloaded.includes('<!DOCTYPE html>') && downloaded.trim().endsWith('</html>') && downloaded.includes('window.__luxianImmediateExit')) {
           html = downloaded;
           break;
         }
@@ -366,23 +366,26 @@ export class UpdateManager {
     } finally {
       fileIo.closeSync(file);
     }
-    try {
-      if (fileIo.accessSync(targetPath)) {
-        fileIo.unlinkSync(targetPath);
-      }
-    } catch {}
-    fileIo.renameSync(tmpPath, targetPath);
-
-    const vf = fileIo.openSync(verPath, fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.CREATE | fileIo.OpenMode.TRUNC);
+    // Verify the complete staged file before replacing the last usable bundle.
+    if (fileIo.readTextSync(tmpPath) !== html) {
+      return false;
+    }
+    const stagedVersion = verPath + '.tmp';
+    const vf = fileIo.openSync(stagedVersion, fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.CREATE | fileIo.OpenMode.TRUNC);
     try {
       fileIo.writeSync(vf.fd, cleanVer);
     } finally {
       fileIo.closeSync(vf);
     }
 
-    const pref = await preferences.getPreferences(ctx, PREF_OTA);
-    await pref.put(KEY_OTA_VER, cleanVer);
-    await pref.flush();
+    fileIo.renameSync(tmpPath, targetPath);
+    fileIo.renameSync(stagedVersion, verPath);
+    try {
+      const pref = await preferences.getPreferences(ctx, PREF_OTA);
+      await pref.put(KEY_OTA_VER, cleanVer);
+      await pref.flush();
+    } catch {}
+
     if (onProgress) {
       onProgress(100, `✅ 已自动更新至最新版 v${cleanVer}！`);
     }

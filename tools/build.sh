@@ -80,7 +80,14 @@ for name in LuXian-Mac-arm64.zip LuXian-Windows-x64.zip LuXian-HarmonyOS-NEXT.zi
   unzip -tq "$stage/$name"
   mv -f "$stage/$name" dist/
 done
-if [[ -e dist/璐线.app ]]; then mv dist/璐线.app "$stage/old.app"; fi
-mv "$app" dist/
+# Never move or delete the bundle of a running host: macOS can no longer
+# resolve its audit token for ScreenCaptureKit, even with the same signer.
+# The release zip above always contains the new app, independently of installation.
+if [[ -e dist/璐线.app ]] && { /usr/sbin/lsof -t "$root/dist/璐线.app/Contents/MacOS/LuXian" >/dev/null 2>&1 || /usr/bin/pgrep -x LuXian >/dev/null; }; then
+  echo '璐线正在运行，保留当前应用。新版本已打包到 dist/LuXian-Mac-arm64.zip，请退出璐线后再替换。'
+else
+  if [[ -e dist/璐线.app ]]; then mv dist/璐线.app "$stage/old.app"; fi
+  mv "$app" dist/
+fi
 cp "$win/LuXian.exe" dist/
 (cd dist; shasum -a 256 LuXian.exe LuXian-{Mac-arm64,Windows-x64,HarmonyOS-NEXT}.zip > SHA256SUMS; shasum -a 256 -c SHA256SUMS)
