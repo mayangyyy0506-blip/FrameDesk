@@ -1,0 +1,61 @@
+// Run with node --test tests/mobile-signaling.mjs. No broker or real keys needed.
+import { readFileSync } from "node:fs";
+import { runInNewContext } from "node:vm";
+import { test } from "node:test";
+import assert from "node:assert/strict";
+
+const html = readFileSync(new URL("../apps/mobile-web/index.html", import.meta.url), "utf8");
+const source = html.slice(html.indexOf("const LuXianMQTT ="), html.indexOf("function sendImmediateBye"));
+
+function fixture(fast, dropFirst = false) {
+  const sockets = [];
+  class Socket {
+    static OPEN = 1;
+    readyState = 1;
+    sent = [];
+    constructor() {
+      sockets.push(this);
+      queueMicrotask(() => this.onopen());
+    }
+    close() { this.readyState = 3; this.onclose?.(); }
+    send(bytes) {
+      this.sent.push(bytes);
+      const reply = data => queueMicrotask(() => this.onmessage({ data: Uint8Array.from(data).buffer }));
+      if (bytes[0] === 16) reply([32, 2, 0, 0]);
+      if (bytes[0] === 130) reply([144, 3, 0, 1, 0]);
+      if (bytes[0] !== 48 || sockets[0] === this) return;
+      if (dropFirst) { dropFirst = false; return; }
+      const body = new TextEncoder().encode(JSON.stringify({id: "abcd", status: 200, body: "{}"}));
+      reply([48, body.length + 3, 0, 1, 97, ...body]);
+    }
+  }
+  const { Client } = runInNewContext(source + "\nLuXianMQTT", {
+    WebSocket: Socket, TextEncoder, TextDecoder, AbortController, setTimeout, clearTimeout,
+    LuXianCrypto: { randomSeed: () => new Uint8Array(32), toHex: () => "abcd" }
+  });
+  return { client: new Client("test-room", fast), sockets };
+}
+
+for (const fast of [true, false]) {
+  test("drop first challenge, reuse request ID and ignore silent broker, fast=" + fast, async () => {
+    const { client, sockets } = fixture(fast, true);
+    const response = await client.post("/challenge", {}, new AbortController().signal, 3500);
+    assert.equal(response.status, 200);
+    for (const socket of sockets) {
+      assert.deepEqual(socket.sent.map(b => b[0]), [16, 130, 48, 48]);
+      assert.deepEqual(socket.sent[2], socket.sent[3]);
+      assert.deepEqual(socket.sent[2], sockets[0].sent[2]);
+    }
+    assert.ok(client.brokers.every(b => b.pending.size === 0));
+    client.close();
+  });
+}
+test("cancel during socket startup prevents late publishing", async () => {
+  const { client, sockets } = fixture(true);
+  const ctrl = new AbortController();
+  const pending = client.post("/challenge", {}, ctrl.signal, 2000);
+  ctrl.abort();
+  await assert.rejects(pending);
+  assert.ok(sockets.every(ws => !ws.sent.some(b => b[0] === 48)));
+  client.close();
+});

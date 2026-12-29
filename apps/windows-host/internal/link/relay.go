@@ -385,7 +385,7 @@ func (h *Host) serveMQTTBroker(ctx context.Context, bIdx int, host, port, path, 
 	pingDone := make(chan struct{})
 	defer close(pingDone)
 	go func() {
-		tick := time.NewTicker(18 * time.Second)
+		tick := time.NewTicker(10 * time.Second)
 		defer tick.Stop()
 		for {
 			select {
@@ -399,7 +399,7 @@ func (h *Host) serveMQTTBroker(ctx context.Context, bIdx int, host, port, path, 
 				}
 				select {
 				case <-pongCh:
-				case <-time.After(8 * time.Second):
+				case <-time.After(5 * time.Second):
 					ws.close()
 					return
 				case <-pingDone:
@@ -436,6 +436,10 @@ func (h *Host) serveMQTTBroker(ctx context.Context, bIdx int, host, port, path, 
 				}
 				if err := ws.writeBinary(mqttEncodeSubscribe(1, reqTopic)); err != nil {
 					return err
+				}
+			case 9: // SUBACK
+				if len(payload) < 3 || payload[2] >= 0x80 {
+					return errors.New("mqtt subscription rejected")
 				}
 			case 13: // PINGRESP
 				select {
@@ -490,7 +494,9 @@ func dialWSS(ctx context.Context, host, port, path, subproto string) (*wssConn, 
 		return nil, err
 	}
 	tlsConn := tls.Client(raw, &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12})
-	if err := tlsConn.HandshakeContext(ctx); err != nil {
+	handshakeCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	if err := tlsConn.HandshakeContext(handshakeCtx); err != nil {
 		raw.Close()
 		return nil, err
 	}

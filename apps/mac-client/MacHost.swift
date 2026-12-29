@@ -839,7 +839,6 @@ final class MacHost: NSObject, ObservableObject {
                                  extraTurnServers: [[String: Any]] = []) {
         let cfg = RTCConfiguration()
         cfg.sdpSemantics = .unifiedPlan
-        let hasTurn = !extraTurnServers.isEmpty
         if isWAN {
             var servers: [RTCIceServer] = [
                 RTCIceServer(urlStrings: [
@@ -973,7 +972,7 @@ final class MacHost: NSObject, ObservableObject {
                                     // so Frame #1 is already buffered when DTLS opens (-450ms faster first frame!)
                                     self.capture?.start()
                                 }
-                                self.waitICEAndReply(peer: peer, reply: reply, allowInput: allowInput, allowAudio: allowAudio, mutualGranted: mutualGranted, adapt: adapt, isWAN: isWAN, expectRelay: hasTurn, attempts: isWAN ? 75 : 34, maxAttempts: isWAN ? 75 : 34)
+                                self.waitICEAndReply(peer: peer, reply: reply, allowInput: allowInput, allowAudio: allowAudio, mutualGranted: mutualGranted, adapt: adapt, isWAN: isWAN, attempts: isWAN ? 75 : 34, maxAttempts: isWAN ? 75 : 34)
                             }
                         }
                     }
@@ -984,15 +983,15 @@ final class MacHost: NSObject, ObservableObject {
 
     private func waitICEAndReply(peer: RTCPeerConnection, reply: @escaping (Int, Data) -> Void,
                                  allowInput: Bool, allowAudio: Bool, mutualGranted: Bool,
-                                 adapt: MacDisplayAdaptResult, isWAN: Bool = false, expectRelay: Bool = false, attempts: Int = 34, maxAttempts: Int = 34) {
+                                 adapt: MacDisplayAdaptResult, isWAN: Bool = false, attempts: Int = 34, maxAttempts: Int = 34) {
         guard self.pc === peer else { return }
         let curSDP = peer.localDescription?.sdp ?? ""
         let elapsedTicks = maxAttempts - attempts
         let hasSrflx = curSDP.contains("typ srflx")
         let hasRelay = curSDP.contains("typ relay")
-        // Fast WAN reply: after 240ms (8 * 30ms), reply IMMEDIATELY once srflx (+ relay if TURN configured) is gathered!
-        // Any late candidates continue streaming via live Trickle /ice.
-        let wanReadyEarly = isWAN && elapsedTicks >= 8 && hasSrflx && (!expectRelay || hasRelay)
+        // A single usable path is enough. Continue gathering slow STUN/TURN via /ice.
+        let wanReadyEarly = isWAN && (hasSrflx || hasRelay ||
+            (elapsedTicks >= 15 && curSDP.contains("a=candidate:")))
         if peer.iceGatheringState == .complete || wanReadyEarly || attempts <= 0 {
             guard let sdp = peer.localDescription?.sdp else {
                 reply(422, jsonErrorData("negotiate"))
@@ -1064,7 +1063,7 @@ final class MacHost: NSObject, ObservableObject {
             return
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) { [weak self] in
-            self?.waitICEAndReply(peer: peer, reply: reply, allowInput: allowInput, allowAudio: allowAudio, mutualGranted: mutualGranted, adapt: adapt, isWAN: isWAN, expectRelay: expectRelay, attempts: attempts - 1, maxAttempts: maxAttempts)
+            self?.waitICEAndReply(peer: peer, reply: reply, allowInput: allowInput, allowAudio: allowAudio, mutualGranted: mutualGranted, adapt: adapt, isWAN: isWAN, attempts: attempts - 1, maxAttempts: maxAttempts)
         }
     }
 

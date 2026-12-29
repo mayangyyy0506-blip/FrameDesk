@@ -206,20 +206,13 @@ func (h *Host) negotiate(ctx context.Context, cancel context.CancelCauseFunc, se
 	}
 	s.drawCursor.Store(!req.HideCursor)
 	s.privacyActive.Store(adapt.PrivacyActive)
-	var hasSrflx, hasRelay atomic.Bool
 	wanFastReady := make(chan struct{}, 1)
 	pc.OnICECandidate(func(c *webrtc.ICECandidate) {
 		if c == nil {
 			return
 		}
 		init := c.ToJSON()
-		if strings.Contains(init.Candidate, "typ srflx") {
-			hasSrflx.Store(true)
-		}
-		if strings.Contains(init.Candidate, "typ relay") {
-			hasRelay.Store(true)
-		}
-		if isWAN && hasSrflx.Load() && (!expectRelay || hasRelay.Load()) {
+		if isWAN && (strings.Contains(init.Candidate, "typ srflx") || strings.Contains(init.Candidate, "typ relay")) {
 			select {
 			case wanFastReady <- struct{}{}:
 			default:
@@ -293,18 +286,11 @@ func (h *Host) negotiate(ctx context.Context, cancel context.CancelCauseFunc, se
 		return ans, nil, e
 	}
 	if isWAN {
-		// Fast WAN reply: wait 260ms after srflx (+ relay if TURN configured) arrives so both IPv4 & IPv6 settle,
-		// instead of blocking 3.5s waiting for slow STUN timeouts! Late candidates still trickle via /ice.
+		// Send one usable route immediately. Late candidates continue over /ice.
 		select {
 		case <-complete:
 		case <-wanFastReady:
-			select {
-			case <-complete:
-			case <-time.After(260 * time.Millisecond):
-			case <-ctx.Done():
-				return ans, nil, ctx.Err()
-			}
-		case <-time.After(2500 * time.Millisecond):
+		case <-time.After(450 * time.Millisecond):
 		case <-ctx.Done():
 			return ans, nil, ctx.Err()
 		}

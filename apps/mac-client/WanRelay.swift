@@ -216,10 +216,8 @@ final class MQTTSignalingRelay {
 
             let clientID = "lxm\(index)_" + UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(11).lowercased()
             sendPacket(MQTTSignalingRelay.encodeConnect(clientID: clientID, keepAlive: 30), on: task) { [weak self] ok in
-                guard let self, ok, self.ws === task, !self.stopped else {
-                    self?.scheduleReconnect()
-                    return
-                }
+                guard let self, self.ws === task, !self.stopped else { return }
+                guard ok else { self.scheduleReconnect(); return }
                 self.receiveLoop(on: task)
             }
         }
@@ -227,19 +225,19 @@ final class MQTTSignalingRelay {
         private func startPing(on task: URLSessionWebSocketTask) {
             pingTimer?.cancel()
             let t = DispatchSource.makeTimerSource(queue: queue)
-            t.schedule(deadline: .now() + 18, repeating: 18)
+            t.schedule(deadline: .now() + 10, repeating: 10)
             t.setEventHandler { [weak self] in
                 guard let self, self.ws === task, !self.stopped else { return }
-                // Require PINGRESP within 8s so half-open NAT/proxy sockets reconnect immediately!
+                // Require PINGRESP within 5s so half-open NAT/proxy sockets reconnect immediately!
                 self.pongDeadlineWork?.cancel()
                 let wd = DispatchWorkItem { [weak self, weak task] in
                     guard let self, let task, self.ws === task, !self.stopped else { return }
                     self.scheduleReconnect()
                 }
                 self.pongDeadlineWork = wd
-                self.queue.asyncAfter(deadline: .now() + 8, execute: wd)
+                self.queue.asyncAfter(deadline: .now() + 5, execute: wd)
                 self.sendPacket(Data([0xC0, 0x00]), on: task) { ok in
-                    if !ok { self.scheduleReconnect() }
+                    if !ok, self.ws === task { self.scheduleReconnect() }
                 }
             }
             t.resume()
@@ -275,13 +273,17 @@ final class MQTTSignalingRelay {
                         scheduleReconnect()
                         return
                     }
-                    backoffSec = 1.5
                     let topic = "luxian/v1/\(roomID)/req"
                     sendPacket(MQTTSignalingRelay.encodeSubscribe(packetID: 1, topic: topic), on: task) { [weak self] ok in
-                        if !ok { self?.scheduleReconnect() }
+                        if !ok, self?.ws === task { self?.scheduleReconnect() }
                     }
-                    startPing(on: task)
                 case 9: // SUBACK
+                    guard payload.count >= 3, payload[2] < 0x80 else {
+                        scheduleReconnect()
+                        return
+                    }
+                    backoffSec = 1.5
+                    startPing(on: task)
                     pongDeadlineWork?.cancel()
                     pongDeadlineWork = nil
                     isReady = true

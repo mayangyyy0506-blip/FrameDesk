@@ -1,12 +1,12 @@
 {
-  "version": "0.1.0-alpha.16",
-  "versionCode": 10016,
+  "version": "0.1.0-alpha.17",
+  "versionCode": 10017,
   "nativeVersionCode": 10016,
-  "bundleUrl": "https://cdn.jsdelivr.net/gh/mayangyyy0506-blip/FrameDesk@v0.1.0-alpha.16/apps/mobile-web/index.html",
+  "bundleUrl": "https://cdn.jsdelivr.net/gh/mayangyyy0506-blip/FrameDesk@v0.1.0-alpha.17/apps/mobile-web/index.html",
   "fallbackBundleUrls": [
-    "https://fastly.jsdelivr.net/gh/mayangyyy0506-blip/FrameDesk@v0.1.0-alpha.16/apps/mobile-web/index.html",
+    "https://fastly.jsdelivr.net/gh/mayangyyy0506-blip/FrameDesk@v0.1.0-alpha.17/apps/mobile-web/index.html",
     "https://github.com/mayangyyy0506-blip/FrameDesk/releases/latest/download/LuXian-Mobile-OTA.html"
   ],
   "hapUrl": "https://github.com/mayangyyy0506-blip/FrameDesk/releases/latest/download/LuXian-HarmonyOS-unsigned.hap",
-  "notes": "手机端全自动静默检查并热更新（含实时进度条与完成状态提示）+ 多节点国内 CDN 极速下载 + 保留手动联网更新按钮"
+  "notes": "指哪点哪模式下取消点按、长按和双指右键的小圆圈，保留触控板反馈。优化跨网连接和失败重试。"
 }
