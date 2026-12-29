@@ -22,67 +22,113 @@ struct Index {
   @State currentVersion: string = APP_NATIVE_VERSION;
   @State updateChecking: boolean = false;
   @State updateDownloading: boolean = false;
+  @State updateProgress: number = 0;
+  @State updateCompleted: boolean = false;
+  @State updateFailed: boolean = false;
   @State updateResult: UpdateCheckResult | null = null;
   @State updateStatusText: string = '';
+  private lastAutoCheckAt: number = 0;
 
   aboutToAppear(): void {
     this.refreshList();
-    this.loadVersionAndSilentCheck();
+    this.autoCheckAndUpdate(true);
   }
 
   onPageShow(): void {
     this.refreshList();
-  }
-
-  private async loadVersionAndSilentCheck(): Promise<void> {
-    const ctx = getContext(this) as common.UIAbilityContext;
-    this.currentVersion = await UpdateManager.getCurrentVersion(ctx);
-    const res = await UpdateManager.checkForUpdate(ctx);
-    if (res.ok && (res.hasHotUpdate || res.hasNativeUpdate)) {
-      this.updateResult = res;
+    // Automatically re-check when user returns to Home (throttled every 60s) so updates apply hands-free!
+    if (Date.now() - this.lastAutoCheckAt > 60000) {
+      this.autoCheckAndUpdate(true);
     }
   }
 
-  private async manualCheckUpdate(): Promise<void> {
+  private async autoCheckAndUpdate(isAuto: boolean): Promise<void> {
     if (this.updateChecking || this.updateDownloading) {
       return;
     }
+    this.lastAutoCheckAt = Date.now();
     this.updateChecking = true;
-    this.updateStatusText = '正在联网检查最新版本…';
+    this.updateFailed = false;
+    this.updateCompleted = false;
+    if (!isAuto) {
+      this.updateProgress = 10;
+      this.updateStatusText = '正在联网检查最新版本…';
+    }
     const ctx = getContext(this) as common.UIAbilityContext;
+    this.currentVersion = await UpdateManager.getCurrentVersion(ctx);
     const res = await UpdateManager.checkForUpdate(ctx);
     this.updateChecking = false;
     this.updateResult = res;
+
     if (!res.ok) {
-      this.updateStatusText = res.error;
-    } else if (res.hasHotUpdate) {
-      this.updateStatusText = `发现新版本 v${res.latestVersion}，点下方按钮直接手机在线更新（免连电脑）！`;
-    } else if (res.hasNativeUpdate) {
-      this.updateStatusText = `发现原生外壳新版 v${res.latestVersion}（含图标/系统级更新），可下载 .hap 升级。`;
-    } else {
-      this.updateStatusText = `当前已是最新版本 v${res.currentVersion}`;
+      if (!isAuto) {
+        this.updateFailed = true;
+        this.updateProgress = 0;
+        this.updateStatusText = res.error;
+      }
+      return;
+    }
+
+    if (res.hasHotUpdate) {
+      // Zero-touch automatic update with live progress bar!
+      await this.runHotUpdate(isAuto);
+      return;
+    }
+
+    if (!isAuto) {
+      this.updateProgress = 100;
+      this.updateCompleted = true;
+      if (res.hasNativeUpdate) {
+        this.updateStatusText = `核心已是最新，另有原生外壳新版 v${res.latestVersion} 可按需下载 .hap`;
+      } else {
+        this.updateStatusText = `✅ 当前已是最新版本 v${res.currentVersion}`;
+      }
     }
   }
 
-  private async runHotUpdate(): Promise<void> {
+  private manualCheckUpdate(): void {
+    this.autoCheckAndUpdate(false);
+  }
+
+  private async runHotUpdate(isAuto: boolean = false): Promise<void> {
     const res = this.updateResult;
-    if (!res || !res.bundleUrl || this.updateDownloading) {
+    const urls = res && res.bundleUrls.length > 0 ? res.bundleUrls : (res && res.bundleUrl ? [res.bundleUrl] : []);
+    if (!res || urls.length === 0 || this.updateDownloading) {
       return;
     }
     this.updateDownloading = true;
-    this.updateStatusText = `正在在线下载核心更新 v${res.latestVersion}…`;
+    this.updateFailed = false;
+    this.updateCompleted = false;
+    this.updateProgress = 12;
+    this.updateStatusText = isAuto
+      ? `发现新版 v${res.latestVersion}，正在自动更新…`
+      : `正在下载更新 v${res.latestVersion}…`;
     const ctx = getContext(this) as common.UIAbilityContext;
     try {
-      const ok = await UpdateManager.applyHotUpdate(ctx, res.bundleUrl, res.latestVersion);
+      const ok = await UpdateManager.applyHotUpdate(
+        ctx,
+        urls,
+        res.latestVersion,
+        (pct: number, stage: string) => {
+          this.updateProgress = pct;
+          this.updateStatusText = stage;
+        }
+      );
       if (ok) {
         this.currentVersion = await UpdateManager.getCurrentVersion(ctx);
         res.hasHotUpdate = false;
-        this.updateStatusText = `✅ 已免电脑更新至 v${this.currentVersion}，下次进入控屏立即生效！`;
+        this.updateProgress = 100;
+        this.updateCompleted = true;
+        this.updateStatusText = `✅ 已自动更新完成！当前版本 v${this.currentVersion}（进入控屏立即生效）`;
       } else {
-        this.updateStatusText = '更新包校验失败，已保留原版本，请稍后重试。';
+        this.updateFailed = true;
+        this.updateProgress = 0;
+        this.updateStatusText = '自动更新校验失败，已保留原版本，点下方按钮重试';
       }
     } catch {
-      this.updateStatusText = '在线下载失败，请检查网络连接后重试。';
+      this.updateFailed = true;
+      this.updateProgress = 0;
+      this.updateStatusText = '在线更新下载失败，请检查网络后点击重试';
     }
     this.updateDownloading = false;
   }
@@ -345,58 +391,86 @@ struct Index {
 
           Blank()
 
-          Button(this.updateChecking ? '检查中…' : '联网更新')
+          Button(this.updateDownloading ? `更新 ${this.updateProgress}%` : (this.updateChecking ? '检查中…' : '联网更新'))
             .height(32)
             .fontSize(11.5)
             .fontWeight(FontWeight.Bold)
-            .backgroundColor(this.updateResult && this.updateResult.hasHotUpdate ? '#22C55E' : '#2B2B63EB')
+            .backgroundColor(this.updateCompleted ? '#16A34A' : (this.updateDownloading ? '#2563EB' : '#2B2B63EB'))
             .fontColor('#FFFFFF')
             .borderRadius(999)
+            .enabled(!this.updateChecking && !this.updateDownloading)
             .onClick(() => this.manualCheckUpdate())
         }
         .width('100%')
 
-        if (this.updateStatusText.length > 0 || (this.updateResult !== null && (this.updateResult.hasHotUpdate || this.updateResult.hasNativeUpdate))) {
+        if (this.updateStatusText.length > 0 || this.updateDownloading || (this.updateResult !== null && this.updateResult.hasHotUpdate)) {
           Column({ space: 8 }) {
-            Text(this.updateStatusText.length > 0
-              ? this.updateStatusText
-              : `发现云端新版 v${this.updateResult?.latestVersion ?? ''}，支持手机端直接在线热更新！`)
-              .fontSize(12.5)
-              .lineHeight(18)
-              .fontColor('#DBEAFE')
-              .width('100%')
+            Row() {
+              Text(this.updateStatusText.length > 0
+                ? this.updateStatusText
+                : `正在自动更新至 v${this.updateResult?.latestVersion ?? ''}…`)
+                .fontSize(12.5)
+                .lineHeight(18)
+                .fontColor(this.updateFailed ? '#FECACA' : (this.updateCompleted ? '#BBF7D0' : '#DBEAFE'))
+                .layoutWeight(1)
 
-            Row({ space: 8 }) {
-              if (this.updateResult && this.updateResult.hasHotUpdate) {
-                Button(this.updateDownloading ? '正在下载更新…' : `一键在线热更新 v${this.updateResult.latestVersion}`)
-                  .layoutWeight(1)
-                  .height(38)
-                  .fontSize(13)
+              if (this.updateDownloading || this.updateProgress > 0) {
+                Text(`${this.updateProgress}%`)
+                  .fontSize(12)
                   .fontWeight(FontWeight.Bold)
-                  .backgroundColor('#22C55E')
-                  .fontColor('#FFFFFF')
-                  .borderRadius(10)
-                  .enabled(!this.updateDownloading)
-                  .onClick(() => this.runHotUpdate())
-              }
-              if (this.updateResult && this.updateResult.hasNativeUpdate && this.updateResult.hapUrl.length > 0) {
-                Button('下载原生 .hap')
-                  .height(38)
-                  .fontSize(12.5)
-                  .fontWeight(FontWeight.Medium)
-                  .backgroundColor('#1E3A8A')
-                  .fontColor('#DBEAFE')
-                  .borderRadius(10)
-                  .onClick(() => this.openExternalUrl(this.updateResult?.hapUrl ?? ''))
+                  .fontColor(this.updateCompleted ? '#4ADE80' : '#60A5FA')
+                  .margin({ left: 8 })
               }
             }
             .width('100%')
+
+            if (this.updateDownloading || this.updateChecking || this.updateCompleted) {
+              Progress({ value: this.updateProgress, total: 100, type: ProgressType.Linear })
+                .width('100%')
+                .height(6)
+                .borderRadius(3)
+                .color(this.updateCompleted ? '#22C55E' : '#3B82F6')
+                .backgroundColor('#22FFFFFF')
+            }
+
+            if (this.updateFailed || (this.updateResult && this.updateResult.hasHotUpdate && !this.updateDownloading) || (this.updateResult && this.updateResult.hasNativeUpdate && this.updateResult.hapUrl.length > 0)) {
+              Row({ space: 8 }) {
+                if (this.updateFailed || (this.updateResult && this.updateResult.hasHotUpdate && !this.updateDownloading)) {
+                  Button(this.updateFailed ? '重新尝试更新' : `立即更新 v${this.updateResult?.latestVersion ?? ''}`)
+                    .layoutWeight(1)
+                    .height(36)
+                    .fontSize(12.5)
+                    .fontWeight(FontWeight.Bold)
+                    .backgroundColor('#22C55E')
+                    .fontColor('#FFFFFF')
+                    .borderRadius(10)
+                    .onClick(() => {
+                      if (this.updateResult && this.updateResult.hasHotUpdate) {
+                        this.runHotUpdate(false);
+                      } else {
+                        this.manualCheckUpdate();
+                      }
+                    })
+                }
+                if (this.updateResult && this.updateResult.hasNativeUpdate && this.updateResult.hapUrl.length > 0) {
+                  Button('下载原生 .hap')
+                    .height(36)
+                    .fontSize(12)
+                    .fontWeight(FontWeight.Medium)
+                    .backgroundColor('#1E3A8A')
+                    .fontColor('#DBEAFE')
+                    .borderRadius(10)
+                    .onClick(() => this.openExternalUrl(this.updateResult?.hapUrl ?? ''))
+                }
+              }
+              .width('100%')
+            }
           }
           .width('100%')
           .padding(12)
-          .backgroundColor('#162447')
+          .backgroundColor(this.updateCompleted ? '#102A20' : (this.updateFailed ? '#2A1418' : '#162447'))
           .borderRadius(14)
-          .border({ width: 1, color: '#443B82F6' })
+          .border({ width: 1, color: this.updateCompleted ? '#5522C55E' : (this.updateFailed ? '#55EF4444' : '#443B82F6') })
         }
 
         if (this.isUnfoldedLayout()) {
