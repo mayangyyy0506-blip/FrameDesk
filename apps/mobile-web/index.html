@@ -2095,6 +2095,13 @@ function attachAndPlayVideo(s) {
 
 function bindControlChannel(s, dc) {
   const signal = s.ctrl.signal;
+  // Drain immediately on supporting WebViews. A short timer covers older ones.
+  try {
+    dc.bufferedAmountLowThreshold = MOVE_WATERMARK;
+    dc.onbufferedamountlow = () => {
+      if (!signal.aborted && s === session && !s.ended && s.dc === dc) flushMove(s);
+    };
+  } catch {}
   dc.onopen = () => {
     if (signal.aborted || s !== session || s.ended) return;
     enterLive(s);
@@ -2153,6 +2160,10 @@ function bindControlChannel(s, dc) {
 
 function sendControl(obj) {
   if (!session || !session.dc || session.dc.readyState !== "open") return;
+  // Preserve the order of the last position and every discrete input.
+  if (session.pendingMove && obj.type !== "move" && obj.type !== "ping" && obj.type !== "keyframe") {
+    flushMove(session, true);
+  }
   try { session.dc.send(JSON.stringify(obj)); } catch {}
 }
 
@@ -2300,6 +2311,7 @@ window.addEventListener("beforeunload", () => {
 function finishSession(s, reason, noAutoReconnect) {
   if (s.ended) return;
   s.ended = true;
+  if (s === session) resetTouch(false);
   clearTimeout(s.connectLimit);
   clearTimeout(s.discTimer);
   clearTimeout(s.iceOpenTimer);
@@ -2353,6 +2365,7 @@ document.addEventListener("visibilitychange", () => {
   if (!session || !session.live) return;
   if (document.hidden) {
     backgroundMuted = true;
+    resetTouch(true);
     applyAudioGain();
     sendControl({ type: "release" });
   } else {
@@ -2491,33 +2504,66 @@ function showTouchpadRipple(u, v) {
   setTimeout(() => r.classList.remove("show"), 260);
 }
 
-// Click with crisp 16ms dwell (1-frame instant response, still 100% reliable in games & macOS/Windows apps!)
-function sendClick(btn, u, v) {
-  if (!session || !session.controlling) return;
-  vp.cursorU = u; vp.cursorV = v;
-  updateCursorDOM();
-  sendControl({ type: "button", button: btn, down: true, x: u, y: v });
-  setTimeout(() => {
-    if (session && session.controlling) {
-      sendControl({ type: "button", button: btn, down: false, x: u, y: v });
+// Keep presses, releases and coordinates on the same ordered channel. One
+// unsent absolute position is enough while the channel is congested.
+const MOVE_WATERMARK = 192;
+function flushMove(s, force = false) {
+  if (!s.pendingMove) return;
+  if (s !== session || !s.controlling || !s.live || s.ended || !s.dc) {
+    s.pendingMove = null;
+    return;
+  }
+  if (!force && s.dc.bufferedAmount > MOVE_WATERMARK) {
+    if (!s.moveTimer) {
+      s.moveTimer = setTimeout(() => {
+        s.moveTimer = null;
+        flushMove(s);
+      }, 8);
     }
-  }, 16);
+    return;
+  }
+  const move = s.pendingMove;
+  s.pendingMove = null;
+  clearTimeout(s.moveTimer);
+  s.moveTimer = null;
+  sendControl(move);
 }
+
 function sendMove(u, v) {
   if (!session || !session.controlling) return;
   vp.cursorU = Math.max(0, Math.min(1, u));
   vp.cursorV = Math.max(0, Math.min(1, v));
-  updateCursorDOM();
-  // Drop stale intermediate moves only if DataChannel send buffer is backing up on congested 5G
-  if (session.dc && session.dc.bufferedAmount > 16384) return;
-  sendControl({ type: "move", x: vp.cursorU, y: vp.cursorV });
+  session.pendingMove = { type: "move", x: vp.cursorU, y: vp.cursorV, touch: true };
+  flushMove(session);
+  if (session.touchMode === "touchpad") updateCursorDOM();
+}
+
+// A release belongs to the session and press that created it. Flush it before
+// the next press, even when two taps arrive within a single display frame.
+function finishTap(s) {
+  const up = s?.tapUp;
+  if (!up) return;
+  clearTimeout(s.tapTimer);
+  s.tapUp = null;
+  if (s === session && s.live && s.controlling && !s.ended) sendControl(up);
+}
+function sendClick(btn, u, v) {
+  const s = session;
+  if (!s || !s.controlling) return;
+  finishTap(s);
+  vp.cursorU = u; vp.cursorV = v;
+  sendControl({ type: "button", button: btn, down: true, x: u, y: v });
+  s.tapUp = { type: "button", button: btn, down: false, x: u, y: v };
+  // Preserve the established button dwell for games and touchpad clicks.
+  s.tapTimer = setTimeout(() => finishTap(s), 16);
+  if (s.touchMode === "touchpad") updateCursorDOM();
 }
 
 // Pure Finger Touch Gesture State Machine (Ultra-Low Latency + Triple Anti-Mis-Touch Guards):
 // 1 Finger: Direct-Touch pinpoint tap/double-tap/drag/long-press (default, ZERO computer cursor!) OR Touchpad
 // 2 Fingers: EXCLUSIVELY Right-Click (tap) & Mouse Wheel Scroll (slide) — NEVER zooms, NEVER mis-clicks!
 // 3 Fingers: EXCLUSIVELY Viewport Pinch-to-Zoom (1.0x~4.0x) & Pan — ZERO mis-triggers!
-(() => {
+const resetTouch = (() => {
   const layer = document.getElementById("touchLayer");
   let mode = "idle"; // "idle" | "one" | "two" | "three"
   let tStart = 0, lastTapAt = 0;
@@ -2543,31 +2589,78 @@ function sendMove(u, v) {
     return { x: cx, y: cy, spread: Math.max(12, spread) };
   }
 
+  let dragTimer = null, progressSamples = 0, furthest = 0;
+  function clearDragTimer() {
+    clearTimeout(dragTimer);
+    dragTimer = null;
+  }
   function releaseDrag() {
-    if (dragHeld) {
-      dragHeld = false;
-      vp.dragging = false;
-      updateCursorDOM();
-      if (session && session.controlling) {
-        const u = vp.cursorU, v = vp.cursorV;
-        const heldMs = performance.now() - tStart;
-        const sendUp = () => {
-          if (session && session.controlling) {
-            sendControl({ type: "button", button: 0, down: false, x: u, y: v });
-          }
-        };
-        if (heldMs < 16) setTimeout(sendUp, 16 - heldMs);
-        else sendUp();
-      }
+    clearDragTimer();
+    if (!dragHeld) return;
+    dragHeld = false;
+    vp.dragging = false;
+    if (session?.controlling) {
+      sendControl({ type: "button", button: 0, down: false, x: vp.cursorU, y: vp.cursorV });
     }
+    updateCursorDOM();
+  }
+
+  function beginDrag() {
+    clearDragTimer();
+    if (mode !== "one" || dragHeld || longFired || !session?.live ||
+        !session.controlling || session.touchMode !== "direct") return;
+    clearLong();
+    dragHeld = vp.dragging = true;
+    const start = screenToRemoteUV(p0.x, p0.y);
+    sendControl({ type: "button", button: 0, down: true, x: start.u, y: start.v });
+    const cur = screenToRemoteUV(pPrev.x, pPrev.y);
+    sendMove(cur.u, cur.v);
+  }
+
+  function trackDrag(distance, age) {
+    clearDragTimer();
+    // Quick, deliberate strokes get a shorter guard. Keep the wider window
+    // for noisy paths, edge gestures and staggered multi-touch landings.
+    if (distance >= furthest + 1) {
+      progressSamples++;
+      furthest = distance;
+    }
+    const straight = distance >= moved * 0.85;
+    if (edgeStarted || !straight) {
+      if (distance <= 14) return;
+    } else if (distance < 6 || (distance < 10 && progressSamples < 2)) {
+      return; // A single small shift can be a tap or the start of a pinch.
+    }
+    const guard = edgeStarted || !straight ? 45 : distance >= 8 ? 16 : 32;
+    if (age >= guard) beginDrag();
+    else dragTimer = setTimeout(beginDrag, guard - age);
+  }
+
+  function reset(sendRelease) {
+    clearLong();
+    clearDragTimer();
+    if (session) {
+      if (sendRelease) {
+        finishTap(session);
+        releaseDrag();
+        flushMove(session, true);
+      }
+      clearTimeout(session.tapTimer);
+      clearTimeout(session.moveTimer);
+      session.tapUp = session.pendingMove = session.moveTimer = null;
+    }
+    mode = "idle";
+    dragHeld = vp.dragging = false;
+    lastTapAt = lastDirectTap.at = ignoreOneFingerUntil = 0;
   }
 
   layer.addEventListener("touchstart", (e) => {
     e.preventDefault();
     ensureAudioUnlocked();
     if (!session || !session.live) return;
-    closeOrbPanel();
-
+    if (!document.getElementById("orbPanel").classList.contains("hidden")) closeOrbPanel();
+    finishTap(session);
+    clearDragTimer();
     const now = performance.now();
     const ts = e.touches;
     if (ts.length === 1) {
@@ -2578,6 +2671,7 @@ function sendMove(u, v) {
         return;
       }
       mode = "one";
+      progressSamples = furthest = 0;
       tStart = now;
       p0 = { x: ts[0].clientX, y: ts[0].clientY };
       pPrev = { ...p0 };
@@ -2589,7 +2683,7 @@ function sendMove(u, v) {
       if (!session.controlling) return;
 
       if (session.touchMode === "touchpad") {
-        if (tStart - lastTapAt < 280) {
+        if (lastTapAt > 0 && tStart - lastTapAt < 280) {
           dragHeld = true;
           vp.dragging = true;
           updateCursorDOM();
@@ -2613,7 +2707,7 @@ function sendMove(u, v) {
         // so hover/focus is already armed before finger lifts → zero perceived tap latency!
         const uv = screenToRemoteUV(p0.x, p0.y);
         // Smart Double-Tap Anchor: if 2nd tap lands within 320ms & 28px of 1st tap, snap to exact same (u,v)!
-        const snapDouble = (now - lastDirectTap.at < 320 && Math.hypot(p0.x - lastDirectTap.x, p0.y - lastDirectTap.y) <= 28);
+        const snapDouble = (lastDirectTap.at > 0 && now - lastDirectTap.at < 320 && Math.hypot(p0.x - lastDirectTap.x, p0.y - lastDirectTap.y) <= 28);
         const targetU = snapDouble ? lastDirectTap.u : uv.u;
         const targetV = snapDouble ? lastDirectTap.v : uv.v;
         vp.cursorU = targetU; vp.cursorV = targetV;
@@ -2623,8 +2717,8 @@ function sendMove(u, v) {
         longTimer = setTimeout(() => {
           if (mode === "one" && !edgeStarted && moved < 11 && session && session.controlling && session.touchMode === "direct") {
             longFired = true;
-            haptic(16);
             sendClick(1, targetU, targetV);
+            haptic(16);
           }
         }, 460);
       }
@@ -2681,20 +2775,18 @@ function sendMove(u, v) {
         const dv = (dy * gain) / Math.max(1, r.h);
         sendMove(vp.cursorU + du, vp.cursorV + dv);
       } else if (!longFired) {
-        // Guard against accidental drag from system edge back-swipe OR staggered 2-finger landing (<45ms)!
-        if (edgeStarted && Math.abs(cur.x - p0.x) > Math.abs(cur.y - p0.y) && distFromStart > 12) {
+        // Keep the system back gesture clear. Never abandon a held button.
+        if (!dragHeld && edgeStarted && Math.abs(cur.x - p0.x) > Math.abs(cur.y - p0.y) && distFromStart > 12) {
           mode = "idle";
           clearLong();
+          clearDragTimer();
           return;
         }
-        const uv = screenToRemoteUV(cur.x, cur.y);
-        if (!dragHeld && distFromStart > 14 && (now - tStart) >= 45) {
-          dragHeld = true;
-          vp.dragging = true;
-          const startUV = screenToRemoteUV(p0.x, p0.y);
-          sendControl({ type: "button", button: 0, down: true, x: startUV.u, y: startUV.v });
+        if (!dragHeld) trackDrag(distFromStart, now - tStart);
+        else {
+          const uv = screenToRemoteUV(cur.x, cur.y);
+          sendMove(uv.u, uv.v);
         }
-        if (dragHeld) sendMove(uv.u, uv.v);
       }
     } else if (mode === "two" && ts.length === 2) {
       ignoreOneFingerUntil = now + 200;
@@ -2739,11 +2831,24 @@ function sendMove(u, v) {
   layer.addEventListener("touchend", (e) => {
     e.preventDefault();
     clearLong();
+    clearDragTimer();
     if (!session || !session.live) { mode = "idle"; return; }
     const now = performance.now();
     const elapsed = now - tStart;
 
     if (mode === "one" && e.touches.length === 0) {
+      // Some WebViews deliver the final sample only in changedTouches.
+      const tip = e.changedTouches?.[0];
+      if (session.controlling && session.touchMode === "direct" && !longFired && tip) {
+        const end = { x: tip.clientX, y: tip.clientY };
+        const distance = Math.hypot(end.x - p0.x, end.y - p0.y);
+        if (dragHeld && (end.x !== pPrev.x || end.y !== pPrev.y)) {
+          const uv = screenToRemoteUV(end.x, end.y);
+          sendMove(uv.u, uv.v);
+        }
+        pPrev = end;
+        if (!dragHeld && !edgeStarted && distance >= 10 && distance >= moved * 0.85) beginDrag();
+      }
       const distFromStart = Math.hypot(pPrev.x - p0.x, pPrev.y - p0.y);
       if (dragHeld) {
         releaseDrag();
@@ -2751,13 +2856,13 @@ function sendMove(u, v) {
         lastDirectTap.at = 0;
       } else if (!longFired && distFromStart < 15 && moved < 22 && elapsed < 420 && session.controlling) {
         if (session.touchMode === "touchpad") {
-          showTouchpadRipple(vp.cursorU, vp.cursorV);
           sendClick(0, vp.cursorU, vp.cursorV);
+          showTouchpadRipple(vp.cursorU, vp.cursorV);
           lastTapAt = now;
         } else {
           // Pinpoint click at landing coordinate p0 (with smart double-tap anchor!)
           const uv = screenToRemoteUV(p0.x, p0.y);
-          const isDouble = (now - lastDirectTap.at < 320 && Math.hypot(p0.x - lastDirectTap.x, p0.y - lastDirectTap.y) <= 28);
+          const isDouble = (lastDirectTap.at > 0 && now - lastDirectTap.at < 320 && Math.hypot(p0.x - lastDirectTap.x, p0.y - lastDirectTap.y) <= 28);
           const clickU = isDouble ? lastDirectTap.u : uv.u;
           const clickV = isDouble ? lastDirectTap.v : uv.v;
           sendClick(0, clickU, clickV);
@@ -2771,8 +2876,8 @@ function sendMove(u, v) {
       if (e.touches.length === 0) {
         if (twoMoved < 18 && elapsed < 280 && session.controlling) {
           const uv = session.touchMode === "touchpad" ? { u: vp.cursorU, v: vp.cursorV } : screenToRemoteUV(twoPrevMid.x, twoPrevMid.y);
-          if (session.touchMode === "touchpad") showTouchpadRipple(uv.u, uv.v);
           sendClick(1, uv.u, uv.v);
+          if (session.touchMode === "touchpad") showTouchpadRipple(uv.u, uv.v);
           haptic(14);
         }
         mode = "idle";
@@ -2785,9 +2890,8 @@ function sendMove(u, v) {
     }
   }, { passive: false });
 
-  layer.addEventListener("touchcancel", () => {
-    clearLong(); releaseDrag(); mode = "idle";
-  });
+  layer.addEventListener("touchcancel", () => reset(true));
+  return reset;
 })();
 
 /* ============================================================================
@@ -2947,6 +3051,7 @@ function syncPanelUI() {
 document.getElementById("disconnectBtn").addEventListener("click", () => stopSession("已主动结束远程控制", true));
 document.getElementById("btnTouchpad").addEventListener("click", () => {
   if (!session) return;
+  resetTouch(true);
   session.touchMode = "touchpad";
   if (session.controlling) sendControl({ type: "cursor", show: false });
   syncPanelUI(); closeOrbPanel();
@@ -2954,6 +3059,7 @@ document.getElementById("btnTouchpad").addEventListener("click", () => {
 });
 document.getElementById("btnDirect").addEventListener("click", () => {
   if (!session) return;
+  resetTouch(true);
   session.touchMode = "direct";
   if (session.controlling) sendControl({ type: "cursor", show: false });
   syncPanelUI(); closeOrbPanel();
@@ -2969,6 +3075,7 @@ document.getElementById("btnHaptic").addEventListener("click", () => {
 document.getElementById("btnControlToggle").addEventListener("click", () => {
   if (!session) return;
   if (!session.canControl) { showToast("电脑端当前为仅观看授权"); return; }
+  resetTouch(true);
   session.controlling = !session.controlling;
   sendControl({ type: session.controlling ? "activate" : "pause" });
   if (session.controlling) sendControl({ type: "cursor", show: false });
@@ -3010,6 +3117,7 @@ document.querySelectorAll(".q-btn").forEach(btn => {
     else if (k === "2k") q = { Width: 2560, Height: 1440, FPS: 60, Kbps: 30000 };
     else if (k === "1080") q = { Width: 1920, Height: 1080, FPS: 60, Kbps: 20000 };
     else q = { Width: 1280, Height: 720, FPS: 60, Kbps: 9000 };
+    resetTouch(true);
     session.quality = q;
     sendControl({ type: "quality", quality: q });
     document.querySelectorAll(".q-btn").forEach(x => x.classList.toggle("active", x === btn));

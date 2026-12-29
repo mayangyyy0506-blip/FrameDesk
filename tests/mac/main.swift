@@ -32,7 +32,38 @@ func fixture(_ width:Int,_ height:Int,_ name:String) throws {
     try data.write(to:folder.appendingPathComponent(name))
     print("Fixture",data.count)
 }
+// Simulate a busy main queue. Every barrier must retain the last position
+// before it, including across a channel change and a subsequent drag.
+func testTouchInputQueue() {
+    let queue = DispatchQueue(label: "test.touch")
+    let inputs = TouchInputQueue(queue: queue)
+    let a = NSObject(), b = NSObject()
+    var delivered = [Int]()
+    func send(_ id: Int, _ type: String, _ channel: NSObject, touch: Bool = true) {
+        inputs.submit(["type": type, "touch": touch, "id": id], from: ObjectIdentifier(channel)) {
+            delivered.append($0["id"] as! Int)
+        }
+    }
+    queue.suspend()
+    send(0, "button", a)
+    for id in 1...1000 { send(id, "move", a) }
+    send(1001, "button", a)
+    send(1002, "move", a)
+    send(1003, "move", b)
+    send(1004, "relative", b)
+    send(1005, "relative", b)
+    send(1006, "move", b, touch: false)
+    send(1007, "move", b, touch: false)
+    send(1008, "release", b)
+    queue.resume()
+    queue.sync { precondition(delivered == [0, 1000, 1001, 1002, 1003, 1004, 1005, 1006, 1007, 1008]) }
+    send(1009, "move", b)
+    queue.sync { precondition(delivered.last == 1009) }
+    print("PASS · touch motion backlog and control ordering")
+}
+
 if CommandLine.arguments.count>2 && CommandLine.arguments[2] == "prepare" {
+    testTouchInputQueue()
     try fixture(640,360,"test.h264")
     try fixture(960,540,"second.h264")
     exit(0)

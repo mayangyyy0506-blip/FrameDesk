@@ -30,6 +30,50 @@ private struct IncomingOffer: Decodable {
     let HideCursor: Bool?
 }
 
+/// Only collapse absolute phone positions still waiting for the main thread.
+/// A button, relative delta or any other message seals the preceding position.
+final class TouchInputQueue {
+    private final class Slot {
+        let channel: ObjectIdentifier
+        var message: [String: Any]
+
+        init(_ channel: ObjectIdentifier, _ message: [String: Any]) {
+            self.channel = channel
+            self.message = message
+        }
+    }
+
+    private let lock = NSLock()
+    private var pending: Slot?
+    private let queue: DispatchQueue
+
+    init(queue: DispatchQueue = .main) { self.queue = queue }
+
+    func submit(_ message: [String: Any], from channel: ObjectIdentifier,
+                deliver: @escaping ([String: Any]) -> Void) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard message["type"] as? String == "move", message["touch"] as? Bool == true else {
+            pending = nil
+            queue.async { deliver(message) }
+            return
+        }
+        if let pending, pending.channel == channel {
+            pending.message = message
+            return
+        }
+        let slot = Slot(channel, message)
+        pending = slot
+        queue.async {
+            self.lock.lock()
+            if self.pending === slot { self.pending = nil }
+            let latest = slot.message
+            self.lock.unlock()
+            deliver(latest)
+        }
+    }
+}
+
 /// Mac Controlled Host: listens on TLS 1.3 port 47988 with the exact same v2
 /// Ed25519 challenge-response + WebRTC protocol as Windows Host, allowing
 /// Windows (or another Mac) to view and control this Mac with crisp native
@@ -77,6 +121,7 @@ final class MacHost: NSObject, ObservableObject {
     private var pc: RTCPeerConnection?
     private var videoSender: RTCRtpSender?
     private var activeQuality = Quality()
+    private let touchInputs = TouchInputQueue()
     private var dc: RTCDataChannel?
     private var audioDC: RTCDataChannel?
     private var capture: MacCapture?
@@ -1158,7 +1203,7 @@ extension MacHost: RTCPeerConnectionDelegate, RTCDataChannelDelegate {
         guard buffer.data.count <= 8192,
               let msg = try? JSONSerialization.jsonObject(with: buffer.data) as? [String: Any],
               let type = msg["type"] as? String else { return }
-        DispatchQueue.main.async {
+        touchInputs.submit(msg, from: ObjectIdentifier(dataChannel)) { msg in
             guard self.dc === dataChannel else { return }
             switch type {
             case "ping":
