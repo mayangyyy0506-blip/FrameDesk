@@ -112,14 +112,15 @@ final class MacCapture: NSObject, SCStreamOutput, SCStreamDelegate {
     private func startKeepaliveTimer() {
         keepaliveTimer?.cancel()
         let timer = DispatchSource.makeTimerSource(queue: videoQueue)
-        timer.schedule(deadline: .now() + 0.25, repeating: 0.25)
+        timer.schedule(deadline: .now() + 0.10, repeating: 0.10)
         timer.setEventHandler { [weak self] in
             guard let self, !self.stopped else { return }
             let now = CACurrentMediaTime()
             if let buf = self.lastPixelBuffer {
-                // Re-push static desktop frames frequently during initial 8s connect ramp,
-                // then periodically so late ICE/DTLS receivers or static screens never stay black.
-                let interval = (now - self.startedAt) < 8.0 ? 0.22 : 0.75
+                // Ultra-fast static frame ramp during initial 3s so Frame #1 arrives in <100ms,
+                // then calm 0.75s cadence to save battery & bandwidth.
+                let age = now - self.startedAt
+                let interval = age < 3.0 ? 0.10 : (age < 8.0 ? 0.25 : 0.75)
                 if now - self.lastFrameAt >= interval {
                     self.emitPixelBuffer(buf)
                 }

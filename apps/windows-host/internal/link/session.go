@@ -144,9 +144,11 @@ func (s *session) accept(ch *webrtc.DataChannel) {
 func (h *Host) negotiate(ctx context.Context, cancel context.CancelCauseFunc, sessID string, req offer, remote netip.Addr, isWAN, input, audio, trusted bool, peerLabel string, adapt display.AdaptResult) (ans answer, run func() string, err error) {
 	var cfg webrtc.SettingEngine
 	var rtcCfg webrtc.Configuration
+	expectRelay := false
 	if isWAN {
 		turnServers := h.resolveTurnServers()
-		if len(turnServers) > 0 {
+		expectRelay = len(turnServers) > 0
+		if expectRelay {
 			cfg.SetNetworkTypes([]webrtc.NetworkType{
 				webrtc.NetworkTypeUDP4, webrtc.NetworkTypeUDP6,
 				webrtc.NetworkTypeTCP4, webrtc.NetworkTypeTCP6,
@@ -202,13 +204,27 @@ func (h *Host) negotiate(ctx context.Context, cancel context.CancelCauseFunc, se
 		packets:    make(chan []byte, 512),
 		resize:     make(chan Quality, 1),
 	}
-	s.drawCursor.Store(true)
+	s.drawCursor.Store(!req.HideCursor)
 	s.privacyActive.Store(adapt.PrivacyActive)
+	var hasSrflx, hasRelay atomic.Bool
+	wanFastReady := make(chan struct{}, 1)
 	pc.OnICECandidate(func(c *webrtc.ICECandidate) {
 		if c == nil {
 			return
 		}
 		init := c.ToJSON()
+		if strings.Contains(init.Candidate, "typ srflx") {
+			hasSrflx.Store(true)
+		}
+		if strings.Contains(init.Candidate, "typ relay") {
+			hasRelay.Store(true)
+		}
+		if isWAN && hasSrflx.Load() && (!expectRelay || hasRelay.Load()) {
+			select {
+			case wanFastReady <- struct{}{}:
+			default:
+			}
+		}
 		s.iceMu.Lock()
 		if len(s.localCands) < 64 {
 			s.localCands = append(s.localCands, iceCandidateJSON{
@@ -276,19 +292,30 @@ func (h *Host) negotiate(ctx context.Context, cancel context.CancelCauseFunc, se
 	if e = pc.SetLocalDescription(a); e != nil {
 		return ans, nil, e
 	}
-	select {
-	case <-complete:
-	case <-time.After(func() time.Duration {
-		if isWAN {
-			return 3500 * time.Millisecond
+	if isWAN {
+		// Fast WAN reply: wait 260ms after srflx (+ relay if TURN configured) arrives so both IPv4 & IPv6 settle,
+		// instead of blocking 3.5s waiting for slow STUN timeouts! Late candidates still trickle via /ice.
+		select {
+		case <-complete:
+		case <-wanFastReady:
+			select {
+			case <-complete:
+			case <-time.After(260 * time.Millisecond):
+			case <-ctx.Done():
+				return ans, nil, ctx.Err()
+			}
+		case <-time.After(2500 * time.Millisecond):
+		case <-ctx.Done():
+			return ans, nil, ctx.Err()
 		}
-		return 5 * time.Second
-	}()):
-		if !isWAN {
+	} else {
+		select {
+		case <-complete:
+		case <-time.After(5 * time.Second):
 			return ans, nil, errors.New("收集局域网地址超时")
+		case <-ctx.Done():
+			return ans, nil, ctx.Err()
 		}
-	case <-ctx.Done():
-		return ans, nil, ctx.Err()
 	}
 	return answer{
 		SDP:               pc.LocalDescription().SDP,

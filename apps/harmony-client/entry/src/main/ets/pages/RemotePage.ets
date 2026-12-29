@@ -2,7 +2,7 @@ import { router, window } from '@kit.ArkUI';
 import { webview } from '@kit.ArkWeb';
 import { common } from '@kit.AbilityKit';
 import { vibrator } from '@kit.SensorServiceKit';
-import { socket } from '@kit.NetworkKit';
+import { connection, socket } from '@kit.NetworkKit';
 import { util } from '@kit.ArkTS';
 import { DeviceStore, SavedComputer } from '../model/DeviceStore';
 import { UpdateManager } from '../model/UpdateManager';
@@ -129,8 +129,29 @@ struct RemotePage {
     }
   }
 
+  private isCellularOnly(): boolean {
+    try {
+      const netHandle = connection.getDefaultNetSync();
+      if (!netHandle || netHandle.netId === 0) {
+        return false;
+      }
+      const caps = connection.getNetCapabilitiesSync(netHandle);
+      const bearers = caps.bearerTypes ?? [];
+      const hasWifi = bearers.includes(connection.NetBearType.BEARER_WIFI) ||
+        bearers.includes(connection.NetBearType.BEARER_ETHERNET);
+      const hasCellular = bearers.includes(connection.NetBearType.BEARER_CELLULAR);
+      return hasCellular && !hasWifi;
+    } catch {
+      return false;
+    }
+  }
+
   private async probeLANReachable(endpoint: string): Promise<boolean> {
     if (!endpoint || !DeviceStore.isPrivateLANHost(endpoint)) {
+      return false;
+    }
+    // Instant 0ms fast-path on 5G/4G cellular: never waste time probing a home LAN IP!
+    if (this.isCellularOnly()) {
       return false;
     }
     const colon = endpoint.indexOf(':');
@@ -143,7 +164,7 @@ struct RemotePage {
     try {
       await tcp.connect({
         address: { address: host, port: port, family: 1 },
-        timeout: 500
+        timeout: 260
       });
       tcp.close().catch(() => {});
       return true;

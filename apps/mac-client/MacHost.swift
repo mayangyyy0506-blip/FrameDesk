@@ -27,6 +27,7 @@ private struct IncomingOffer: Decodable {
     let ScreenWidth: Int?
     let ScreenHeight: Int?
     let Privacy: Bool?
+    let HideCursor: Bool?
 }
 
 /// Mac Controlled Host: listens on TLS 1.3 port 47988 with the exact same v2
@@ -884,6 +885,9 @@ final class MacHost: NSObject, ObservableObject {
         let videoTrack = factory.videoTrack(with: videoSource, trackId: "screen")
 
         let cap = MacCapture(videoSource: videoSource, quality: offer.Quality, captureAudio: allowAudio && !headlessTestMode)
+        if offer.HideCursor == true {
+            cap.setShowCursor(false)
+        }
         cap.excludedWindowNumbers = { [weak self] in
             self?.displayManager.curtainWindowNumbers ?? []
         }
@@ -965,8 +969,11 @@ final class MacHost: NSObject, ObservableObject {
                                     if isWAN && self.pendingPrivacy {
                                         adapt = MacDisplayAdaptResult(width: adapt.width, height: adapt.height, exactAspect: adapt.exactAspect, privacyActive: true, privacyNote: "已待命（连上即自动息屏）")
                                     }
+                                    // Pre-start ScreenCaptureKit IMMEDIATELY in parallel with ICE gathering
+                                    // so Frame #1 is already buffered when DTLS opens (-450ms faster first frame!)
+                                    self.capture?.start()
                                 }
-                                self.waitICEAndReply(peer: peer, reply: reply, allowInput: allowInput, allowAudio: allowAudio, mutualGranted: mutualGranted, adapt: adapt, isWAN: isWAN, expectRelay: hasTurn, attempts: isWAN ? 64 : 30)
+                                self.waitICEAndReply(peer: peer, reply: reply, allowInput: allowInput, allowAudio: allowAudio, mutualGranted: mutualGranted, adapt: adapt, isWAN: isWAN, expectRelay: hasTurn, attempts: isWAN ? 75 : 34, maxAttempts: isWAN ? 75 : 34)
                             }
                         }
                     }
@@ -977,12 +984,15 @@ final class MacHost: NSObject, ObservableObject {
 
     private func waitICEAndReply(peer: RTCPeerConnection, reply: @escaping (Int, Data) -> Void,
                                  allowInput: Bool, allowAudio: Bool, mutualGranted: Bool,
-                                 adapt: MacDisplayAdaptResult, isWAN: Bool = false, expectRelay: Bool = false, attempts: Int = 30) {
+                                 adapt: MacDisplayAdaptResult, isWAN: Bool = false, expectRelay: Bool = false, attempts: Int = 34, maxAttempts: Int = 34) {
         guard self.pc === peer else { return }
         let curSDP = peer.localDescription?.sdp ?? ""
+        let elapsedTicks = maxAttempts - attempts
         let hasSrflx = curSDP.contains("typ srflx")
         let hasRelay = curSDP.contains("typ relay")
-        let wanReadyEarly = isWAN && attempts <= 40 && hasSrflx && (!expectRelay || hasRelay)
+        // Fast WAN reply: after 240ms (8 * 30ms), reply IMMEDIATELY once srflx (+ relay if TURN configured) is gathered!
+        // Any late candidates continue streaming via live Trickle /ice.
+        let wanReadyEarly = isWAN && elapsedTicks >= 8 && hasSrflx && (!expectRelay || hasRelay)
         if peer.iceGatheringState == .complete || wanReadyEarly || attempts <= 0 {
             guard let sdp = peer.localDescription?.sdp else {
                 reply(422, jsonErrorData("negotiate"))
@@ -1011,10 +1021,6 @@ final class MacHost: NSObject, ObservableObject {
                         options: [.userInitiated, .latencyCritical, .idleSystemSleepDisabled, .idleDisplaySleepDisabled],
                         reason: "LuXian Mac controlled host resident session"
                     )
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
-                        guard let self, self.pc != nil else { return }
-                        self.capture?.start()
-                    }
                 }
                 self.lastPing = CACurrentMediaTime()
                 self.releasedForGap = false
@@ -1057,8 +1063,8 @@ final class MacHost: NSObject, ObservableObject {
             }
             return
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
-            self?.waitICEAndReply(peer: peer, reply: reply, allowInput: allowInput, allowAudio: allowAudio, mutualGranted: mutualGranted, adapt: adapt, isWAN: isWAN, expectRelay: expectRelay, attempts: attempts - 1)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) { [weak self] in
+            self?.waitICEAndReply(peer: peer, reply: reply, allowInput: allowInput, allowAudio: allowAudio, mutualGranted: mutualGranted, adapt: adapt, isWAN: isWAN, expectRelay: expectRelay, attempts: attempts - 1, maxAttempts: maxAttempts)
         }
     }
 

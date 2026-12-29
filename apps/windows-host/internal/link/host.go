@@ -60,6 +60,7 @@ type offer struct {
 	ScreenWidth  int
 	ScreenHeight int
 	Privacy      *bool
+	HideCursor   bool
 }
 
 type answer struct {
