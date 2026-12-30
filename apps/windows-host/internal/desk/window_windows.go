@@ -804,8 +804,13 @@ func (w *window) paint(hwnd uintptr) {
 		}
 	}
 	if w.state != stopping {
-		w.label(dc, w.small, muted, rx, height-54, rw, 34, note)
+		w.label(dc, w.small, muted, rx, height-58, rw, 28, note)
 	}
+	versionRect := w.rect(rx, height-30, rw, 22)
+	prevFont, _, _ := selectObject.Call(dc, w.small)
+	setTextColor.Call(dc, muted)
+	drawText.Call(dc, uintptr(unsafe.Pointer(wide("v0.1.0-alpha.21"))), ^uintptr(0), uintptr(unsafe.Pointer(&versionRect)), 0x8826) // right-aligned
+	selectObject.Call(dc, prevFont)
 }
 
 func (w *window) proc(hwnd uintptr, id uint32, wp, lp uintptr) uintptr {

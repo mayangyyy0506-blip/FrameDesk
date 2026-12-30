@@ -58,6 +58,17 @@ struct DeskRoot: View {
                         case .help: Instructions()
                         }
                     }.frame(maxWidth:.infinity,maxHeight:.infinity)
+                    .safeAreaInset(edge: .bottom, spacing: 0) {
+                        if let version = Bundle.main.object(forInfoDictionaryKey: "LuXianVersion") as? String {
+                            Text("v" + version)
+                                .font(.system(size: 12, weight: .medium, design: .rounded))
+                                .foregroundStyle(.secondary)
+                                .frame(maxWidth: .infinity, alignment: .trailing)
+                                .padding(.trailing, 18).padding(.vertical, 6)
+                                .background(base)
+                                .allowsHitTesting(false)
+                        }
+                    }
                 }
             }
         }.tint(blue).ignoresSafeArea()

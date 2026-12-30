@@ -30,8 +30,13 @@ input,textarea{user-select:text;-webkit-user-select:text;font-family:inherit}
 .hidden{display:none!important}
 
 /* ===== Home View (Foldable Responsive: Pura Max Unfolded + Folded) ===== */
+#appVersion{
+  position:fixed;inset:auto 0 0;text-align:right;pointer-events:none;
+  padding:5px calc(16px + var(--sar)) calc(8px + var(--sab));background:var(--bg);
+  font-size:12px;line-height:16px;color:#a2b1c8;font-variant-numeric:tabular-nums
+}
 #homeView{
-  position:fixed;inset:0;overflow-y:auto;-webkit-overflow-scrolling:touch;
+  position:fixed;inset:0 0 calc(29px + var(--sab)) 0;overflow-y:auto;-webkit-overflow-scrolling:touch;
   touch-action:pan-y;
   padding:calc(16px + var(--sat)) calc(16px + var(--sar)) calc(28px + var(--sab)) calc(16px + var(--sal));
   background:radial-gradient(circle at 15% 0%,rgba(43,99,235,.22),transparent 48%),var(--bg);
@@ -363,6 +368,7 @@ body.posture-folded #orbPanel{padding:12px;border-radius:16px}
       <span id="pwaModeInfo">局域网 WebRTC 硬件解码</span>
     </div>
   </div>
+  <div id="appVersion">v0.1.0-alpha.21</div>
 </div>
 
 <!-- ===== CONNECTING OVERLAY ===== -->
@@ -1588,6 +1594,10 @@ async function runHandshakeWithRetry(s, isSilentReconnect) {
       // Keep a working LAN eligible after transient errors. Give WAN a head
       // start only if local signaling succeeded but its media path failed.
       s.preferWAN = s.routeMode === "lan" && !!s.sessionId && !!deriveRoomId(s.target);
+      s.retryWAN = s.routeMode?.startsWith("wan-") && !!s.sessionId;
+      s.retryRelay = s.retryWAN && !!s.peerState?.hasLocalRelay;
+      if (s.retryWAN) sendImmediateBye(s);
+      s.peerState = null;
       s.byeSent = false;
       s.ctrl.abort();
       s.mqtt?.close();
@@ -1629,8 +1639,47 @@ const DEFAULT_WAN_STUN = [{
   ]
 }];
 
-async function buildPeerOffer(s, iceServers, isWAN, hasTurn) {
-  const pc = new RTCPeerConnection({ iceServers, bundlePolicy: "max-bundle" });
+// Try a different STUN port only after an answered WAN session stalls.
+// Discovery only, no video or input is routed through STUN.
+function discoveryServers(retryWAN) {
+  return retryWAN ? [{ urls: ["stun:stun.l.google.com:19302"] }, ...DEFAULT_WAN_STUN] : DEFAULT_WAN_STUN;
+}
+
+// Only retry with relay-only ICE after a verified peer answered *and* a
+// local TURN allocation succeeded. Never derive new URLs from credentials.
+function retryRelayServers(servers) {
+  const routes = [];
+  for (const srv of servers) {
+    if (!srv.username || !srv.credential) continue;
+    for (const url of [srv.urls].flat()) {
+      if (typeof url !== "string" || !/^turns?:/i.test(url)) continue;
+      const tls = /^turns:/i.test(url);
+      const priority = tls ? (/:443(?:[?]|$)/.test(url) ? 0 : 1) : /[?]transport=tcp$/i.test(url) ? 2 : 3;
+      routes.push({ priority, entry: { ...srv, urls: [url] } });
+    }
+  }
+  return routes.sort((a,b) => a.priority - b.priority).map(r => r.entry);
+}
+
+function mediaPath(stats) {
+  let pair, nominated;
+  stats.forEach(r => {
+    if (r.type === "transport" && r.selectedCandidatePairId) pair = stats.get(r.selectedCandidatePairId);
+    if (r.type === "candidate-pair" && r.nominated && r.state === "succeeded") nominated = r;
+  });
+  pair = pair || nominated;
+  if (!pair) return "";
+  const local = stats.get(pair.localCandidateId), remote = stats.get(pair.remoteCandidateId);
+  if (local?.candidateType === "relay" || remote?.candidateType === "relay") {
+    const protocol = local?.relayProtocol;
+    return "中继" + (protocol ? " " + protocol.toUpperCase() : "");
+  }
+  return local?.candidateType && remote?.candidateType ? "直连" : "";
+}
+
+async function buildPeerOffer(s, iceServers, isWAN, hasTurn, relayOnly = false) {
+  const pc = new RTCPeerConnection({ iceServers, bundlePolicy: "max-bundle",
+    ...(relayOnly ? { iceTransportPolicy: "relay" } : {}) });
   const signal = s.ctrl.signal;
   signal.addEventListener("abort", () => pc.close(), { once: true });
   const vTrans = pc.addTransceiver("video", { direction: "recvonly" });
@@ -1686,7 +1735,7 @@ async function buildPeerOffer(s, iceServers, isWAN, hasTurn) {
     }
   };
   pc.onicecandidate = (ev) => {
-    if (signal.aborted) return;
+    if (signal.aborted || pc.signalingState === "closed") return;
     if (!ev.candidate) {
       if (state.gatherDoneFn) state.gatherDoneFn();
       return;
@@ -1703,7 +1752,7 @@ async function buildPeerOffer(s, iceServers, isWAN, hasTurn) {
       if (state.onLateCand) state.onLateCand();
       return;
     }
-    if (isWAN && state.hasLocalSrflx && (!hasTurn || state.hasLocalRelay) && (performance.now() - state.gatherStartedAt) >= 260) {
+    if (relayOnly ? state.hasLocalRelay : (isWAN && state.hasLocalSrflx && (!hasTurn || state.hasLocalRelay) && (performance.now() - state.gatherStartedAt) >= 260)) {
       if (state.gatherDoneFn) state.gatherDoneFn();
     }
   };
@@ -1775,7 +1824,7 @@ async function runSingleHandshake(s) {
     routes.push((async () => {
       if (canTryLAN && !s.preferWAN) await new Promise(resolve => setTimeout(resolve, 120));
       if (probes.signal.aborted) throw new Error("已取消连接");
-      prewarmPromise = buildPeerOffer(s, DEFAULT_WAN_STUN, true, false).catch(() => null);
+      prewarmPromise = buildPeerOffer(s, discoveryServers(s.retryWAN), true, false).catch(() => null);
       s.mqtt = new LuXianMQTT.Client(roomId, s.attempt === 1);
       const budget = s.attempt === 1 ? 6900 : 8200;
       const wan = [check(s.mqtt.post("/challenge", {}, probes.signal, budget), "wan-mqtt", "")];
@@ -1813,7 +1862,7 @@ async function runSingleHandshake(s) {
   const iceServers = [];
   let hasTurn = false;
   if (s.target.isWAN) {
-    iceServers.push(...DEFAULT_WAN_STUN);
+    iceServers.push(...discoveryServers(s.retryWAN));
     if (Array.isArray(ch.IceServers) && ch.IceServers.length > 0) {
       for (const srv of ch.IceServers) {
         if (srv && srv.urls) {
@@ -1839,6 +1888,8 @@ async function runSingleHandshake(s) {
     }
   }
 
+  const backup = s.target.isWAN && s.retryRelay ? retryRelayServers(iceServers) : [];
+  let relayOnly = backup.length > 0;
   let peerState = null;
   if (s.target.isWAN && !hasTurn && prewarmPromise) {
     peerState = await prewarmPromise;
@@ -1847,9 +1898,36 @@ async function runSingleHandshake(s) {
     await cleanupPrewarm();
   }
   if (!peerState) {
-    peerState = await buildPeerOffer(s, iceServers, s.target.isWAN, hasTurn);
+    if (relayOnly) {
+      document.getElementById("connHint").textContent = "正在检查备用中继线路…";
+      try {
+        peerState = await buildPeerOffer(s, backup, true, true, true);
+        if (!peerState.hasLocalRelay && peerState.pc.iceGatheringState !== "complete") {
+          await new Promise(resolve => {
+            const timer = setTimeout(done, 1800);
+            function done() {
+              clearTimeout(timer);
+              signal.removeEventListener("abort", done);
+              peerState.gatherDoneFn = null;
+              resolve();
+            }
+            peerState.gatherDoneFn = done;
+            signal.addEventListener("abort", done, { once: true });
+            if (signal.aborted) done();
+          });
+        }
+      } catch {}
+      if (!peerState?.hasLocalRelay) {
+        peerState?.pc.close();
+        peerState = null;
+        relayOnly = false;
+      }
+    }
+    if (signal.aborted) { peerState?.pc.close(); return; }
+    if (!peerState) peerState = await buildPeerOffer(s, iceServers, s.target.isWAN, hasTurn);
   }
   if (signal.aborted) { peerState.pc.close(); return; }
+  s.peerState = peerState;
   const pc = peerState.pc;
   const dc = peerState.dc;
   s.pc = pc;
@@ -1861,7 +1939,10 @@ async function runSingleHandshake(s) {
     if (signal.aborted || s.ended || s !== session) return;
     const st = pc.iceConnectionState;
     if (!s.live) {
-      document.getElementById("connHint").textContent = "点对点通道状态：" + st + (s.target.isWAN ? "（跨网穿透）" : "（局域网直连）");
+      document.getElementById("connHint").textContent = s.target.isWAN && st === "checking"
+        ? (relayOnly ? "正在通过备用中继连接画面…" : hasTurn ? "正在检查跨网直连和中继…" :
+          s.retryWAN ? "正在重新检查跨网直连，电脑未配置中继" : "正在检查跨网直连…")
+        : "画面通道状态：" + st;
     }
     if (st === "connected" || st === "completed") {
       clearTimeout(s.discTimer); s.discTimer = null;
@@ -1884,21 +1965,26 @@ async function runSingleHandshake(s) {
     }
   };
 
-  let syncing = false;
+  // A slow empty poll must not block sending a newly discovered address.
+  // Allow one poll and one upload, merging replies by the host's cursor.
+  let polling = false, uploading = false;
   const flushTrickleICE = async () => {
-    if (syncing || signal.aborted || !s.sessionId || s.ended || s.live || s !== session) return;
-    syncing = true;
+    if (uploading || signal.aborted || !s.sessionId || s.ended || s.live || s !== session) return;
+    const upload = s.pendingLocalCands.length > 0;
+    if (!upload && polling) return;
+    if (upload) uploading = true; else polling = true;
+    const since = s.trickleHostSince;
     const toSend = s.pendingLocalCands.splice(0, 32);
     try {
       const r = await transportPost(s, "/ice", {
         SessionID: s.sessionId,
         DevicePub: store.pubHex,
-        Since: s.trickleHostSince,
+        Since: since,
         Candidates: toSend
       }, s.attempt === 1 ? 3000 : 4500);
-      if (signal.aborted) return;
+      if (signal.aborted || s.ended || s !== session || s.live) return;
       if (r && r.status === 200 && r.data && Array.isArray(r.data.Candidates)) {
-        for (const c of r.data.Candidates) {
+        for (const c of r.data.Candidates.slice(Math.max(0, s.trickleHostSince - since))) {
           if (c && c.candidate) {
             pc.addIceCandidate({
               candidate: c.candidate,
@@ -1911,9 +1997,9 @@ async function runSingleHandshake(s) {
       }
       else throw new Error("ICE");
     } catch {
-      if (!signal.aborted && !s.live) s.pendingLocalCands.unshift(...toSend);
+      if (!signal.aborted && !s.ended && !s.live) s.pendingLocalCands.unshift(...toSend);
     } finally {
-      syncing = false;
+      if (upload) uploading = false; else polling = false;
     }
   };
   peerState.onLateCand = () => {
@@ -1921,11 +2007,11 @@ async function runSingleHandshake(s) {
   };
 
   // Wait only for remaining ICE gathering time (often 0ms on WAN thanks to parallel pre-warm!)
-  const alreadyReady = pc.iceGatheringState === "complete" ||
+  const alreadyReady = relayOnly || pc.iceGatheringState === "complete" ||
     (s.target.isWAN && peerState.hasLocalSrflx && (!hasTurn || peerState.hasLocalRelay) && (performance.now() - peerState.gatherStartedAt) >= 260);
   if (!alreadyReady) {
     const elapsed = performance.now() - peerState.gatherStartedAt;
-    const gatherBudget = s.attempt === 1 ? 380 : (hasTurn ? 2200 : 1200);
+    const gatherBudget = s.attempt === 1 ? 380 : (hasTurn || s.retryWAN ? 2200 : 1200);
     const remainingMax = Math.max(0, (s.target.isWAN ? gatherBudget : 700) - elapsed);
     await new Promise(resolve => {
       let settled = false;
@@ -2042,7 +2128,7 @@ async function runSingleHandshake(s) {
 
   // Wait for the actual control channel so a failed ICE attempt reaches the retry loop.
   await new Promise((resolve, reject) => {
-    const deadline = s.attempt === 1 && !s.inviteSent ? (hasTurn ? 8500 : 5500) : 13000;
+    const deadline = s.attempt === 1 && !s.inviteSent ? (hasTurn && !peerState.hasLocalRelay ? 8500 : 5500) : 13000;
     const done = (err) => {
       clearTimeout(s.iceOpenTimer);
       signal.removeEventListener("abort", cancel);
@@ -2258,6 +2344,7 @@ function enterLive(s) {
     if (s !== session || s.ended || !s.pc) return;
     try {
       const stats = await s.pc.getStats();
+      if (s.target.isWAN) s.mediaPath = mediaPath(stats);
       stats.forEach(r => {
         if (r.type === "inbound-rtp" && r.kind === "video") {
           const now = performance.now();
@@ -3014,7 +3101,7 @@ function syncStatsLabel() {
   const el = document.getElementById("panelStats");
   if (!el) return;
   const pLabel = posture.mode === "unfolded" ? "展开大屏" : "合盖外屏";
-  el.textContent = `${session.fps || 0} fps · ${session.rttMs || "—"} ms · ${vp.scale.toFixed(1)}× · ${pLabel}`;
+  el.textContent = `${session.fps || 0} fps · ${session.rttMs || "—"} ms · ${vp.scale.toFixed(1)}× · ${session.mediaPath || pLabel}`;
 }
 
 function syncPanelUI() {

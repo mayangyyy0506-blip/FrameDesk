@@ -1,12 +1,12 @@
 {
-  "version": "0.1.0-alpha.19",
-  "versionCode": 10019,
-  "nativeVersionCode": 10018,
-  "bundleUrl": "https://cdn.jsdelivr.net/gh/mayangyyy0506-blip/FrameDesk@v0.1.0-alpha.19/apps/mobile-web/index.html",
+  "version": "0.1.0-alpha.21",
+  "versionCode": 10021,
+  "nativeVersionCode": 10021,
+  "bundleUrl": "https://cdn.jsdelivr.net/gh/mayangyyy0506-blip/FrameDesk@v0.1.0-alpha.21/apps/mobile-web/index.html",
   "fallbackBundleUrls": [
-    "https://fastly.jsdelivr.net/gh/mayangyyy0506-blip/FrameDesk@v0.1.0-alpha.19/apps/mobile-web/index.html",
+    "https://fastly.jsdelivr.net/gh/mayangyyy0506-blip/FrameDesk@v0.1.0-alpha.21/apps/mobile-web/index.html",
     "https://github.com/mayangyyy0506-blip/FrameDesk/releases/latest/download/LuXian-Mobile-OTA.html"
   ],
   "hapUrl": "https://github.com/mayangyyy0506-blip/FrameDesk/releases/latest/download/LuXian-HarmonyOS-unsigned.hap",
-  "notes": "优化手指模式起拖、短拖和松手定位，减少网络繁忙时的移动积压，改善连续点击及切换模式时的按键释放。保留原有连接和画质设置。"
+  "notes": "改善跨网画面连接和网络诊断。新版鸿蒙首页右下角显示版本号，需用原签名覆盖安装新版 HAP。"
 }

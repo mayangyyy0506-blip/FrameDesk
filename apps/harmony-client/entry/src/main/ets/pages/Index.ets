@@ -472,7 +472,22 @@ struct Index {
         .align(Alignment.Center)
         .scrollBar(BarState.Off)
       } else {
-        this.homeContent()
+        Column() {
+          Column() {
+            this.homeContent()
+          }
+          .width('100%')
+          .layoutWeight(1)
+          Text(`v${this.currentVersion}`)
+            .fontSize(12)
+            .fontColor('#A2B1C8')
+            .textAlign(TextAlign.End)
+            .width('100%')
+            .padding({ top: 4, right: this.safeRightVp + 16, bottom: this.safeBottomVp + 8 })
+        }
+        .width('100%')
+        .height('100%')
+        .backgroundColor('#090F1C')
       }
     }
     .width('100%')
@@ -496,7 +511,7 @@ struct Index {
               .fontSize(this.isUnfoldedLayout() ? 22 : 19)
               .fontWeight(FontWeight.Bold)
               .fontColor('#FFFFFF')
-            Text(`v${this.currentVersion} · 任意网络一键直连`)
+            Text('局域网与跨网远程控制')
               .fontSize(11.5)
               .fontColor('#94A3B8')
           }
@@ -620,7 +635,7 @@ struct Index {
       .constraintSize({ maxWidth: 860 })
       .padding({
         top: this.safeTopVp + 14,
-        bottom: this.safeBottomVp + 24,
+        bottom: 12,
         left: this.safeLeftVp + (this.isUnfoldedLayout() ? 20 : 12),
         right: this.safeRightVp + (this.isUnfoldedLayout() ? 20 : 12)
       })
