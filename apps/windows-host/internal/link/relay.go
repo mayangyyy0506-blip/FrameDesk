@@ -25,11 +25,16 @@ import (
 )
 
 type RelayConfig struct {
-	Enabled  bool   `json:"enabled"`
-	RelayURL string `json:"relayUrl"`
-	TurnURL  string `json:"turnUrl"`
-	TurnUser string `json:"turnUser"`
-	TurnPass string `json:"turnPass"`
+	Enabled       bool   `json:"enabled"`
+	RelayURL      string `json:"relayUrl"`
+	TurnURL       string `json:"turnUrl"`
+	TurnUser      string `json:"turnUser"`
+	TurnPass      string `json:"turnPass"`
+	PublicTCPPort int    `json:"publicTcpPort,omitempty"`
+}
+
+func lookupEnv(k string) (string, bool) {
+	return os.LookupEnv(k)
 }
 
 var defaultMQTTBrokers = []struct {
@@ -488,8 +493,7 @@ type wssConn struct {
 }
 
 func dialWSS(ctx context.Context, host, port, path, subproto string) (*wssConn, error) {
-	dialer := &net.Dialer{Timeout: 12 * time.Second, KeepAlive: 30 * time.Second}
-	raw, err := dialer.DialContext(ctx, "tcp", net.JoinHostPort(host, port))
+	raw, err := dialTCPWithLocalProxyFallback(ctx, net.JoinHostPort(host, port))
 	if err != nil {
 		return nil, err
 	}

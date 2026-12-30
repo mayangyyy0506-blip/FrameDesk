@@ -146,32 +146,46 @@ func (s *session) accept(ch *webrtc.DataChannel) {
 func (h *Host) negotiate(ctx context.Context, cancel context.CancelCauseFunc, sessID string, req offer, remote netip.Addr, isWAN, input, audio, trusted bool, peerLabel string) (ans answer, run func() string, err error) {
 	var cfg webrtc.SettingEngine
 	var rtcCfg webrtc.Configuration
-	expectRelay := false
+	var pubIPv4 string
+	var extTCPPort int
 	if isWAN {
 		turnServers := h.resolveTurnServers()
-		expectRelay = len(turnServers) > 0
-		if expectRelay {
-			cfg.SetNetworkTypes([]webrtc.NetworkType{
-				webrtc.NetworkTypeUDP4, webrtc.NetworkTypeUDP6,
-				webrtc.NetworkTypeTCP4, webrtc.NetworkTypeTCP6,
-			})
-		} else {
-			cfg.SetNetworkTypes([]webrtc.NetworkType{webrtc.NetworkTypeUDP4, webrtc.NetworkTypeUDP6})
+		directStuns, discoveredPub := resolveDirectWANEndpoints(h.addr)
+		if discoveredPub != "" {
+			h.mu.Lock()
+			h.discoveredPublicIP = discoveredPub
+			h.mu.Unlock()
 		}
+		h.mu.Lock()
+		pubIPv4 = h.discoveredPublicIP
+		if h.relay.PublicTCPPort > 0 && h.relay.PublicTCPPort <= 65535 {
+			extTCPPort = h.relay.PublicTCPPort
+		} else {
+			extTCPPort = h.mappedExtTCPPort
+		}
+		tcpMux := h.iceTCPMux
+		h.mu.Unlock()
+
+		netTypes := []webrtc.NetworkType{
+			webrtc.NetworkTypeUDP4, webrtc.NetworkTypeUDP6,
+		}
+		if tcpMux != nil || len(turnServers) > 0 {
+			netTypes = append(netTypes, webrtc.NetworkTypeTCP4, webrtc.NetworkTypeTCP6)
+		}
+		cfg.SetNetworkTypes(netTypes)
+		if tcpMux != nil {
+			cfg.SetICETCPMux(tcpMux)
+		}
+		// Strictly exclude Clash Fake-IP Wintun (198.18.0.0/15), WSL2, Hyper-V & link-local virtual interfaces!
+		cfg.SetIPFilter(func(ip net.IP) bool { return isUsableWANInterfaceIP(ip, h.addr) })
+		cfg.SetICEMulticastDNSMode(ice.MulticastDNSModeDisabled)
 		cfg.SetICETimeouts(10*time.Second, 18*time.Second, 2*time.Second)
 		servers := []webrtc.ICEServer{
-			{URLs: []string{
-				"stun:stun.miwifi.com:3478",
-				"stun:stun.chat.bilibili.com:3478",
-				"stun:stun.hitv.com:3478",
-				"stun:stun.cloudflare.com:3478",
-				"stun:stun.syncthing.net:3478",
-			}},
+			{URLs: directStuns},
 		}
 		if req.WANRetry {
 			servers = append(servers, webrtc.ICEServer{URLs: []string{
 				"stun:global.relay.metered.ca:443", "stun:stun.relay.metered.ca:80",
-				"stun:stun.l.google.com:19302",
 			}})
 		}
 		for _, ts := range turnServers {
@@ -222,6 +236,9 @@ func (h *Host) negotiate(ctx context.Context, cancel context.CancelCauseFunc, se
 			return
 		}
 		init := c.ToJSON()
+		if isBogusTUNCandidateLine(init.Candidate) {
+			return
+		}
 		if isWAN && (strings.Contains(init.Candidate, "typ srflx") || strings.Contains(init.Candidate, "typ relay")) {
 			select {
 			case wanFastReady <- struct{}{}:
@@ -296,11 +313,18 @@ func (h *Host) negotiate(ctx context.Context, cancel context.CancelCauseFunc, se
 		return ans, nil, e
 	}
 	if isWAN {
-		// Send one usable route immediately. Late candidates continue over /ice.
+		// Wait briefly (220ms) after first srflx so both IPv4 Cone srflx AND IPv6 global host candidates
+		// are bundled into the initial Answer SDP; late candidates continue streaming over /ice.
 		select {
 		case <-complete:
 		case <-wanFastReady:
-		case <-time.After(450 * time.Millisecond):
+			select {
+			case <-complete:
+			case <-time.After(220 * time.Millisecond):
+			case <-ctx.Done():
+				return ans, nil, ctx.Err()
+			}
+		case <-time.After(750 * time.Millisecond):
 		case <-ctx.Done():
 			return ans, nil, ctx.Err()
 		}
@@ -313,8 +337,26 @@ func (h *Host) negotiate(ctx context.Context, cancel context.CancelCauseFunc, se
 			return ans, nil, ctx.Err()
 		}
 	}
+	finalSDP := pc.LocalDescription().SDP
+	if isWAN {
+		var injected string
+		finalSDP, injected = sanitizeAndInjectTCPSDP(finalSDP, pubIPv4, extTCPPort)
+		if injected != "" {
+			mid := "0"
+			var idx uint16 = 0
+			s.iceMu.Lock()
+			if len(s.localCands) < 64 {
+				s.localCands = append(s.localCands, iceCandidateJSON{
+					Candidate:     injected,
+					SDPMid:        &mid,
+					SDPMLineIndex: &idx,
+				})
+			}
+			s.iceMu.Unlock()
+		}
+	}
 	return answer{
-		SDP:        pc.LocalDescription().SDP,
+		SDP:        finalSDP,
 		SessionID:  sessID,
 		Input:      input,
 		Audio:      audio,

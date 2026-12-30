@@ -67,11 +67,12 @@ struct Options: Codable {
     var turnURL = ""
     var turnUser = ""
     var turnPass = ""
+    var publicTCPPort = 0
     var quality: Quality { preset == .custom ? custom : preset.quality }
 
     enum CodingKeys: String, CodingKey {
         case preset, custom, audio, mode, sensitivity, commandCtrl, optionCtrl, winCtrlAsCommand
-        case relayEnabled, relayURL, turnURL, turnUser, turnPass
+        case relayEnabled, relayURL, turnURL, turnUser, turnPass, publicTCPPort
     }
     init() {}
     init(from decoder: Decoder) throws {
@@ -89,6 +90,7 @@ struct Options: Codable {
         turnURL = (try? c.decode(String.self, forKey: .turnURL)) ?? ""
         turnUser = (try? c.decode(String.self, forKey: .turnUser)) ?? ""
         turnPass = (try? c.decode(String.self, forKey: .turnPass)) ?? ""
+        publicTCPPort = (try? c.decode(Int.self, forKey: .publicTCPPort)) ?? 0
     }
 }
 
@@ -113,6 +115,7 @@ final class Model: ObservableObject {
             if let bytes = try? JSONEncoder().encode(options) { UserDefaults.standard.set(bytes, forKey:"options") }
             if let session { apply(session.surface.input) }
             host.ctrlAsCommand = options.winCtrlAsCommand
+            host.manualPublicTCPPort = UInt16(clamping: max(0, min(65535, options.publicTCPPort)))
             host.configureRelay(url: options.relayURL, turnURL: options.turnURL, turnUser: options.turnUser, turnPass: options.turnPass, enabled: options.relayEnabled)
         }
     }
@@ -128,6 +131,7 @@ final class Model: ObservableObject {
            let v = try? JSONDecoder().decode(Options.self,from:data),
            mappings.indices.contains(v.mode), v.custom.valid { options = v }
         host.ctrlAsCommand = options.winCtrlAsCommand
+        host.manualPublicTCPPort = UInt16(clamping: max(0, min(65535, options.publicTCPPort)))
         host.externalBusy = { [weak self] in self?.session != nil }
 
         trustStore.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }.store(in: &cancellables)

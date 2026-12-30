@@ -30,7 +30,6 @@ private struct IncomingOffer: Decodable {
     let Privacy: Bool?
     let HideCursor: Bool?
     let WANRetry: Bool?
-    let UsePrivateRelay: Bool?
 }
 
 /// Only collapse absolute phone positions still waiting for the main thread.
@@ -92,6 +91,8 @@ final class MacHost: NSObject, ObservableObject {
     @Published private(set) var activePeer = ""
     @Published private(set) var statusNote = ""
     @Published private(set) var relayStatus = ""
+    @Published private(set) var directWANNote = ""
+    @Published private(set) var localTCPBridgePort: UInt16 = WebRTCTCPBridge.preferredPort
     @Published var pendingApproval: PendingHostApproval?
     @Published var allowIncoming = true {
         didSet {
@@ -116,12 +117,14 @@ final class MacHost: NSObject, ObservableObject {
     private var certHash = ""
     private var inviteUntil = Date.distantPast
     private var nonces: [String: Date] = [:]
-    // netQueue owns the one-use nonce bindings. Main owns failed WAN attempts.
-    private var relayGrants: [String: String] = [:]
-    private var pendingWAN: (peer: String, session: String, expires: Date)?
-    private var privateRelay: PrivateRelay?
-    private var relayLookupStarted = false
-    private var meteredSession = false
+    private let tcpBridge = WebRTCTCPBridge()
+    private let upnpMapper = UPnPPortMapper()
+    private var discoveredPublicIPv4 = ""
+    private var mappedExternalTCPPort: UInt16 = 0
+    private var mappedProtocolName = ""
+    var manualPublicTCPPort: UInt16 = 0 {
+        didSet { updateDirectWANNote() }
+    }
 
     private let factory = RTCPeerConnectionFactory(
         encoderFactory: RTCVideoEncoderFactoryH264(),
@@ -210,6 +213,9 @@ final class MacHost: NSObject, ObservableObject {
                         self.mobileBaseURL = "https://\(ip):\(self.listeningPort)/mobile"
                         self.statusNote = "已就绪：已信任设备可直接免码连接本机"
                         self.onReadyPort?(self.listeningPort)
+                        if !self.headlessTestMode && ip != "127.0.0.1" {
+                            self.startDirectWANServices(ip: ip)
+                        }
                     case .failed(let err):
                         self.listening = false
                         self.statusNote = "监听失败：\(err.localizedDescription)"
@@ -229,12 +235,52 @@ final class MacHost: NSObject, ObservableObject {
 
     func stopListening() {
         stopRelay()
+        upnpMapper.stop()
+        tcpBridge.stop()
         closeInvite()
         stopActiveSession("本机已停止监听")
         listener?.cancel()
         listener = nil
         DispatchQueue.main.async {
             self.listening = false
+            self.directWANNote = ""
+        }
+    }
+
+    private func startDirectWANServices(ip: String) {
+        tcpBridge.start(preferredPort: WebRTCTCPBridge.preferredPort)
+        localTCPBridgePort = tcpBridge.listeningPort
+        DirectNetwork.refreshAsync(localIP: ip) { [weak self] pubIP in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                if !pubIP.isEmpty { self.discoveredPublicIPv4 = pubIP }
+                self.updateDirectWANNote()
+            }
+        }
+        upnpMapper.start(localIP: ip, internalPort: tcpBridge.listeningPort, deviceID: store.deviceID) { [weak self] extPort, proto in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.mappedExternalTCPPort = extPort
+                self.mappedProtocolName = proto
+                self.updateDirectWANNote()
+            }
+        }
+    }
+
+    private func updateDirectWANNote() {
+        guard !headlessTestMode, listening else {
+            directWANNote = ""
+            return
+        }
+        let hasPub = DirectNetwork.isPublicRoutableIPv4(discoveredPublicIPv4)
+        if mappedExternalTCPPort > 0 {
+            directWANNote = "公网直连就绪（已绕过代理虚拟网卡 · \(mappedProtocolName) TCP \(mappedExternalTCPPort) 穿墙已自动开启）"
+        } else if manualPublicTCPPort > 0 {
+            directWANNote = "公网直连就绪（已绕过代理虚拟网卡 · 手动 TCP \(manualPublicTCPPort) -> 本机 \(localTCPBridgePort) 穿墙已开启）"
+        } else if hasPub {
+            directWANNote = "真公网 IPv4 直连已就绪（已绕过代理虚拟网卡 · 路由器开启 UPnP 可自动打通纯 TCP 公司网）"
+        } else {
+            directWANNote = "物理网卡直通已开启（自动绕过代理 Fake-IP 虚拟网卡）"
         }
     }
 
@@ -258,16 +304,6 @@ final class MacHost: NSObject, ObservableObject {
         guard !headlessTestMode else {
             DispatchQueue.main.async { self.relayStatus = "" }
             return
-        }
-        // A locked keychain or a system consent sheet must never block
-        // challenge handling, the listener or the direct connection.
-        if !relayLookupStarted {
-            relayLookupStarted = true
-            DispatchQueue.global(qos: .utility).async { [weak self] in
-                guard let self else { return }
-                let profile = PrivateRelay.read()
-                self.netQueue.async { self.privateRelay = profile }
-            }
         }
         // Always start built-in zero-config WSS MQTT auto-relay so 5G / remote Wi-Fi works out of the box!
         let mqtt = MQTTSignalingRelay(
@@ -494,8 +530,8 @@ final class MacHost: NSObject, ObservableObject {
         // Restore Mac display & remove black privacy curtain FIRST (<10ms instant wake!)
         self.displayManager.restore()
         self.injector.releaseAll()
+        self.tcpBridge.setTarget(ip: "127.0.0.1", port: 0)
         if userStopped {
-            self.pendingWAN = nil
             self.sendControl(["type": "bye", "reason": "peer_stopped"])
         }
         self.disconnectGraceWork?.cancel()
@@ -644,7 +680,6 @@ final class MacHost: NSObject, ObservableObject {
         let nonce = TrustStore.hexEncode(bytes)
         let now = Date()
         nonces = nonces.filter { $0.value > now }
-        relayGrants = relayGrants.filter { nonces[$0.key] != nil }
         nonces[nonce] = now.addingTimeInterval(30)
         return nonce
     }
@@ -757,36 +792,6 @@ final class MacHost: NSObject, ObservableObject {
             }
             return
         }
-        if path == "/relay" {
-            guard isWAN, body.count < 2048, let profile = privateRelay,
-                  let req = try? JSONDecoder().decode(PrivateRelay.Request.self, from: body),
-                  let expiry = nonces[req.Nonce], expiry > Date(), relayGrants[req.Nonce] == nil,
-                  req.DevicePub.utf8.count == 64, !req.SessionID.isEmpty else {
-                reply(403, jsonErrorData("relay_unavailable"))
-                return
-            }
-            DispatchQueue.main.async {
-                guard self.allowIncoming, let pending = self.pendingWAN,
-                      pending.peer == req.DevicePub, pending.session == req.SessionID,
-                      self.pc == nil || (self.activeSessionID == pending.session && self.dc == nil &&
-                          CACurrentMediaTime() - self.handshakeStartedAt >= 3),
-                      pending.expires > Date(), self.store.device(pubKey: req.DevicePub) != nil,
-                      let sealed = try? req.seal(profile, host: self.store) else {
-                    reply(403, self.jsonErrorData("relay_unavailable"))
-                    return
-                }
-                self.pendingWAN = nil
-                self.netQueue.async {
-                    guard self.nonces[req.Nonce] == expiry else {
-                        reply(403, self.jsonErrorData("relay_unavailable"))
-                        return
-                    }
-                    self.relayGrants[req.Nonce] = req.DevicePub
-                    reply(200, sealed)
-                }
-            }
-            return
-        }
         if path == "/challenge" {
             let nonce = issueNonce()
             let turnServers = resolveTurnServerDicts()
@@ -799,7 +804,6 @@ final class MacHost: NSObject, ObservableObject {
                 "CertHash": certHash,
                 "RoomID": relayRoomID
             ]
-            if isWAN && privateRelay != nil { resp["PrivateRelay"] = true }
             if !relayURL.isEmpty { resp["RelayURL"] = relayURL }
             if !turnServers.isEmpty {
                 resp["IceServers"] = turnServers
@@ -832,12 +836,13 @@ final class MacHost: NSObject, ObservableObject {
             reply(403, jsonErrorData("bad_signature"))
             return
         }
-        let grantedPeer = relayGrants.removeValue(forKey: offer.Nonce)
-        let usePrivate = isWAN && offer.Mode == "trusted" && grantedPeer == offer.DevicePub &&
-            offer.WANRetry == true && offer.UsePrivateRelay == true
-        let resolvedTurnServers = usePrivate ? (privateRelay.map { [$0.server] } ?? []) :
-            (isWAN ? resolveTurnServerDicts() : [])
+        let resolvedTurnServers = isWAN ? resolveTurnServerDicts() : []
+        let wanEndpoints = isWAN ? DirectNetwork.resolveWANEndpoints(localIP: self.listeningIP) : ([], "")
         DispatchQueue.main.async {
+            if !wanEndpoints.1.isEmpty {
+                self.discoveredPublicIPv4 = wanEndpoints.1
+                self.updateDirectWANNote()
+            }
             guard self.allowIncoming else {
                 reply(403, self.jsonErrorData("disabled"))
                 return
@@ -863,7 +868,7 @@ final class MacHost: NSObject, ObservableObject {
             let peerName = offer.DeviceName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? ip : offer.DeviceName
             if let trusted = trustedPeer {
                 self.store.touch(pubKey: offer.DevicePub, name: peerName, endpoint: isWAN ? trusted.endpoint : ip)
-                self.negotiateWebRTC(reply: reply, offer: offer, peerLabel: "已信任 · \(peerName)", allowInput: true, allowAudio: offer.Audio, mutualGranted: trusted.mutual, isWAN: isWAN, extraTurnServers: resolvedTurnServers, metered: usePrivate)
+                self.negotiateWebRTC(reply: reply, offer: offer, peerLabel: "已信任 · \(peerName)", allowInput: true, allowAudio: offer.Audio, mutualGranted: trusted.mutual, isWAN: isWAN, directStunURLs: wanEndpoints.0, extraTurnServers: resolvedTurnServers)
                 return
             }
             if offer.Mode == "trusted" {
@@ -893,7 +898,7 @@ final class MacHost: NSObject, ObservableObject {
                 if mutual {
                     self.store.trust(pubKey: offer.DevicePub, name: peerName, endpoint: isWAN ? "" : ip, mutual: true)
                 }
-                self.negotiateWebRTC(reply: reply, offer: offer, peerLabel: peerName, allowInput: allowIn, allowAudio: allowAu && offer.Audio, mutualGranted: mutual, isWAN: isWAN, extraTurnServers: resolvedTurnServers)
+                self.negotiateWebRTC(reply: reply, offer: offer, peerLabel: peerName, allowInput: allowIn, allowAudio: allowAu && offer.Audio, mutualGranted: mutual, isWAN: isWAN, directStunURLs: wanEndpoints.0, extraTurnServers: resolvedTurnServers)
             }
         }
     }
@@ -925,7 +930,7 @@ final class MacHost: NSObject, ObservableObject {
         let params = sender.parameters
         guard !params.encodings.isEmpty else { return }
         params.degradationPreference = NSNumber(value: RTCDegradationPreference.maintainResolution.rawValue)
-        let maxBps = meteredSession ? 1_800_000 : max(quality.Kbps, 8000) * 1000
+        let maxBps = max(quality.Kbps, 8000) * 1000
         for enc in params.encodings {
             enc.isActive = true
             enc.maxBitrateBps = NSNumber(value: maxBps)
@@ -938,7 +943,7 @@ final class MacHost: NSObject, ObservableObject {
 
     private func negotiateWebRTC(reply: @escaping (Int, Data) -> Void, offer: IncomingOffer, peerLabel: String,
                                  allowInput: Bool, allowAudio: Bool, mutualGranted: Bool, isWAN: Bool,
-                                 extraTurnServers: [[String: Any]] = [], metered: Bool = false) {
+                                 directStunURLs: [String] = [], extraTurnServers: [[String: Any]] = []) {
         // Tell the phone why video cannot start before opening the control channel.
         if !headlessTestMode && offer.HideCursor == true && !MacPermissions.hasScreenRecording {
             let note = "Mac 无法录制屏幕，请先退出并重新打开璐线。若仍失败，请检查系统设置中的屏幕录制权限。"
@@ -949,21 +954,14 @@ final class MacHost: NSObject, ObservableObject {
         let cfg = RTCConfiguration()
         cfg.sdpSemantics = .unifiedPlan
         if isWAN {
+            let stuns = directStunURLs.isEmpty ? [
+                "stun:stun.hitv.com:3478",
+                "stun:stun.miwifi.com:3478",
+                "stun:stun.chat.bilibili.com:3478"
+            ] : directStunURLs
             var servers: [RTCIceServer] = [
-                RTCIceServer(urlStrings: [
-                    "stun:stun.miwifi.com:3478",
-                    "stun:stun.chat.bilibili.com:3478",
-                    "stun:stun.hitv.com:3478",
-                    "stun:stun.cloudflare.com:3478",
-                    "stun:stun.syncthing.net:3478"
-                ])
+                RTCIceServer(urlStrings: stuns)
             ]
-            if offer.WANRetry == true {
-                servers.append(RTCIceServer(urlStrings: [
-                    "stun:global.relay.metered.ca:443", "stun:stun.relay.metered.ca:80",
-                    "stun:stun.l.google.com:19302"
-                ]))
-            }
             for entry in extraTurnServers {
                 if let urls = entry["urls"] as? [String], !urls.isEmpty {
                     let usr = entry["username"] as? String
@@ -985,7 +983,6 @@ final class MacHost: NSObject, ObservableObject {
             return
         }
         self.pc = peer
-        self.meteredSession = metered
         self.activeQuality = offer.Quality
         self.allowInput = allowInput
         self.inputActive = false
@@ -1064,10 +1061,10 @@ final class MacHost: NSObject, ObservableObject {
                                     self.stopActiveSession("本地媒体配置失败：\(err.localizedDescription)")
                                     return
                                 }
-                                let maxBps = metered ? 1_800_000 : max(offer.Quality.Kbps, 10000) * 1000
+                                let maxBps = max(offer.Quality.Kbps, 10000) * 1000
                                 peer.setBweMinBitrateBps(
-                                    NSNumber(value: metered ? 250_000 : isWAN ? 1_000_000 : 2_000_000),
-                                    currentBitrateBps: NSNumber(value: metered ? 850_000 : isWAN ? 6_000_000 : 12_000_000),
+                                    NSNumber(value: isWAN ? 1_000_000 : 2_000_000),
+                                    currentBitrateBps: NSNumber(value: isWAN ? 6_000_000 : 12_000_000),
                                     maxBitrateBps: NSNumber(value: maxBps)
                                 )
                                 if let sender = self.videoSender {
@@ -1107,20 +1104,37 @@ final class MacHost: NSObject, ObservableObject {
         let hasSrflx = curSDP.contains("typ srflx")
         let hasRelay = curSDP.contains("typ relay")
         // A single usable path is enough. Continue gathering slow STUN/TURN via /ice.
-        let wanReadyEarly = isWAN && (hasSrflx || hasRelay ||
-            (elapsedTicks >= 15 && curSDP.contains("a=candidate:")))
+        let wanReadyEarly = isWAN && elapsedTicks >= 8 && (hasSrflx || hasRelay ||
+            (elapsedTicks >= 18 && curSDP.contains("a=candidate:")))
         if peer.iceGatheringState == .complete || wanReadyEarly || attempts <= 0 {
-            guard let sdp = peer.localDescription?.sdp else {
+            guard let rawSDP = peer.localDescription?.sdp else {
                 reply(422, jsonErrorData("negotiate"))
                 stopActiveSession("收集网络地址超时")
                 return
             }
-            if isWAN && !activePeerPub.isEmpty && !meteredSession && dc == nil &&
-                store.device(pubKey: activePeerPub) != nil {
-                pendingWAN = (activePeerPub, activeSessionID, Date().addingTimeInterval(25))
+            var finalSDP = rawSDP
+            if isWAN {
+                let localRTCTCP = DirectNetwork.extractLocalPassiveTCPPort(fromSDP: rawSDP, localIP: self.listeningIP)
+                if let localRTCTCP {
+                    self.tcpBridge.setTarget(ip: self.listeningIP, port: localRTCTCP)
+                }
+                let extTCP = (localRTCTCP != nil) ? (self.manualPublicTCPPort > 0 ? self.manualPublicTCPPort : self.mappedExternalTCPPort) : 0
+                let (sanitized, injected) = DirectNetwork.sanitizeAndInjectTCP(
+                    sdp: rawSDP,
+                    publicIPv4: self.discoveredPublicIPv4,
+                    externalTCPPort: extTCP
+                )
+                finalSDP = sanitized
+                if let injected, !self.hostIceCandidates.contains(where: { ($0["candidate"] as? String) == injected }) {
+                    self.hostIceCandidates.append([
+                        "candidate": injected,
+                        "sdpMid": "0",
+                        "sdpMLineIndex": 0
+                    ])
+                }
             }
             let replyObj: [String: Any] = [
-                "SDP": sdp,
+                "SDP": finalSDP,
                 "SessionID": activeSessionID,
                 "Input": allowInput,
                 "Audio": allowAudio,
@@ -1264,6 +1278,22 @@ extension MacHost: RTCPeerConnectionDelegate, RTCDataChannelDelegate {
     func peerConnection(_ peerConnection: RTCPeerConnection, didGenerate candidate: RTCIceCandidate) {
         DispatchQueue.main.async { [weak self] in
             guard let self, self.pc === peerConnection else { return }
+            // Never leak Clash Fake-IP TUN (198.18.0.0/15) or link-local candidates!
+            if DirectNetwork.isBogusTUNCandidate(candidate.sdp) { return }
+            if let localRTCTCP = DirectNetwork.extractLocalPassiveTCPPort(fromSDP: "a=\(candidate.sdp)", localIP: self.listeningIP) {
+                self.tcpBridge.setTarget(ip: self.listeningIP, port: localRTCTCP)
+                let extTCP = self.manualPublicTCPPort > 0 ? self.manualPublicTCPPort : self.mappedExternalTCPPort
+                if extTCP > 0 && DirectNetwork.isPublicRoutableIPv4(self.discoveredPublicIPv4) {
+                    let synth = "candidate:8888881 1 tcp 1518280447 \(self.discoveredPublicIPv4) \(extTCP) typ host tcptype passive generation 0"
+                    if self.hostIceCandidates.count < 64 && !self.hostIceCandidates.contains(where: { ($0["candidate"] as? String) == synth }) {
+                        self.hostIceCandidates.append([
+                            "candidate": synth,
+                            "sdpMid": candidate.sdpMid ?? "0",
+                            "sdpMLineIndex": Int(candidate.sdpMLineIndex)
+                        ])
+                    }
+                }
+            }
             if self.hostIceCandidates.count < 64 {
                 self.hostIceCandidates.append([
                     "candidate": candidate.sdp,
@@ -1306,7 +1336,6 @@ extension MacHost: RTCPeerConnectionDelegate, RTCDataChannelDelegate {
     func peerConnection(_ peerConnection: RTCPeerConnection, didOpen dataChannel: RTCDataChannel) {
         DispatchQueue.main.async {
             guard self.pc === peerConnection, dataChannel.label == "framedesk.v1" else { return }
-            self.pendingWAN = nil
             self.dc = dataChannel
             dataChannel.delegate = self
             self.lastPing = CACurrentMediaTime()

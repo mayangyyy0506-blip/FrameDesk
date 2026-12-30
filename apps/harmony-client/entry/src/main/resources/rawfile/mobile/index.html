@@ -368,7 +368,7 @@ body.posture-folded #orbPanel{padding:12px;border-radius:16px}
       <span id="pwaModeInfo">局域网 WebRTC 硬件解码</span>
     </div>
   </div>
-  <div id="appVersion">v0.1.0-alpha.23</div>
+  <div id="appVersion">v0.1.0-alpha.24</div>
 </div>
 
 <!-- ===== CONNECTING OVERLAY ===== -->
@@ -1760,7 +1760,22 @@ async function pairedRelay(s, ch) {
 }
 
 function hasPublicCandidate(sdp) {
-  return /(?:^|\n)(?:a=)?candidate:[^\r\n]*? (?:typ (?:srflx|relay)|[23][a-f0-9]{3}:[a-f0-9:]+ \d+ typ host)\b/i.test(sdp);
+  if (/(?:^|\n)(?:a=)?candidate:[^\r\n]*? (?:typ (?:srflx|relay)|[23][a-f0-9]{3}:[a-f0-9:]+ \d+ typ host)\b/i.test(sdp)) {
+    return true;
+  }
+  const tcpMatches = sdp.match(/(?:^|\n)(?:a=)?candidate:\S+\s+\d+\s+tcp\s+\d+\s+(\d+\.\d+\.\d+\.\d+)\s+\d+\s+typ\s+host\s+tcptype\s+passive\b/gi) || [];
+  for (const line of tcpMatches) {
+    const m = line.match(/(\d+)\.(\d+)\.(\d+)\.(\d+)/);
+    if (!m) continue;
+    const a = Number(m[1]), b = Number(m[2]);
+    if (a === 10 || a === 127 || a === 0 || a >= 224) continue;
+    if (a === 192 && b === 168) continue;
+    if (a === 172 && b >= 16 && b <= 31) continue;
+    if (a === 100 && b >= 64 && b <= 127) continue;
+    if (a === 198 && (b === 18 || b === 19)) continue;
+    return true;
+  }
+  return false;
 }
 
 function mediaFailure(s) {
@@ -1769,8 +1784,19 @@ function mediaFailure(s) {
   if (s.relayAttempted && !s.peerState?.hasLocalRelay) return "中继未返回可用地址，请检查 TURN 凭据、额度和网络是否允许该服务。";
   if (s.peerState?.hasLocalRelay) return "电脑已应答，直连与中继均未连通。";
   if (s.peerState?.hasLocalSrflx && !s.peerState.hasRemotePublic) return "电脑已应答，但没有收到电脑的公网地址。请检查电脑网络。";
-  if (s.target.isWAN && !s.peerState?.hasLocalSrflx) return "电脑已应答，手机未取得公网映射地址。请在手机首页配置可用的 TURN 中继，或切换网络。";
-  return "电脑已应答，跨网直连失败。请检查备用中继或切换网络。";
+  if (s.target.isWAN && !s.peerState?.hasLocalSrflx) return "电脑已应答，当前 Wi-Fi 封禁了 UDP；请在家里路由器开启 UPnP（或在电脑高级网络设置填入外网映射 TCP 端口），即可 0 元无限流量走 TCP 直连穿透。";
+  return "电脑已应答，跨网 UDP 被当前防火墙拦截；在家里路由器开启 UPnP 即可自动启用 0 元无限流量 TCP 穿墙直连。";
+}
+
+function isBogusTUNCandidate(cand) {
+  return /(?:\s)(?:198\.1[89]\.\d+\.\d+|169\.254\.\d+\.\d+|fe80:[0-9a-f:]*|f[cd][0-9a-f]{2}:[0-9a-f:]*)(?:\s|$)/i.test(" " + String(cand || "") + " ");
+}
+
+function stripBogusTUNCandidates(sdp) {
+  return String(sdp || "").split(/\r?\n/).filter(line => {
+    const body = line.startsWith("a=") ? line.slice(2) : line;
+    return !(body.startsWith("candidate:") && isBogusTUNCandidate(body));
+  }).join("\r\n");
 }
 
 function mediaPath(stats) {
@@ -1786,7 +1812,11 @@ function mediaPath(stats) {
     const protocol = local?.relayProtocol;
     return "中继" + (protocol ? " " + protocol.toUpperCase() : "");
   }
-  return local?.candidateType && remote?.candidateType ? "直连" : "";
+  if (local?.candidateType && remote?.candidateType) {
+    const proto = String(local.protocol || remote.protocol || "").toLowerCase();
+    return proto === "tcp" ? "直连 TCP" : "直连";
+  }
+  return "";
 }
 
 async function buildPeerOffer(s, iceServers, isWAN, hasTurn, relayOnly = false) {
@@ -1853,6 +1883,7 @@ async function buildPeerOffer(s, iceServers, isWAN, hasTurn, relayOnly = false) 
       return;
     }
     const c = ev.candidate.candidate || "";
+    if (isBogusTUNCandidate(c)) return; // Ignore local Fake-IP / ULA TUN candidates & raddr
     if (c.includes("typ srflx")) state.hasLocalSrflx = true;
     if (c.includes("typ relay")) state.hasLocalRelay = true;
     if (state.offerSent) {
@@ -2173,7 +2204,7 @@ async function runSingleHandshake(s) {
   }
   if (signal.aborted) return;
   peerState.offerSent = true;
-  const localSDP = pc.localDescription.sdp;
+  const localSDP = s.target.isWAN ? stripBogusTUNCandidates(pc.localDescription.sdp) : pc.localDescription.sdp;
   const fp = extractSDPFingerprint(localSDP);
   if (!fp) throw Object.assign(new Error("无法生成 DTLS 证书指纹"), { fatal: true });
 

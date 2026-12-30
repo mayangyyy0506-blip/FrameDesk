@@ -1,12 +1,12 @@
 {
-  "version": "0.1.0-alpha.23",
-  "versionCode": 10023,
+  "version": "0.1.0-alpha.24",
+  "versionCode": 10024,
   "nativeVersionCode": 10023,
-  "bundleUrl": "https://cdn.jsdelivr.net/gh/mayangyyy0506-blip/FrameDesk@v0.1.0-alpha.23/apps/mobile-web/index.html",
+  "bundleUrl": "https://cdn.jsdelivr.net/gh/mayangyyy0506-blip/FrameDesk@v0.1.0-alpha.24/apps/mobile-web/index.html",
   "fallbackBundleUrls": [
-    "https://fastly.jsdelivr.net/gh/mayangyyy0506-blip/FrameDesk@v0.1.0-alpha.23/apps/mobile-web/index.html",
+    "https://fastly.jsdelivr.net/gh/mayangyyy0506-blip/FrameDesk@v0.1.0-alpha.24/apps/mobile-web/index.html",
     "https://github.com/mayangyyy0506-blip/FrameDesk/releases/latest/download/LuXian-Mobile-OTA.html"
   ],
   "hapUrl": "https://github.com/mayangyyy0506-blip/FrameDesk/releases/latest/download/LuXian-HarmonyOS-unsigned.hap",
-  "notes": "优化异地 Wi-Fi 下的直连重试、丢包恢复和超时提示。建议同步更新电脑端。"
+  "notes": "绕过电脑代理 Fake-IP 虚拟网卡恢复真公网 IPv4 直连 + 修复 Windows 5G 虚拟网卡干扰与防火墙放行 + 支持家里路由器 UPnP/端口映射 0元无限流量 TCP 穿墙直连 + 移除 500MB 限流中继"
 }

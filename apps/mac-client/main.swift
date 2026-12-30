@@ -67,15 +67,6 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
         NSApp.windowsMenu = windowMenu
     }
 }
-if CommandLine.arguments.count == 2 {
-    switch CommandLine.arguments[1] {
-    case "--install-private-relay":
-        exit(PrivateRelay.install(FileHandle.standardInput.readDataToEndOfFile()) ? 0 : 1)
-    case "--check-private-relay":
-        exit(PrivateRelay.read() == nil ? 1 : 0)
-    default: break
-    }
-}
 let application = NSApplication.shared
 let delegate = App()
 application.setActivationPolicy(.regular)

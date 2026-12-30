@@ -21,6 +21,8 @@ import (
 
 	"framedesk/internal/display"
 	"framedesk/internal/trust"
+	"github.com/pion/ice/v4"
+	"github.com/pion/webrtc/v4"
 )
 
 const Port = 47988
@@ -143,10 +145,15 @@ type Host struct {
 	activePeerPub string
 	activeSession *session
 	activeSessID  string
-	relay         RelayConfig
-	relayStop     context.CancelFunc
-	turnCache     []IceServerJSON
-	turnCacheAt   time.Time
+	relay              RelayConfig
+	relayStop          context.CancelFunc
+	turnCache          []IceServerJSON
+	turnCacheAt        time.Time
+	iceTCPLn           net.Listener
+	iceTCPMux          ice.TCPMux
+	iceTCPPort         int
+	discoveredPublicIP string
+	mappedExtTCPPort   int
 }
 
 func (h *Host) SetDisplay(d display.Controller) { h.disp = d }
@@ -173,10 +180,19 @@ func interfaces() []netip.Prefix {
 		if f.Flags&net.FlagUp == 0 || f.Flags&(net.FlagPointToPoint|net.FlagLoopback) != 0 {
 			continue
 		}
+		lname := strings.ToLower(f.Name)
+		if strings.Contains(lname, "wintun") || strings.Contains(lname, "clash") || strings.Contains(lname, "mihomo") ||
+			strings.Contains(lname, "sing-box") || strings.Contains(lname, "utun") || strings.Contains(lname, "tailscale") {
+			continue
+		}
 		addrs, _ := f.Addrs()
 		for _, a := range addrs {
 			p, e := netip.ParsePrefix(a.String())
 			if e == nil && p.Addr().Is4() && p.Addr().IsPrivate() {
+				b := p.Addr().As4()
+				if b[0] == 198 && (b[1] == 18 || b[1] == 19) {
+					continue
+				}
 				result = append(result, p)
 			}
 		}
@@ -226,6 +242,20 @@ func listen(p netip.Prefix, port int, store *trust.Store, ui UI, input Input, st
 		input:    input,
 		stream:   stream,
 		nonces:   make(map[string]time.Time),
+	}
+	if !p.Addr().IsLoopback() {
+		tcpLn, err := net.Listen("tcp4", fmt.Sprintf("0.0.0.0:%d", DefaultICETCPPort))
+		if err != nil {
+			tcpLn, _ = net.Listen("tcp4", "0.0.0.0:0")
+		}
+		if tcpLn != nil {
+			h.iceTCPLn = tcpLn
+			h.iceTCPMux = webrtc.NewICETCPMux(nil, tcpLn, 32768)
+			if ta, ok := tcpLn.Addr().(*net.TCPAddr); ok {
+				h.iceTCPPort = ta.Port
+			}
+			go h.runUPnPPortMapper(ctx, h.iceTCPPort)
+		}
 	}
 	return h, nil
 }
@@ -306,6 +336,12 @@ func (h *Host) Serve() string {
 	}
 	s.Close()
 	h.listener.Close()
+	if h.iceTCPMux != nil {
+		_ = h.iceTCPMux.Close()
+	}
+	if h.iceTCPLn != nil {
+		_ = h.iceTCPLn.Close()
+	}
 	h.running.Wait()
 	return context.Cause(h.ctx).Error()
 }

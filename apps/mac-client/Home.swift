@@ -432,20 +432,35 @@ private struct ConnectionForm: View {
                     Text("设备号 \(model.host.relayRoomID)").font(.system(size: 11, design: .monospaced)).foregroundStyle(.secondary)
                 }
             }
+            if !model.host.directWANNote.isEmpty {
+                HStack(spacing: 6) {
+                    Image(systemName: "bolt.shield.fill").foregroundStyle(highlight).font(.system(size: 11.5))
+                    Text(model.host.directWANNote).font(.system(size: 11.5, weight: .medium)).foregroundStyle(.secondary).lineLimit(1)
+                }
+            }
             Divider()
-            DisclosureGroup("高级网络设置（共享 TURN / 自定义中继）") {
+            DisclosureGroup("高级网络设置（0元无限流量公网 TCP 穿墙 / 自定义中继）") {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("下方是旧版共享配置，连接验证前就会返回中继信息，请勿填写私密凭据。已配置钥匙串备用中继的设备无需填写。")
+                    Text("推荐：在家里路由器开启「UPnP」即可全自动映射公网 TCP 穿墙端口（0元无限流量，穿透一切封禁 UDP 的公司 Wi-Fi）。若路由器不支持 UPnP，也可在路由器将外网任意 TCP 端口（如 8443）转发到本机 \(model.host.localTCPBridgePort)，并在下方填入外网端口：")
                         .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     HStack(spacing: 8) {
-                        TextField("TURN 地址或 Metered API URL（如 https://xxx.metered.live/api/v1/turn/credentials?apiKey=... 或 turns:host:443）", text: $model.options.turnURL)
+                        Text("手动映射外网 TCP 端口（开启 UPnP 则保持 0）：").font(.system(size: 11.5))
+                        TextField("0", value: $model.options.publicTCPPort, format: .number.grouping(.never))
+                            .textFieldStyle(.roundedBorder).font(.system(size: 11.5, design: .monospaced)).frame(width: 90)
+                        Text("→ 本机 TCP \(model.host.localTCPBridgePort)").font(.system(size: 11, design: .monospaced)).foregroundStyle(.secondary)
+                    }
+                    Divider()
+                    HStack(spacing: 8) {
+                        TextField("可选自定义 TURN 地址（如 turns:host:443，默认留空走免费直连）", text: $model.options.turnURL)
                             .textFieldStyle(.roundedBorder).font(.system(size: 11.5, design: .monospaced))
                     }
-                    HStack(spacing: 8) {
-                        TextField("TURN 用户名（API URL 留空）", text: $model.options.turnUser)
-                            .textFieldStyle(.roundedBorder).font(.system(size: 11.5))
-                        SecureField("TURN 密码（API URL 留空）", text: $model.options.turnPass)
-                            .textFieldStyle(.roundedBorder).font(.system(size: 11.5))
+                    if !model.options.turnURL.isEmpty {
+                        HStack(spacing: 8) {
+                            TextField("TURN 用户名", text: $model.options.turnUser)
+                                .textFieldStyle(.roundedBorder).font(.system(size: 11.5))
+                            SecureField("TURN 密码", text: $model.options.turnPass)
+                                .textFieldStyle(.roundedBorder).font(.system(size: 11.5))
+                        }
                     }
                     Toggle("改用自定义 Cloudflare Worker 信令中继（默认已双活内置）", isOn: $model.options.relayEnabled)
                         .toggleStyle(.switch).controlSize(.small)

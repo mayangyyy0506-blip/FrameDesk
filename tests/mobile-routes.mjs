@@ -41,6 +41,9 @@ test("show the selected ICE path even when a second pair was nominated", () => {
   assert.equal(mediaPath(stats), "中继 TCP");
   stats.set("a", {candidateType:"srflx"});
   assert.equal(mediaPath(stats), "直连");
+  stats.set("a", {candidateType:"host", protocol:"tcp"});
+  stats.set("b", {candidateType:"host", protocol:"tcp"});
+  assert.equal(mediaPath(stats), "直连 TCP");
   stats.set("b", {candidateType:"relay"});
   assert.equal(mediaPath(stats), "中继");
   assert.equal(mediaPath(new Map()), "");
@@ -99,6 +102,9 @@ test("diagnostics distinguish an absent public route from a late route or a dela
   assert.equal(hasPublicCandidate(local+"\r\na=candidate:2 1 udp 211 203.0.113.1 444 typ srflx"),true);
   assert.equal(hasPublicCandidate("candidate:3 1 udp 111 2001:db8::22 421 typ host"),true);
   assert.equal(hasPublicCandidate("candidate:4 1 udp 111 203.0.113.2 501 typ relay"),true);
+  assert.equal(hasPublicCandidate("a=candidate:888 1 tcp 1518280447 192.168.1.9 47989 typ host tcptype passive"),false);
+  assert.equal(hasPublicCandidate("a=candidate:888 1 tcp 1518280447 198.18.0.1 47989 typ host tcptype passive"),false);
+  assert.equal(hasPublicCandidate("a=candidate:888 1 tcp 1518280447 203.0.113.9 8443 typ host tcptype passive"),true);
   const s = {target:{isWAN:true},peerState:{hasLocalSrflx:true,hasRemotePublic:false}};
   assert.match(mediaFailure(s),/电脑的公网/);
   s.pc = {iceConnectionState:"connected"};

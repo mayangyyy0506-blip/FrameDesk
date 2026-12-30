@@ -27,6 +27,7 @@ func main() {
 	}
 
 	stateDir, _ := trust.DefaultDir()
+	go ensureFirewallAllowed()
 	disp := display.NewController(stateDir)
 	disp.RecoverPending()
 	defer disp.Close()

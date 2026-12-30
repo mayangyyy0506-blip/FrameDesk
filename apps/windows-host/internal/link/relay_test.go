@@ -74,3 +74,33 @@ func TestParseTurnAPIResponse(t *testing.T) {
 		t.Fatalf("unexpected wrapped parse: %+v", out2)
 	}
 }
+
+func TestDirectNetFakeIPFilterAndTCPInjection(t *testing.T) {
+	if isPublicRoutableIPv4Str("198.18.0.15") || isPublicRoutableIPv4Str("198.19.1.2") {
+		t.Fatal("Clash Fake-IP 198.18.0.0/15 must be rejected")
+	}
+	if isPublicRoutableIPv4Str("100.64.1.9") || isPublicRoutableIPv4Str("192.168.1.9") {
+		t.Fatal("CGNAT and RFC1918 must be rejected")
+	}
+	if !isPublicRoutableIPv4Str("203.0.113.42") {
+		t.Fatal("routable public IPv4 must be accepted")
+	}
+
+	rawSDP := "v=0\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\n" +
+		"a=candidate:1 1 udp 2122260223 198.18.0.1 54000 typ host\r\n" +
+		"a=candidate:2 1 udp 2122194687 192.168.1.9 54001 typ host\r\n" +
+		"a=candidate:3 1 udp 1685855999 203.0.113.42 60192 typ srflx raddr 198.18.0.1 rport 50916\r\n" +
+		"a=candidate:4 1 udp 1685921535 203.0.113.42 60292 typ srflx raddr fdfe:dcba:9876::1 rport 60385\r\n" +
+		"a=candidate:5 1 udp 1685987071 203.0.113.42 60275 typ srflx raddr 192.168.1.9 rport 60619\r\n" +
+		"m=audio 9 UDP/TLS/RTP/SAVPF 111\r\n"
+	clean, inj := sanitizeAndInjectTCPSDP(rawSDP, "203.0.113.42", 8444)
+	if strings.Contains(clean, "198.18.0.1") || strings.Contains(clean, "fdfe:dcba:") {
+		t.Fatalf("Fake-IP / ULA TUN candidate or raddr was not stripped: %s", clean)
+	}
+	if !strings.Contains(clean, "raddr 192.168.1.9") {
+		t.Fatalf("real physical NIC srflx candidate should be kept: %s", clean)
+	}
+	if inj == "" || !strings.Contains(clean, "203.0.113.42 8444 typ host tcptype passive") {
+		t.Fatalf("expected injected public ICE-TCP candidate, got: %s", clean)
+	}
+}
