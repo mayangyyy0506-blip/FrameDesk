@@ -160,3 +160,45 @@ test('long press and touchpad drag retain their button semantics', () => {
     assert.ok(buttons().every(p => p.button === (mode === 'direct' ? 1 : 0)));
   }
 });
+
+test('only double tapping an editable target requests a keyboard, including late replies', () => {
+  for(const [mode, late, editable] of [['direct',false,true],['direct',true,true],['direct',false,false],['touchpad',false,true]]) {
+    const {scope, fire, at, buttons} = fixture(mode);
+    let opened=0;
+    scope.openIME=()=>{opened++;scope.session.imeProbe.opened=true};
+    const reply=seq=>scope.acceptIMEProbe(scope.session,{seq,editable});
+    fire(0,'start',300);fire(20,'end',300);at(45);
+    const seq=buttons()[1].imeProbe;
+    assert.ok(seq);
+    if (!late) reply(seq);
+    assert.equal(opened,0);
+    fire(100,'start',300);fire(125,'end',300);at(170);
+    if(late) reply(seq);
+    reply(buttons()[3].imeProbe);
+    assert.equal(opened,editable ? 1 : 0);
+  }
+});
+test('a stale editor reply never opens the keyboard on a new target or in view-only mode', () => {
+  const {scope,fire,at,buttons}=fixture();
+  scope.openIME=()=>assert.fail('stale keyboard');
+  for(const t of [0,100,300]){fire(t,'start', t===300?700:300);fire(t+20,'end', t===300?700:300)}
+  at(350);
+  scope.acceptIMEProbe(scope.session,{seq:buttons()[3].imeProbe,editable:true});
+  scope.session.controlling=false;
+  scope.acceptIMEProbe(scope.session,{seq:buttons()[5].imeProbe,editable:true});
+});
+
+test('a keyboard resize preserves the zoomed desktop and touch mapping', () => {
+  const scope={window:{innerWidth:1280,innerHeight:479},innerWidth:1280,innerHeight:479,
+    document:{getElementById:()=>null},session:{quality:{Width:1280,Height:905}}};
+  runInNewContext(extract('let imeLayout = null;', 'const posture = {') + extract('const vp = {','function updateCursorDOM()')+
+    'imeLayout={width:1280,height:905,lift:0,v:.8}; layoutIME();',scope);
+  assert.equal(scope.getBaseVideoRect().h,905);
+  assert.ok(scope.imeLift()>0);
+  for(const scale of [1,2,4]){
+    runInNewContext('vp.scale='+scale+';vp.panY=-300*(vp.scale-1);clampViewport()',scope);
+    const p=scope.remoteUVToScreen(.4,.8);
+    const q=scope.screenToRemoteUV(p.x,p.y);
+    assert.ok(Math.abs(q.u-.4)<1e-6 && Math.abs(q.v-.8)<1e-6);
+  }
+});

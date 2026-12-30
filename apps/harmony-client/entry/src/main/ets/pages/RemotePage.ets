@@ -1,3 +1,4 @@
+import { RelayProfile } from '../model/RelayProfile';
 import { router, window } from '@kit.ArkUI';
 import { webview } from '@kit.ArkWeb';
 import { common } from '@kit.AbilityKit';
@@ -335,6 +336,7 @@ struct RemotePage {
           .domStorageAccess(true)
           .mediaPlayGestureAccess(false)
           .zoomAccess(false)
+          .keyboardAvoidMode(WebKeyboardAvoidMode.RESIZE_VISUAL)
           .mixedMode(MixedMode.None)
           .javaScriptProxy({
             object: this.bridge,
@@ -365,7 +367,16 @@ struct RemotePage {
               const reqUrl = event.request.getRequestUrl();
               if (reqUrl.includes('/mobile')) {
                 const resp = new WebResourceResponse();
-                resp.setResponseData(this.localBundleHtml);
+                // Supply the profile only to the locally intercepted controller.
+                // No credential getter is exposed to LAN pages or subframes.
+                const expected = this.wanFallbackUrl.split('#')[0];
+                const profile = reqUrl.split('#')[0] === expected ? RelayProfile.read() : '';
+                let html = this.localBundleHtml;
+                if (profile.length > 0 && this.switchedToWAN) {
+                  const encoded = encodeURIComponent(profile);
+                  html = html.replace('/*PRIVATE_TURN*/""', '"' + encoded + '"');
+                }
+                resp.setResponseData(html);
                 resp.setResponseEncoding('utf-8');
                 resp.setResponseMimeType('text/html');
                 resp.setResponseCode(200);

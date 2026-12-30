@@ -289,7 +289,7 @@ body.posture-folded #orbPanel{padding:12px;border-radius:16px}
 .sc-key.sticky{background:var(--blue);border-color:#93c5fd;color:#fff}
 .sc-key.danger{background:rgba(220,38,38,.35);border-color:rgba(248,113,113,.45)}
 #imeProxy{
-  position:fixed;left:-9999px;top:0;width:1px;height:1px;opacity:0;
+  position:fixed;left:2px;top:2px;width:2px;height:2px;opacity:0;pointer-events:none;
   font-size:16px;
 }
 </style>
@@ -368,7 +368,7 @@ body.posture-folded #orbPanel{padding:12px;border-radius:16px}
       <span id="pwaModeInfo">局域网 WebRTC 硬件解码</span>
     </div>
   </div>
-  <div id="appVersion">v0.1.0-alpha.21</div>
+  <div id="appVersion">v0.1.0-alpha.22</div>
 </div>
 
 <!-- ===== CONNECTING OVERLAY ===== -->
@@ -884,6 +884,31 @@ function revokeTrusted(pubHex) {
 /* ============================================================================
  * 3. Foldable Posture Detection (Huawei Pura Max Unfolded + Folded)
  * ==========================================================================*/
+// Keep the full desktop geometry while the IME resizes the webview or
+// just its visual viewport. The same offset is used by touch hit testing.
+let imeLayout = null;
+function stageHeight() { return imeLayout?.height || window.innerHeight || 1; }
+function imeLift() { return imeLayout?.lift || 0; }
+function layoutIME() {
+  const k = imeLayout;
+  if (!k) return;
+  if (Math.abs(innerWidth - k.width) > 36) {
+    closeIME();
+    return;
+  }
+  const vv = window.visualViewport;
+  const bottom = Math.min(innerHeight, vv ? vv.height + vv.offsetTop : innerHeight);
+  const covered = Math.max(0, k.height - bottom);
+  if (covered < 55 && k.visible) {
+    closeIME();
+    return;
+  }
+  if (covered >= 55) k.visible = true;
+  const r = getBaseVideoRect();
+  const anchor = (r.y + k.v * r.h) * vp.scale + vp.panY;
+  const margin = Math.min(76, bottom * .24);
+  k.lift = covered < 55 ? 0 : Math.max(0, Math.min(covered, anchor - bottom + margin));
+}
 const posture = {
   mode: "folded", // "unfolded" | "folded"
   landscape: false,
@@ -894,7 +919,8 @@ const posture = {
 };
 function updatePosture(nativeInfo) {
   const w = window.innerWidth || document.documentElement.clientWidth || 390;
-  const h = window.innerHeight || document.documentElement.clientHeight || 844;
+  layoutIME();
+  const h = stageHeight();
   posture.width = w;
   posture.height = h;
   posture.dpr = Math.min(window.devicePixelRatio || 2, 3);
@@ -1571,7 +1597,7 @@ function startSession(target, isSilentReconnect = false) {
       if (session !== s || s.live || s.ended) return;
       if (s.sessionId) sendImmediateBye(s);
       finishSession(s, s.sessionId
-        ? "电脑已应答，但画面通道未连通。请切换网络或检查 TURN 中继。"
+        ? (s.target.isWAN ? mediaFailure(s) : "电脑已应答，但局域网画面通道未连通。")
         : (s.pc ? "已找到电脑，但协商超时，请重试。" : "未收到电脑回应，请检查网络及电脑在线状态。"), true);
     }, 20000);
   }
@@ -1659,6 +1685,26 @@ function retryRelayServers(servers) {
     }
   }
   return routes.sort((a,b) => a.priority - b.priority).map(r => r.entry);
+}
+
+// Injected by Harmony only into its local WAN controller, never sent to a
+// broker or merged into saved devices. Direct connections stay unchanged.
+function privateRelay(encoded = /*PRIVATE_TURN*/"") {
+  if (!encoded) return null;
+  try {
+    const r = JSON.parse(decodeURIComponent(encoded));
+    if (typeof r.urls !== "string" || !/^turns?:[a-z0-9.-]+:\d{1,5}(?:\?transport=tcp)?$/i.test(r.urls)
+        || typeof r.username !== "string" || !r.username || typeof r.credential !== "string" || !r.credential) return null;
+    return { urls: r.urls, username: r.username, credential: r.credential };
+  } catch { return null; }
+}
+
+function mediaFailure(s) {
+  if (s.relaySelected) return "已取得中继地址，但电脑画面未连通。请检查两端网络和中继可用区域。";
+  if (s.relayAttempted) return "中继未返回可用地址，请检查 TURN 凭据、额度和网络是否允许该服务。";
+  if (s.peerState?.hasLocalRelay) return "电脑已应答，直连与中继均未连通。";
+  if (s.target.isWAN && !s.peerState?.hasLocalSrflx) return "电脑已应答，手机未取得公网映射地址。请在手机首页配置可用的 TURN 中继，或切换网络。";
+  return "电脑已应答，跨网直连失败。请检查备用中继或切换网络。";
 }
 
 function mediaPath(stats) {
@@ -1888,10 +1934,15 @@ async function runSingleHandshake(s) {
     }
   }
 
-  const backup = s.target.isWAN && s.retryRelay ? retryRelayServers(iceServers) : [];
+  const personal = s.target.isWAN && s.retryWAN ? privateRelay() : null;
+  const backup = s.target.isWAN && (s.retryRelay || s.retryWAN && hasTurn)
+    ? retryRelayServers(iceServers) : [];
+  if (personal) backup.unshift(personal);
+  s.relayAttempted = backup.length > 0;
+  s.relaySelected = false;
   let relayOnly = backup.length > 0;
   let peerState = null;
-  if (s.target.isWAN && !hasTurn && prewarmPromise) {
+  if (s.target.isWAN && !hasTurn && !relayOnly && prewarmPromise) {
     peerState = await prewarmPromise;
     prewarmPromise = null;
   } else {
@@ -1904,7 +1955,7 @@ async function runSingleHandshake(s) {
         peerState = await buildPeerOffer(s, backup, true, true, true);
         if (!peerState.hasLocalRelay && peerState.pc.iceGatheringState !== "complete") {
           await new Promise(resolve => {
-            const timer = setTimeout(done, 1800);
+            const timer = setTimeout(done, personal ? 3600 : 2300);
             function done() {
               clearTimeout(timer);
               signal.removeEventListener("abort", done);
@@ -1927,6 +1978,7 @@ async function runSingleHandshake(s) {
     if (!peerState) peerState = await buildPeerOffer(s, iceServers, s.target.isWAN, hasTurn);
   }
   if (signal.aborted) { peerState.pc.close(); return; }
+  s.relaySelected = relayOnly;
   s.peerState = peerState;
   const pc = peerState.pc;
   const dc = peerState.dc;
@@ -1941,7 +1993,7 @@ async function runSingleHandshake(s) {
     if (!s.live) {
       document.getElementById("connHint").textContent = s.target.isWAN && st === "checking"
         ? (relayOnly ? "正在通过备用中继连接画面…" : hasTurn ? "正在检查跨网直连和中继…" :
-          s.retryWAN ? "正在重新检查跨网直连，电脑未配置中继" : "正在检查跨网直连…")
+          s.relayAttempted ? "中继暂不可用，正在重试直连…" : s.retryWAN ? "正在重新检查跨网直连，未配置中继" : "正在检查跨网直连…")
         : "画面通道状态：" + st;
     }
     if (st === "connected" || st === "completed") {
@@ -1960,7 +2012,7 @@ async function runSingleHandshake(s) {
       if (s.live) {
         finishSession(s, "连接已断开", false);
       } else {
-        failOpening?.(new Error("电脑已应答，但网络通道建立失败"));
+        failOpening?.(new Error(s.target.isWAN ? mediaFailure(s) : "电脑已应答，但网络通道建立失败"));
       }
     }
   };
@@ -2129,7 +2181,17 @@ async function runSingleHandshake(s) {
   // Wait for the actual control channel so a failed ICE attempt reaches the retry loop.
   await new Promise((resolve, reject) => {
     const deadline = s.attempt === 1 && !s.inviteSent ? (hasTurn && !peerState.hasLocalRelay ? 8500 : 5500) : 13000;
+    // If the phone has a private relay, shorten only a stalled WAN check.
+    // Never interrupt an established ICE path waiting for the data channel.
+    let fallbackTimer;
+    if (s.target.isWAN && s.attempt === 1 && !s.inviteSent && privateRelay()) {
+      fallbackTimer = setTimeout(() => {
+        if (!signal.aborted && !s.live && !s.ended && s === session && pc.iceConnectionState === "checking" &&
+            !peerState.hasLocalSrflx && !peerState.hasLocalRelay) done(new Error("直连未取得公网地址，切换备用线路"));
+      }, 3000);
+    }
     const done = (err) => {
+      clearTimeout(fallbackTimer);
       clearTimeout(s.iceOpenTimer);
       signal.removeEventListener("abort", cancel);
       s.opened = s.openFailed = null;
@@ -2140,7 +2202,7 @@ async function runSingleHandshake(s) {
     failOpening = s.openFailed = done;
     s.opened = () => done();
     s.iceOpenTimer = setTimeout(() => done(new Error(s.target.isWAN
-      ? (hasTurn ? "电脑已应答，直连及中继均未连通，请检查中继配置或切换网络" : "电脑已应答，跨网直连未成功。可切换网络或在电脑端配置 TURN 中继。")
+      ? mediaFailure(s)
       : "局域网视频通道超时，请检查电脑防火墙")), deadline);
     if (pc.iceConnectionState === "failed" || dc.readyState === "closed") done(new Error("网络通道建立失败"));
   });
@@ -2210,7 +2272,11 @@ function bindControlChannel(s, dc) {
         }
         break;
       }
+      case "imeTarget":
+        acceptIMEProbe(s, msg);
+        break;
       case "cursorShape":
+        s.cursorShape = msg.shape;
         updateCursorShape(msg.shape || "arrow");
         break;
       case "clipboard":
@@ -2398,7 +2464,7 @@ window.addEventListener("beforeunload", () => {
 function finishSession(s, reason, noAutoReconnect) {
   if (s.ended) return;
   s.ended = true;
-  if (s === session) resetTouch(false);
+  if (s === session) { closeIME(); resetTouch(false); }
   clearTimeout(s.connectLimit);
   clearTimeout(s.discTimer);
   clearTimeout(s.iceOpenTimer);
@@ -2478,7 +2544,7 @@ const vp = {
 
 function getBaseVideoRect() {
   const cw = window.innerWidth || 1;
-  const ch = window.innerHeight || 1;
+  const ch = stageHeight();
   const v = document.getElementById("remoteVideo");
   const vw = (v && v.videoWidth) || (session && session.quality.Width) || 1920;
   const vh = (v && v.videoHeight) || (session && session.quality.Height) || 1080;
@@ -2490,7 +2556,7 @@ function getBaseVideoRect() {
 
 function clampViewport() {
   vp.scale = Math.max(1.0, Math.min(4.0, vp.scale));
-  const cw = window.innerWidth || 1, ch = window.innerHeight || 1;
+  const cw = window.innerWidth || 1, ch = stageHeight();
   if (vp.scale <= 1.005) {
     vp.scale = 1.0;
     vp.panX = 0;
@@ -2505,7 +2571,10 @@ function clampViewport() {
 
 function applyStageTransform() {
   const el = document.getElementById("stageTransform");
-  if (el) el.style.transform = `translate3d(${vp.panX.toFixed(1)}px,${vp.panY.toFixed(1)}px,0) scale(${vp.scale.toFixed(4)})`;
+  if (el) {
+    el.style.height = imeLayout ? imeLayout.height + "px" : "";
+    el.style.transform = `translate3d(${vp.panX.toFixed(1)}px,${(vp.panY - imeLift()).toFixed(1)}px,0) scale(${vp.scale.toFixed(4)})`;
+  }
   const hud = document.getElementById("zoomHud");
   const txt = document.getElementById("zoomHudText");
   if (hud && txt) {
@@ -2531,6 +2600,7 @@ function zoomAround(cx, cy, targetScale, dx = 0, dy = 0) {
   const nextScale = Math.max(1.0, Math.min(4.0, targetScale));
   const ratio = nextScale / oldScale;
   vp.panX = cx - (cx - vp.panX) * ratio + dx;
+  cy += imeLift();
   vp.panY = cy - (cy - vp.panY) * ratio + dy;
   vp.scale = nextScale;
   clampViewport();
@@ -2540,7 +2610,7 @@ function zoomAround(cx, cy, targetScale, dx = 0, dy = 0) {
 function screenToRemoteUV(sx, sy) {
   const r = getBaseVideoRect();
   const lx = (sx - vp.panX) / vp.scale;
-  const ly = (sy - vp.panY) / vp.scale;
+  const ly = (sy + imeLift() - vp.panY) / vp.scale;
   const u = Math.max(0, Math.min(1, (lx - r.x) / r.w));
   const v = Math.max(0, Math.min(1, (ly - r.y) / r.h));
   return { u, v };
@@ -2550,7 +2620,7 @@ function remoteUVToScreen(u, v) {
   const r = getBaseVideoRect();
   const lx = r.x + u * r.w;
   const ly = r.y + v * r.h;
-  return { x: lx * vp.scale + vp.panX, y: ly * vp.scale + vp.panY };
+  return { x: lx * vp.scale + vp.panX, y: ly * vp.scale + vp.panY - imeLift() };
 }
 
 function updateCursorDOM() {
@@ -2634,13 +2704,37 @@ function finishTap(s) {
   s.tapUp = null;
   if (s === session && s.live && s.controlling && !s.ended) sendControl(up);
 }
-function sendClick(btn, u, v) {
+// Piggyback on button-up: older hosts ignore unknown fields instead
+// of treating a new input packet type as a protocol error.
+function imeTap(s, u, v, twice) {
+  const prev = s.imeProbe;
+  const now = performance.now();
+  const near = twice && prev && now - prev.at < 550 &&
+    Math.abs(prev.u-u) < .015 && Math.abs(prev.v-v) < .015;
+  const seq = s.imeSeq = (s.imeSeq || 0) + 1;
+  s.imeProbe = {seq, u, v, at:now, twice, previous:near ? prev.seq : 0};
+  if (near && (prev.editable === true || (prev.editable == null && s.cursorShape === "ibeam"))) openIME();
+  return seq;
+}
+function acceptIMEProbe(s, msg) {
+  const p = s.imeProbe;
+  if (!p || s !== session || !s.live || !s.controlling || s.ended || performance.now()-p.at > 800) return;
+  if (msg.seq !== p.seq && (!p.previous || msg.seq !== p.previous || p.editable != null)) return;
+  if (msg.seq === p.seq) p.editable = msg.editable === true;
+  if (p.twice && msg.editable === true && !p.opened) {
+    p.opened = true;
+    openIME();
+  }
+}
+function sendClick(btn, u, v, twice = false) {
   const s = session;
   if (!s || !s.controlling) return;
   finishTap(s);
   vp.cursorU = u; vp.cursorV = v;
   sendControl({ type: "button", button: btn, down: true, x: u, y: v });
   s.tapUp = { type: "button", button: btn, down: false, x: u, y: v };
+  if (btn === 0) s.tapUp.imeProbe = imeTap(s, u, v, twice);
+  else s.imeProbe = null;
   // Preserve the established button dwell for games and touchpad clicks.
   s.tapTimer = setTimeout(() => finishTap(s), 16);
   if (s.touchMode === "touchpad") updateCursorDOM();
@@ -2681,13 +2775,15 @@ const resetTouch = (() => {
     clearTimeout(dragTimer);
     dragTimer = null;
   }
-  function releaseDrag() {
+  function releaseDrag(twice = false) {
     clearDragTimer();
     if (!dragHeld) return;
     dragHeld = false;
     vp.dragging = false;
     if (session?.controlling) {
-      sendControl({ type: "button", button: 0, down: false, x: vp.cursorU, y: vp.cursorV });
+      const up = { type: "button", button: 0, down: false, x: vp.cursorU, y: vp.cursorV };
+      if (twice) up.imeProbe = imeTap(session, vp.cursorU, vp.cursorV, true);
+      sendControl(up);
     }
     updateCursorDOM();
   }
@@ -2738,6 +2834,7 @@ const resetTouch = (() => {
     }
     mode = "idle";
     dragHeld = vp.dragging = false;
+    if (session) session.imeProbe = null;
     lastTapAt = lastDirectTap.at = ignoreOneFingerUntil = 0;
   }
 
@@ -2747,6 +2844,7 @@ const resetTouch = (() => {
     if (!session || !session.live) return;
     if (!document.getElementById("orbPanel").classList.contains("hidden")) closeOrbPanel();
     finishTap(session);
+    if (session.imeProbe?.twice || e.touches.length !== 1) session.imeProbe = null;
     clearDragTimer();
     const now = performance.now();
     const ts = e.touches;
@@ -2938,7 +3036,7 @@ const resetTouch = (() => {
       }
       const distFromStart = Math.hypot(pPrev.x - p0.x, pPrev.y - p0.y);
       if (dragHeld) {
-        releaseDrag();
+        releaseDrag(session.touchMode === "touchpad" && lastTapAt > 0 && tStart-lastTapAt < 280 && moved < 10 && elapsed < 300);
         lastTapAt = 0;
         lastDirectTap.at = 0;
       } else if (!longFired && distFromStart < 15 && moved < 22 && elapsed < 420 && session.controlling) {
@@ -2952,7 +3050,7 @@ const resetTouch = (() => {
           const isDouble = (lastDirectTap.at > 0 && now - lastDirectTap.at < 320 && Math.hypot(p0.x - lastDirectTap.x, p0.y - lastDirectTap.y) <= 28);
           const clickU = isDouble ? lastDirectTap.u : uv.u;
           const clickV = isDouble ? lastDirectTap.v : uv.v;
-          sendClick(0, clickU, clickV);
+          sendClick(0, clickU, clickV, isDouble);
           lastDirectTap = { at: isDouble ? 0 : now, x: p0.x, y: p0.y, u: clickU, v: clickV };
         }
         haptic(8);
@@ -3163,6 +3261,7 @@ document.getElementById("btnControlToggle").addEventListener("click", () => {
   if (!session) return;
   if (!session.canControl) { showToast("电脑端当前为仅观看授权"); return; }
   resetTouch(true);
+  if (session.controlling) closeIME();
   session.controlling = !session.controlling;
   sendControl({ type: session.controlling ? "activate" : "pause" });
   if (session.controlling) sendControl({ type: "cursor", show: false });
@@ -3280,27 +3379,46 @@ let imeComposing = false;
 function openIME() {
   if (!session || !session.controlling) { showToast("请先开启键鼠控制"); return; }
   closeOrbPanel();
+  if (session.imeProbe) session.imeProbe.opened = true;
+  if (!imeLayout) {
+    imeLayout = {width:innerWidth, height:innerHeight, lift:0, visible:false, v:vp.cursorV};
+    imeProxy.value = "";
+  }
+  imeLayout.v = vp.cursorV;
+  layoutIME();
+  applyStageTransform();
+  imeProxy.focus({preventScroll:true});
+  try { navigator.virtualKeyboard?.show(); } catch {}
+}
+function closeIME() {
+  if (session) session.imeProbe = null;
+  if (!imeLayout) return;
+  imeLayout = null;
+  imeComposing = false;
   imeProxy.value = "";
-  imeProxy.focus();
+  imeProxy.blur();
+  applyStageTransform();
 }
 document.getElementById("btnKeyboard").addEventListener("click", openIME);
+imeProxy.addEventListener("blur", closeIME);
 imeProxy.addEventListener("compositionstart", () => { imeComposing = true; });
 imeProxy.addEventListener("compositionend", () => {
   imeComposing = false;
+  if (!imeLayout || !session?.controlling) return;
   if (imeProxy.value) {
     sendControl({ type: "text", text: imeProxy.value });
     imeProxy.value = "";
   }
 });
 imeProxy.addEventListener("input", () => {
-  if (imeComposing) return;
+  if (imeComposing || !imeLayout || !session?.controlling) return;
   if (imeProxy.value) {
     sendControl({ type: "text", text: imeProxy.value });
     imeProxy.value = "";
   }
 });
 imeProxy.addEventListener("keydown", (e) => {
-  if (imeComposing) return;
+  if (imeComposing || !imeLayout || !session?.controlling) return;
   if (e.key === "Backspace") { e.preventDefault(); tapScan(14, false); }
   else if (e.key === "Enter") { e.preventDefault(); tapScan(28, false); }
   else if (e.key === "Tab") { e.preventDefault(); tapScan(15, false); }

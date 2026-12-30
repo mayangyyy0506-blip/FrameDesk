@@ -1,3 +1,4 @@
+import { RelayProfile } from '../model/RelayProfile';
 import { router } from '@kit.ArkUI';
 import { common, Want } from '@kit.AbilityKit';
 import { scanBarcode, scanCore } from '@kit.ScanKit';
@@ -14,6 +15,12 @@ struct Index {
   @StorageProp('safeLeftVp') safeLeftVp: number = 0;
   @StorageProp('safeRightVp') safeRightVp: number = 0;
 
+  @State relayExpanded: boolean = false;
+  @State relaySet: boolean = false;
+  @State relayAddress: string = '';
+  @State relayAccount: string = '';
+  @State relayPassword: string = '';
+  @State relayMessage: string = '';
   @State computers: SavedComputer[] = [];
   @State addrInput: string = '';
   @State codeInput: string = '';
@@ -32,6 +39,7 @@ struct Index {
   private lastAutoCheckAt: number = 0;
 
   aboutToAppear(): void {
+    this.relaySet = RelayProfile.read().length > 0;
     this.refreshList();
     this.autoCheckAndUpdate(true);
   }
@@ -613,13 +621,59 @@ struct Index {
           this.connectCard()
         }
 
+        Column({ space: 10 }) {
+          Button((this.relaySet ? '备用中继已配置' : '配置备用中继') + (this.relayExpanded ? '  ▴' : '  ▾'))
+            .width('100%').height(38).fontSize(14).backgroundColor('#1D304F')
+            .onClick(() => {
+              this.relayExpanded = !this.relayExpanded;
+              this.relayPassword = '';
+              this.relayMessage = '';
+            })
+          if (this.relayExpanded) {
+            Text('公司或公共 Wi-Fi 无法直连时使用。请填写服务商提供的 TURN 凭据，勿填写账号密码或管理密钥。凭据仅保存在此手机。')
+              .fontSize(12).fontColor('#A2B1C8').width('100%')
+            TextInput({ placeholder: 'turns:服务器域名:443?transport=tcp', text: this.relayAddress })
+              .onChange((value: string) => { this.relayAddress = value; })
+            TextInput({ placeholder: 'TURN 用户名', text: this.relayAccount })
+              .onChange((value: string) => { this.relayAccount = value; })
+            TextInput({ placeholder: 'TURN 凭据', text: this.relayPassword })
+              .type(InputType.Password)
+              .onChange((value: string) => { this.relayPassword = value; })
+            Row({ space: 12 }) {
+              Button('保存').layoutWeight(1).height(36).onClick(() => {
+                if (RelayProfile.save(this.relayAddress, this.relayAccount, this.relayPassword)) {
+                  this.relaySet = true;
+                  this.relayPassword = '';
+                  this.relayMessage = '已保存，跨网直连失败时自动尝试。';
+                } else {
+                  this.relayMessage = '保存失败，请核对 TURN 地址、端口与凭据。';
+                }
+              })
+              Button('清除').layoutWeight(1).height(36).enabled(this.relaySet).backgroundColor('#374151')
+                .onClick(() => {
+                  if (RelayProfile.clear()) {
+                    this.relaySet = false;
+                    this.relayAddress = '';
+                    this.relayAccount = '';
+                    this.relayPassword = '';
+                    this.relayMessage = '已清除';
+                  } else {
+                    this.relayMessage = '清除失败，请重试';
+                  }
+                })
+            }.width('100%')
+            if (this.relayMessage.length > 0) {
+              Text(this.relayMessage).fontColor('#BFDBFE').fontSize(12)
+            }
+          }
+        }.width('100%').padding(12).backgroundColor('#121B2F').borderRadius(16)
         Column({ space: 6 }) {
-          Text('纯手指手势与全自动网络切换')
+          Text('触控手势与网络切换')
             .fontSize(14)
             .fontWeight(FontWeight.Bold)
             .fontColor('#E2E8F0')
             .width('100%')
-          Text('• 全网络自适应：同 Wi-Fi 秒走局域网高清直连，切 5G 或异地 Wi-Fi 自动跨网穿透，点一个「连接」搞定\n• 单指（默认指哪点哪）：轻点左键、按住拖动、长按右键\n• 双指专属：双指轻点右键、双指滑动滚轮（绝不误放大）\n• 三指专属：三指张合无级放大 1.0×~4.0×、三指拖动平移视野\n• 右滑退出控屏时电脑瞬间恢复亮屏；悬浮球仅停靠左右安全区')
+          Text('• 同一局域网优先直连，异地 Wi-Fi 或手机流量自动尝试跨网连接\n• 单指（默认指哪点哪）：轻点左键、双击可识别的输入框唤起键盘、按住拖动、长按右键\n• 双指专属：双指轻点右键、双指滑动滚轮（绝不误放大）\n• 三指专属：三指张合无级放大 1.0×~4.0×、三指拖动平移视野\n• 右滑退出控屏时电脑瞬间恢复亮屏；悬浮球仅停靠左右安全区')
             .fontSize(12)
             .lineHeight(20)
             .fontColor('#94A3B8')

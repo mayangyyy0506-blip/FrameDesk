@@ -588,6 +588,7 @@ func (s *session) control(ch *webrtc.DataChannel) error {
 	lastPing := time.Now()
 	releasedForGap := false
 	active := false
+	var checkingEditor atomic.Bool
 	lastShape := ""
 	var lastClipSeq uint32
 	if s.sync.ClipboardSeq != nil {
@@ -639,14 +640,18 @@ func (s *session) control(ch *webrtc.DataChannel) error {
 			continue
 		}
 		var data struct {
-			Type    string
-			Seq     uint64
-			Quality Quality
-			Show    *bool
-			Enabled *bool
-			Width   int
-			Height  int
-			Text    string
+			Type     string
+			IMEProbe uint64
+			X, Y     *float64
+			Down     *bool
+			Button   int
+			Seq      uint64
+			Quality  Quality
+			Show     *bool
+			Enabled  *bool
+			Width    int
+			Height   int
+			Text     string
 		}
 		if json.Unmarshal(b, &data) != nil {
 			return errors.New("控制消息格式错误")
@@ -731,6 +736,26 @@ func (s *session) control(ch *webrtc.DataChannel) error {
 					continue
 				}
 				return err
+			}
+			// Optional button-up metadata keeps legacy desktop peers compatible.
+			// UI Automation may wait on another application. Never block input.
+			if data.Type == "button" && data.IMEProbe > 0 && data.Button == 0 && data.Down != nil && !*data.Down && data.X != nil && data.Y != nil && ch != nil {
+				if probe, ok := s.input.(interface{ EditableAt(float64, float64) bool }); ok && checkingEditor.CompareAndSwap(false, true) {
+					go func(x, y float64, seq uint64) {
+						defer checkingEditor.Store(false)
+						select {
+						case <-s.ctx.Done():
+							return
+						case <-time.After(45 * time.Millisecond):
+						}
+						editable := probe.EditableAt(x, y)
+						if s.ctx.Err() != nil || ch.ReadyState() != webrtc.DataChannelStateOpen {
+							return
+						}
+						response, _ := json.Marshal(map[string]any{"type": "imeTarget", "seq": seq, "editable": editable})
+						_ = ch.SendText(string(response))
+					}(*data.X, *data.Y, data.IMEProbe)
+				}
 			}
 		}
 	}

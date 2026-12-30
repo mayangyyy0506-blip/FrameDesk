@@ -68,3 +68,16 @@ test("a late address can pass an outstanding poll and stale replies are deduplic
   assert.equal(s.trickleHostSince, 2);
   assert.deepEqual(received, ["first", "second"]);
 });
+
+test("phone relay profile is optional, credentials remain scoped to the supplied TURN endpoint", () => {
+  const parse = runInNewContext(html.slice(html.indexOf("function privateRelay("), html.indexOf("function mediaFailure("))+"\nprivateRelay");
+  assert.equal(parse(), null);
+  assert.equal(parse("%zz"), null);
+  const encode = r => encodeURIComponent(JSON.stringify(r));
+  const profile = {urls:"turns:relay.example.org:443?transport=tcp", username:"test", credential:"sample"};
+  assert.equal(parse(encode(profile)).urls, profile.urls);
+  for (const urls of ["https://relay.example.org", "stun:a:443", "turn:a:443,turn:b:3478", "turn:a:443?transport=tcp#other"]) {
+    assert.equal(parse(encode({...profile, urls})), null);
+  }
+  assert.equal(parse(encode({...profile, credential:""})), null);
+});

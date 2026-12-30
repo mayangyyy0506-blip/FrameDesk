@@ -2,6 +2,7 @@ import Foundation
 import Network
 import WebRTC
 import CryptoKit
+import ApplicationServices
 
 struct PendingHostApproval: Identifiable {
     let id = UUID()
@@ -1121,6 +1122,66 @@ final class MacHost: NSObject, ObservableObject {
         }
     }
 
+    // Accessibility calls may block on another app. Keep one bounded lookup
+    // off the control and capture queues. Never fetch the field's contents.
+    private var checkingEditor = false
+    private func probeEditor(_ msg: [String: Any], channel: RTCDataChannel) {
+        guard !checkingEditor, let seq = msg["imeProbe"] as? Int, seq > 0,
+              msg["button"] as? Int == 0, msg["down"] as? Bool == false,
+              let x = msg["x"] as? Double, let y = msg["y"] as? Double,
+              (0...1).contains(x), (0...1).contains(y) else { return }
+        let bounds = CGDisplayBounds(CGMainDisplayID())
+        let point = CGPoint(x: bounds.minX + x * bounds.width, y: bounds.minY + y * bounds.height)
+        checkingEditor = true
+        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.045) { [weak self] in
+            let editable = Self.editableAtPoint(point)
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.checkingEditor = false
+                guard self.dc === channel, self.inputActive else { return }
+                self.sendControl(["type":"imeTarget", "seq":seq, "editable":editable])
+            }
+        }
+    }
+
+    private static func editableAtPoint(_ point: CGPoint) -> Bool {
+        guard AXIsProcessTrusted() else { return false }
+        let system = AXUIElementCreateSystemWide()
+        AXUIElementSetMessagingTimeout(system, 0.10)
+        func attribute(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
+            var value: CFTypeRef?
+            if AXUIElementCopyAttributeValue(element, name as CFString, &value) != .success { return nil }
+            return value
+        }
+        func editor(_ element: AXUIElement) -> Bool {
+            guard attribute(element, "AXEnabled") as? Bool != false,
+                  let role = attribute(element, "AXRole") as? String else { return false }
+            let editable = attribute(element, "AXEditable") as? Bool
+            if editable == false { return false }
+            if editable == true { return true }
+            var writable = DarwinBoolean(false)
+            let known = AXUIElementIsAttributeSettable(element, kAXValueAttribute as CFString, &writable) == .success
+            if ["AXTextArea", "AXTextField", "AXComboBox", "AXSearchField"].contains(role) {
+                return !known || writable.boolValue || attribute(element, "AXSubrole") as? String == "AXSecureTextField"
+            }
+            return false
+        }
+        var hit: AXUIElement?
+        if AXUIElementCopyElementAtPosition(system, Float(point.x), Float(point.y), &hit) == .success, let hit {
+            if editor(hit) { return true }
+        }
+        guard let current = attribute(system, "AXFocusedUIElement"),
+              CFGetTypeID(current) == AXUIElementGetTypeID() else { return false }
+        let focused = current as! AXUIElement
+        guard editor(focused), let origin = attribute(focused, "AXPosition"),
+              let size = attribute(focused, "AXSize"), CFGetTypeID(origin) == AXValueGetTypeID(),
+              CFGetTypeID(size) == AXValueGetTypeID() else { return false }
+        var p = CGPoint.zero, sz = CGSize.zero
+        guard AXValueGetValue(origin as! AXValue, .cgPoint, &p),
+              AXValueGetValue(size as! AXValue, .cgSize, &sz) else { return false }
+        return CGRect(origin: p, size: sz).insetBy(dx: -3, dy: -3).contains(point)
+    }
+
     private func sendControl(_ obj: [String: Any]) {
         guard let dc, dc.readyState == .open,
               let data = try? JSONSerialization.data(withJSONObject: obj) else { return }
@@ -1268,6 +1329,7 @@ extension MacHost: RTCPeerConnectionDelegate, RTCDataChannelDelegate {
                         self.onTestInput?(msg)
                     } else {
                         self.injector.apply(msg)
+                        if type == "button" { self.probeEditor(msg, channel: dataChannel) }
                     }
                 }
             }
