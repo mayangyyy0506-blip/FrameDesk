@@ -168,6 +168,12 @@ func (h *Host) negotiate(ctx context.Context, cancel context.CancelCauseFunc, se
 				"stun:stun.syncthing.net:3478",
 			}},
 		}
+		if req.WANRetry {
+			servers = append(servers, webrtc.ICEServer{URLs: []string{
+				"stun:global.relay.metered.ca:443", "stun:stun.relay.metered.ca:80",
+				"stun:stun.l.google.com:19302",
+			}})
+		}
 		for _, ts := range turnServers {
 			servers = append(servers, webrtc.ICEServer{
 				URLs:       ts.URLs,

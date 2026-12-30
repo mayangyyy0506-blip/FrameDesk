@@ -1,8 +1,8 @@
 1 ICON "FrameDesk.ico"
 1 24 "FrameDesk.manifest"
 1 VERSIONINFO
-FILEVERSION 0,1,0,22
-PRODUCTVERSION 0,1,0,22
+FILEVERSION 0,1,0,23
+PRODUCTVERSION 0,1,0,23
 FILEFLAGSMASK 0x3f
 FILEFLAGS 0x2
 FILEOS 0x40004
@@ -13,11 +13,11 @@ BEGIN
     BLOCK "040904B0"
     BEGIN
       VALUE "FileDescription", "LuXian Remote Desktop\0"
-      VALUE "FileVersion", "0.1.0-alpha.22\0"
+      VALUE "FileVersion", "0.1.0-alpha.23\0"
       VALUE "InternalName", "LuXian\0"
       VALUE "OriginalFilename", "LuXian.exe\0"
       VALUE "ProductName", "LuXian\0"
-      VALUE "ProductVersion", "0.1.0-alpha.22\0"
+      VALUE "ProductVersion", "0.1.0-alpha.23\0"
     END
   END
   BLOCK "VarFileInfo"

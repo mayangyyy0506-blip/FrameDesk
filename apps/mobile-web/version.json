@@ -1,12 +1,12 @@
 {
-  "version": "0.1.0-alpha.22",
-  "versionCode": 10022,
-  "nativeVersionCode": 10022,
-  "bundleUrl": "https://cdn.jsdelivr.net/gh/mayangyyy0506-blip/FrameDesk@v0.1.0-alpha.22/apps/mobile-web/index.html",
+  "version": "0.1.0-alpha.23",
+  "versionCode": 10023,
+  "nativeVersionCode": 10023,
+  "bundleUrl": "https://cdn.jsdelivr.net/gh/mayangyyy0506-blip/FrameDesk@v0.1.0-alpha.23/apps/mobile-web/index.html",
   "fallbackBundleUrls": [
-    "https://fastly.jsdelivr.net/gh/mayangyyy0506-blip/FrameDesk@v0.1.0-alpha.22/apps/mobile-web/index.html",
+    "https://fastly.jsdelivr.net/gh/mayangyyy0506-blip/FrameDesk@v0.1.0-alpha.23/apps/mobile-web/index.html",
     "https://github.com/mayangyyy0506-blip/FrameDesk/releases/latest/download/LuXian-Mobile-OTA.html"
   ],
   "hapUrl": "https://github.com/mayangyyy0506-blip/FrameDesk/releases/latest/download/LuXian-HarmonyOS-unsigned.hap",
-  "notes": "支持键盘上推、双击可识别的输入框唤起输入法。推荐同步更新电脑端。手机独立备用中继需要新版原生 HAP 和有效的 TURN 服务。"
+  "notes": "优化异地 Wi-Fi 下的直连重试、丢包恢复和超时提示。建议同步更新电脑端。"
 }

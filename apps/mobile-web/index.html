@@ -368,7 +368,7 @@ body.posture-folded #orbPanel{padding:12px;border-radius:16px}
       <span id="pwaModeInfo">局域网 WebRTC 硬件解码</span>
     </div>
   </div>
-  <div id="appVersion">v0.1.0-alpha.22</div>
+  <div id="appVersion">v0.1.0-alpha.23</div>
 </div>
 
 <!-- ===== CONNECTING OVERLAY ===== -->
@@ -1403,12 +1403,13 @@ const LuXianMQTT = (() => {
           const ws = this.ws;
           ws.send(packet);
           // QoS 0 can lose either leg. Both hosts cache replies by request ID.
-          if (path === "/challenge" || path === "/pair") {
+          const uploadingICE = path === "/ice" && body?.Candidates?.length > 0;
+          if (path === "/challenge" || path === "/pair" || path === "/relay" || uploadingICE) {
             repeat = setTimeout(() => {
               if (this.pending.has(reqId) && !signal.aborted && ws.readyState === WebSocket.OPEN) {
                 try { ws.send(packet); } catch {}
               }
-            }, path === "/challenge" ? 1400 : 2100);
+            }, uploadingICE || path === "/relay" ? 650 : path === "/challenge" ? 1400 : 2100);
           }
         };
         if (early) this.ensureConnected(signal, send).catch(cancel);
@@ -1439,6 +1440,10 @@ const LuXianMQTT = (() => {
       this.brokers = BROKERS.map((url, idx) => new SingleBroker(url, idx, this.roomId));
       this.closed = false;
     }
+    canReuse(roomId) {
+      return !this.closed && this.roomId === roomId.toLowerCase() &&
+        this.brokers.some(b => b.connected && b.ws?.readyState === WebSocket.OPEN);
+    }
     post(path, body, signal, timeoutMs = 15000) {
       if (this.closed) return Promise.reject(new Error("跨网信令通道已关闭"));
       // Include socket startup in the budget. Stop the slower broker from
@@ -1452,6 +1457,7 @@ const LuXianMQTT = (() => {
       const request = (brokers, fast) => Promise.any(brokers.map(b =>
         b.postWithId(reqId, path, body, rpc.signal, fast)
       )).then(result => ({ result, brokers }));
+      const warm = path === "/challenge" && this.canReuse(this.roomId);
       const primary = this.brokers;
       const flights = [request(primary, this.fast)];
       let rescue, timer;
@@ -1463,7 +1469,7 @@ const LuXianMQTT = (() => {
             if (this.closed || rpc.signal.aborted) return reject(new Error("已取消连接"));
             rescue = BROKERS.map((url, idx) => new SingleBroker(url, idx, this.roomId));
             resolve(request(rescue, false));
-          }, 2400);
+          }, warm ? 450 : 2400);
           rpc.signal.addEventListener("abort", () => reject(new Error("已取消连接")), { once: true });
         }));
       }
@@ -1622,12 +1628,19 @@ async function runHandshakeWithRetry(s, isSilentReconnect) {
       s.preferWAN = s.routeMode === "lan" && !!s.sessionId && !!deriveRoomId(s.target);
       s.retryWAN = s.routeMode?.startsWith("wan-") && !!s.sessionId;
       s.retryRelay = s.retryWAN && !!s.peerState?.hasLocalRelay;
-      if (s.retryWAN) sendImmediateBye(s);
+      if (s.retryWAN) {
+        s.failedSession = s.sessionId;
+        sendImmediateBye(s);
+      }
       s.peerState = null;
       s.byeSent = false;
       s.ctrl.abort();
-      s.mqtt?.close();
-      s.mqtt = null;
+      // Keep a verified signaling socket if only media failed. Each attempt
+      // still gets its own challenge, nonce, request IDs and peer connection.
+      if (!s.retryWAN || !s.mqtt?.canReuse(deriveRoomId(s.target) || "")) {
+        s.mqtt?.close();
+        s.mqtt = null;
+      }
       clearInterval(s.trickleTimer);
       clearTimeout(s.discTimer);
       s.discTimer = null;
@@ -1668,7 +1681,12 @@ const DEFAULT_WAN_STUN = [{
 // Try a different STUN port only after an answered WAN session stalls.
 // Discovery only, no video or input is routed through STUN.
 function discoveryServers(retryWAN) {
-  return retryWAN ? [{ urls: ["stun:stun.l.google.com:19302"] }, ...DEFAULT_WAN_STUN] : DEFAULT_WAN_STUN;
+  if (!retryWAN) return DEFAULT_WAN_STUN;
+  return [
+    { urls: ["stun:stun.l.google.com:19302"] },
+    ...DEFAULT_WAN_STUN,
+    { urls: ["stun:global.relay.metered.ca:443", "stun:stun.relay.metered.ca:80"] }
+  ];
 }
 
 // Only retry with relay-only ICE after a verified peer answered *and* a
@@ -1699,10 +1717,58 @@ function privateRelay(encoded = /*PRIVATE_TURN*/"") {
   } catch { return null; }
 }
 
+// Only the paired phone can redeem a failed WAN attempt. Web Crypto keys
+// are per request, and neither the credential nor key enters the device store.
+async function pairedRelay(s, ch) {
+  if (!s.retryWAN || !s.target.isWAN || !s.target.trusted || !s.failedSession ||
+      ch.PrivateRelay !== true || !globalThis.crypto?.subtle || s.ctrl.signal.aborted) return null;
+  const signal = s.ctrl.signal;
+  try {
+    const { fromHex, toHex, sign, verify, enc } = LuXianCrypto;
+    const host = s.target.pubKey.toLowerCase();
+    const nonce = ch.Nonce;
+    if (ch.DevicePub.toLowerCase() !== host || !/^[a-f0-9]{64}$/.test(nonce) ||
+        !/^[a-f0-9]{32}$/.test(s.failedSession)) return null;
+    const subtle = crypto.subtle;
+    const curve = { name: "ECDH", namedCurve: "P-256" };
+    const keys = await subtle.generateKey(curve, false, ["deriveBits"]);
+    const pub = toHex(new Uint8Array(await subtle.exportKey("raw", keys.publicKey)));
+    const context = ["luxian-relay-v1", host, store.pubHex, nonce, s.failedSession, pub].join("|");
+    const info = enc.encode(context);
+    if (signal.aborted) return null;
+    const r = await transportPost(s, "/relay", {
+      DevicePub: store.pubHex, Nonce: nonce, SessionID: s.failedSession, Key: pub,
+      Signature: toHex(sign(fromHex(store.seedHex), info))
+    }, 2400);
+    if (signal.aborted || r.status !== 200) return null;
+    const { Key, Box, Signature } = r.data;
+    if (!/^[a-f0-9]{130}$/.test(Key) || !/^[a-f0-9]{58,8192}$/.test(Box) ||
+        !/^[a-f0-9]{128}$/.test(Signature)) return null;
+    const signed = enc.encode(["luxian-relay-reply-v1", context, Key, Box].join("|"));
+    if (!verify(fromHex(host), signed, fromHex(Signature))) return null;
+    const remote = await subtle.importKey("raw", fromHex(Key), curve, false, []);
+    const bits = await subtle.deriveBits({ name:"ECDH", public:remote }, keys.privateKey, 256);
+    const material = await subtle.importKey("raw", bits, "HKDF", false, ["deriveKey"]);
+    const key = await subtle.deriveKey({name:"HKDF", hash:"SHA-256", salt:fromHex(nonce), info},
+      material, {name:"AES-GCM", length:256}, false, ["decrypt"]);
+    const bytes = fromHex(Box);
+    const data = await subtle.decrypt({name:"AES-GCM", iv:bytes.slice(0,12), additionalData:info},
+      key, bytes.slice(12));
+    if (signal.aborted) return null;
+    return privateRelay(encodeURIComponent(new TextDecoder().decode(data)));
+  } catch { return null; }
+}
+
+function hasPublicCandidate(sdp) {
+  return /(?:^|\n)(?:a=)?candidate:[^\r\n]*? (?:typ (?:srflx|relay)|[23][a-f0-9]{3}:[a-f0-9:]+ \d+ typ host)\b/i.test(sdp);
+}
+
 function mediaFailure(s) {
+  if (["connected", "completed"].includes(s.pc?.iceConnectionState)) return "网络已连通，控制通道打开超时。请重试。";
   if (s.relaySelected) return "已取得中继地址，但电脑画面未连通。请检查两端网络和中继可用区域。";
-  if (s.relayAttempted) return "中继未返回可用地址，请检查 TURN 凭据、额度和网络是否允许该服务。";
+  if (s.relayAttempted && !s.peerState?.hasLocalRelay) return "中继未返回可用地址，请检查 TURN 凭据、额度和网络是否允许该服务。";
   if (s.peerState?.hasLocalRelay) return "电脑已应答，直连与中继均未连通。";
+  if (s.peerState?.hasLocalSrflx && !s.peerState.hasRemotePublic) return "电脑已应答，但没有收到电脑的公网地址。请检查电脑网络。";
   if (s.target.isWAN && !s.peerState?.hasLocalSrflx) return "电脑已应答，手机未取得公网映射地址。请在手机首页配置可用的 TURN 中继，或切换网络。";
   return "电脑已应答，跨网直连失败。请检查备用中继或切换网络。";
 }
@@ -1871,7 +1937,10 @@ async function runSingleHandshake(s) {
       if (canTryLAN && !s.preferWAN) await new Promise(resolve => setTimeout(resolve, 120));
       if (probes.signal.aborted) throw new Error("已取消连接");
       prewarmPromise = buildPeerOffer(s, discoveryServers(s.retryWAN), true, false).catch(() => null);
-      s.mqtt = new LuXianMQTT.Client(roomId, s.attempt === 1);
+      if (!s.mqtt?.canReuse(roomId)) {
+        s.mqtt?.close();
+        s.mqtt = new LuXianMQTT.Client(roomId, s.attempt === 1);
+      }
       const budget = s.attempt === 1 ? 6900 : 8200;
       const wan = [check(s.mqtt.post("/challenge", {}, probes.signal, budget), "wan-mqtt", "")];
       if (s.target.relayUrl) {
@@ -1935,10 +2004,21 @@ async function runSingleHandshake(s) {
   }
 
   const personal = s.target.isWAN && s.retryWAN ? privateRelay() : null;
-  const backup = s.target.isWAN && (s.retryRelay || s.retryWAN && hasTurn)
+  const paired = !personal && !hasTurn && s.retryWAN ? await pairedRelay(s, ch) : null;
+  if (signal.aborted) { cleanupPrewarm(); return; }
+  if (paired) {
+    // Keep direct ICE candidates eligible if the relay is slow or exhausted.
+    // Both peers start TURN concurrently and exchange late addresses via /ice.
+    iceServers.push(paired);
+    hasTurn = true;
+    s.quality = nativeScreenQuality(30, false, true);
+    s.quality.Kbps = 1800;
+  }
+  const backup = !paired && s.target.isWAN && (s.retryRelay || s.retryWAN && hasTurn)
     ? retryRelayServers(iceServers) : [];
   if (personal) backup.unshift(personal);
-  s.relayAttempted = backup.length > 0;
+  s.pairedFallback = !!paired;
+  s.relayAttempted = !!paired || backup.length > 0;
   s.relaySelected = false;
   let relayOnly = backup.length > 0;
   let peerState = null;
@@ -2027,17 +2107,20 @@ async function runSingleHandshake(s) {
     if (upload) uploading = true; else polling = true;
     const since = s.trickleHostSince;
     const toSend = s.pendingLocalCands.splice(0, 32);
+    let delivered = false;
     try {
       const r = await transportPost(s, "/ice", {
         SessionID: s.sessionId,
         DevicePub: store.pubHex,
         Since: since,
         Candidates: toSend
-      }, s.attempt === 1 ? 3000 : 4500);
+      }, upload ? 1800 : s.attempt === 1 ? 3000 : 4500);
       if (signal.aborted || s.ended || s !== session || s.live) return;
       if (r && r.status === 200 && r.data && Array.isArray(r.data.Candidates)) {
+        delivered = true;
         for (const c of r.data.Candidates.slice(Math.max(0, s.trickleHostSince - since))) {
           if (c && c.candidate) {
+            if (s.peerState && hasPublicCandidate(c.candidate)) s.peerState.hasRemotePublic = true;
             pc.addIceCandidate({
               candidate: c.candidate,
               sdpMid: c.sdpMid || "0",
@@ -2052,6 +2135,7 @@ async function runSingleHandshake(s) {
       if (!signal.aborted && !s.ended && !s.live) s.pendingLocalCands.unshift(...toSend);
     } finally {
       if (upload) uploading = false; else polling = false;
+      if (upload && delivered && s.pendingLocalCands.length) flushTrickleICE();
     }
   };
   peerState.onLateCand = () => {
@@ -2063,7 +2147,9 @@ async function runSingleHandshake(s) {
     (s.target.isWAN && peerState.hasLocalSrflx && (!hasTurn || peerState.hasLocalRelay) && (performance.now() - peerState.gatherStartedAt) >= 260);
   if (!alreadyReady) {
     const elapsed = performance.now() - peerState.gatherStartedAt;
-    const gatherBudget = s.attempt === 1 ? 380 : (hasTurn || s.retryWAN ? 2200 : 1200);
+    // An answered WAN session supports /ice. Send the retry promptly and
+    // trickle slow STUN answers instead of waiting for every server to time out.
+    const gatherBudget = s.attempt === 1 ? 380 : paired ? 650 : (hasTurn ? 2200 : s.retryWAN ? 720 : 1200);
     const remainingMax = Math.max(0, (s.target.isWAN ? gatherBudget : 700) - elapsed);
     await new Promise(resolve => {
       let settled = false;
@@ -2105,6 +2191,8 @@ async function runSingleHandshake(s) {
 
   const reqBody = {
     Version: 2,
+    ...(s.retryWAN && s.target.isWAN ? { WANRetry: true } : {}),
+    ...(paired ? { UsePrivateRelay: true } : {}),
     Mode: s.target.trusted ? "trusted" : "invite",
     Nonce: ch.Nonce,
     SDP: localSDP,
@@ -2160,6 +2248,7 @@ async function runSingleHandshake(s) {
 
   document.getElementById("connSub").textContent = "步骤 3/3：电脑已应答，正在连接画面…";
   s.sessionId = ans.SessionID || "";
+  peerState.hasRemotePublic = hasPublicCandidate(ans.SDP);
   await pc.setRemoteDescription({ type: "answer", sdp: ans.SDP });
 
   if (signal.aborted || s.live) return;
@@ -2184,7 +2273,7 @@ async function runSingleHandshake(s) {
     // If the phone has a private relay, shorten only a stalled WAN check.
     // Never interrupt an established ICE path waiting for the data channel.
     let fallbackTimer;
-    if (s.target.isWAN && s.attempt === 1 && !s.inviteSent && privateRelay()) {
+    if (s.target.isWAN && s.attempt === 1 && !s.inviteSent && (privateRelay() || ch.PrivateRelay === true)) {
       fallbackTimer = setTimeout(() => {
         if (!signal.aborted && !s.live && !s.ended && s === session && pc.iceConnectionState === "checking" &&
             !peerState.hasLocalSrflx && !peerState.hasLocalRelay) done(new Error("直连未取得公网地址，切换备用线路"));
@@ -2201,9 +2290,17 @@ async function runSingleHandshake(s) {
     signal.addEventListener("abort", cancel, { once: true });
     failOpening = s.openFailed = done;
     s.opened = () => done();
-    s.iceOpenTimer = setTimeout(() => done(new Error(s.target.isWAN
+    const timeout = () => done(new Error(s.target.isWAN
       ? mediaFailure(s)
-      : "局域网视频通道超时，请检查电脑防火墙")), deadline);
+      : "局域网视频通道超时，请检查电脑防火墙"));
+    s.iceOpenTimer = setTimeout(() => {
+      // A late successful ICE check can coincide with the timeout. Allow
+      // DTLS/SCTP to finish once, still bounded by the overall connect limit.
+      if (s.target.isWAN && s.attempt === 1 && !s.inviteSent &&
+          ["connected", "completed"].includes(pc.iceConnectionState)) {
+        s.iceOpenTimer = setTimeout(timeout, 2200);
+      } else timeout();
+    }, deadline);
     if (pc.iceConnectionState === "failed" || dc.readyState === "closed") done(new Error("网络通道建立失败"));
   });
 }
@@ -2339,7 +2436,7 @@ function enterLive(s) {
   const ovBtn = document.getElementById("videoWaitRetry");
   if (ov && !firstFrameReady(s, rv)) {
     ovMsg.textContent = "正在接收电脑首帧画面…";
-    ovSub.textContent = s.target.isWAN ? "5G / 跨网直连通道已就绪" : "局域网高清通道已就绪";
+    ovSub.textContent = s.target.isWAN ? (s.relaySelected ? "备用中继通道已就绪" : "跨网通道已就绪") : "局域网高清通道已就绪";
     ovBtn.classList.add("hidden");
     ov.classList.remove("hidden");
   }
@@ -2410,7 +2507,12 @@ function enterLive(s) {
     if (s !== session || s.ended || !s.pc) return;
     try {
       const stats = await s.pc.getStats();
+      if (s !== session || s.ended) return;
       if (s.target.isWAN) s.mediaPath = mediaPath(stats);
+      if (s.pairedFallback && !s.relayNotified && s.mediaPath?.startsWith("中继")) {
+        s.relayNotified = true;
+        showToast("已切换至备用中继，正在使用中继流量");
+      }
       stats.forEach(r => {
         if (r.type === "inbound-rtp" && r.kind === "video") {
           const now = performance.now();

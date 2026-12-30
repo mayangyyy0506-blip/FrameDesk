@@ -7,7 +7,7 @@ dir="$FRAMEDESK_FIXTURE"
 trap 'rm -rf "$dir"' EXIT
 rtc="$PWD/.build/deps/WebRTC.xcframework/macos-x86_64_arm64"
 sed '/^func decode/,$d' tools/mac-media-probe.swift > "$dir/Source.swift"
-swiftc -swift-version 5 -target arm64-apple-macosx14.0 -F "$rtc" -framework WebRTC -Xlinker -rpath -Xlinker "$rtc" apps/mac-client/{TrustStore,Pairing,RemoteInput,VideoPlane,MacInputInjector,MacDisplayManager,MacCapture,WanRelay,MacHost,Session,Brand,Model,FloatingOrb,Home,Workspace}.swift "$dir/Source.swift" tests/mac/main.swift -o "$dir/client"
+swiftc -swift-version 5 -target arm64-apple-macosx14.0 -F "$rtc" -framework WebRTC -Xlinker -rpath -Xlinker "$rtc" apps/mac-client/{TrustStore,PrivateRelay,Pairing,RemoteInput,VideoPlane,MacInputInjector,MacDisplayManager,MacCapture,WanRelay,MacHost,Session,Brand,Model,FloatingOrb,Home,Workspace}.swift "$dir/Source.swift" tests/mac/main.swift -o "$dir/client"
 "$dir/client" "$dir" prepare
 for mode in live wrong deny watch timeout switch trust; do
 echo "Native test $mode"

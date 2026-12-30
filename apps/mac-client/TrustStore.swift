@@ -143,6 +143,11 @@ final class TrustStore: ObservableObject {
         if devices.count != before { save() }
     }
 
+    func signRelayReply(context: String, key: String, box: String) throws -> String {
+        let reply = "luxian-relay-reply-v1|\(context)|\(key)|\(box)"
+        return Self.hexEncode(try privateKey.signature(for: Data(reply.utf8)))
+    }
+
     func signHostChallenge(nonce: String, certHash: String) -> String {
         let payload = "framedesk-host-v2|\(nonce.lowercased())|\(certHash.lowercased())"
         guard let sig = try? privateKey.signature(for: Data(payload.utf8)) else { return "" }

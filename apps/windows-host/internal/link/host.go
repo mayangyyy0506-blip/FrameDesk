@@ -61,6 +61,7 @@ type offer struct {
 	ScreenHeight int
 	Privacy      *bool
 	HideCursor   bool
+	WANRetry     bool
 }
 
 type answer struct {

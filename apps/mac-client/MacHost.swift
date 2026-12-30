@@ -29,6 +29,8 @@ private struct IncomingOffer: Decodable {
     let ScreenHeight: Int?
     let Privacy: Bool?
     let HideCursor: Bool?
+    let WANRetry: Bool?
+    let UsePrivateRelay: Bool?
 }
 
 /// Only collapse absolute phone positions still waiting for the main thread.
@@ -114,6 +116,12 @@ final class MacHost: NSObject, ObservableObject {
     private var certHash = ""
     private var inviteUntil = Date.distantPast
     private var nonces: [String: Date] = [:]
+    // netQueue owns the one-use nonce bindings. Main owns failed WAN attempts.
+    private var relayGrants: [String: String] = [:]
+    private var pendingWAN: (peer: String, session: String, expires: Date)?
+    private var privateRelay: PrivateRelay?
+    private var relayLookupStarted = false
+    private var meteredSession = false
 
     private let factory = RTCPeerConnectionFactory(
         encoderFactory: RTCVideoEncoderFactoryH264(),
@@ -250,6 +258,16 @@ final class MacHost: NSObject, ObservableObject {
         guard !headlessTestMode else {
             DispatchQueue.main.async { self.relayStatus = "" }
             return
+        }
+        // A locked keychain or a system consent sheet must never block
+        // challenge handling, the listener or the direct connection.
+        if !relayLookupStarted {
+            relayLookupStarted = true
+            DispatchQueue.global(qos: .utility).async { [weak self] in
+                guard let self else { return }
+                let profile = PrivateRelay.read()
+                self.netQueue.async { self.privateRelay = profile }
+            }
         }
         // Always start built-in zero-config WSS MQTT auto-relay so 5G / remote Wi-Fi works out of the box!
         let mqtt = MQTTSignalingRelay(
@@ -477,6 +495,7 @@ final class MacHost: NSObject, ObservableObject {
         self.displayManager.restore()
         self.injector.releaseAll()
         if userStopped {
+            self.pendingWAN = nil
             self.sendControl(["type": "bye", "reason": "peer_stopped"])
         }
         self.disconnectGraceWork?.cancel()
@@ -625,6 +644,7 @@ final class MacHost: NSObject, ObservableObject {
         let nonce = TrustStore.hexEncode(bytes)
         let now = Date()
         nonces = nonces.filter { $0.value > now }
+        relayGrants = relayGrants.filter { nonces[$0.key] != nil }
         nonces[nonce] = now.addingTimeInterval(30)
         return nonce
     }
@@ -737,6 +757,36 @@ final class MacHost: NSObject, ObservableObject {
             }
             return
         }
+        if path == "/relay" {
+            guard isWAN, body.count < 2048, let profile = privateRelay,
+                  let req = try? JSONDecoder().decode(PrivateRelay.Request.self, from: body),
+                  let expiry = nonces[req.Nonce], expiry > Date(), relayGrants[req.Nonce] == nil,
+                  req.DevicePub.utf8.count == 64, !req.SessionID.isEmpty else {
+                reply(403, jsonErrorData("relay_unavailable"))
+                return
+            }
+            DispatchQueue.main.async {
+                guard self.allowIncoming, let pending = self.pendingWAN,
+                      pending.peer == req.DevicePub, pending.session == req.SessionID,
+                      self.pc == nil || (self.activeSessionID == pending.session && self.dc == nil &&
+                          CACurrentMediaTime() - self.handshakeStartedAt >= 3),
+                      pending.expires > Date(), self.store.device(pubKey: req.DevicePub) != nil,
+                      let sealed = try? req.seal(profile, host: self.store) else {
+                    reply(403, self.jsonErrorData("relay_unavailable"))
+                    return
+                }
+                self.pendingWAN = nil
+                self.netQueue.async {
+                    guard self.nonces[req.Nonce] == expiry else {
+                        reply(403, self.jsonErrorData("relay_unavailable"))
+                        return
+                    }
+                    self.relayGrants[req.Nonce] = req.DevicePub
+                    reply(200, sealed)
+                }
+            }
+            return
+        }
         if path == "/challenge" {
             let nonce = issueNonce()
             let turnServers = resolveTurnServerDicts()
@@ -749,6 +799,7 @@ final class MacHost: NSObject, ObservableObject {
                 "CertHash": certHash,
                 "RoomID": relayRoomID
             ]
+            if isWAN && privateRelay != nil { resp["PrivateRelay"] = true }
             if !relayURL.isEmpty { resp["RelayURL"] = relayURL }
             if !turnServers.isEmpty {
                 resp["IceServers"] = turnServers
@@ -781,7 +832,11 @@ final class MacHost: NSObject, ObservableObject {
             reply(403, jsonErrorData("bad_signature"))
             return
         }
-        let resolvedTurnServers = isWAN ? resolveTurnServerDicts() : []
+        let grantedPeer = relayGrants.removeValue(forKey: offer.Nonce)
+        let usePrivate = isWAN && offer.Mode == "trusted" && grantedPeer == offer.DevicePub &&
+            offer.WANRetry == true && offer.UsePrivateRelay == true
+        let resolvedTurnServers = usePrivate ? (privateRelay.map { [$0.server] } ?? []) :
+            (isWAN ? resolveTurnServerDicts() : [])
         DispatchQueue.main.async {
             guard self.allowIncoming else {
                 reply(403, self.jsonErrorData("disabled"))
@@ -808,7 +863,7 @@ final class MacHost: NSObject, ObservableObject {
             let peerName = offer.DeviceName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? ip : offer.DeviceName
             if let trusted = trustedPeer {
                 self.store.touch(pubKey: offer.DevicePub, name: peerName, endpoint: isWAN ? trusted.endpoint : ip)
-                self.negotiateWebRTC(reply: reply, offer: offer, peerLabel: "已信任 · \(peerName)", allowInput: true, allowAudio: offer.Audio, mutualGranted: trusted.mutual, isWAN: isWAN, extraTurnServers: resolvedTurnServers)
+                self.negotiateWebRTC(reply: reply, offer: offer, peerLabel: "已信任 · \(peerName)", allowInput: true, allowAudio: offer.Audio, mutualGranted: trusted.mutual, isWAN: isWAN, extraTurnServers: resolvedTurnServers, metered: usePrivate)
                 return
             }
             if offer.Mode == "trusted" {
@@ -870,7 +925,7 @@ final class MacHost: NSObject, ObservableObject {
         let params = sender.parameters
         guard !params.encodings.isEmpty else { return }
         params.degradationPreference = NSNumber(value: RTCDegradationPreference.maintainResolution.rawValue)
-        let maxBps = max(quality.Kbps, 8000) * 1000
+        let maxBps = meteredSession ? 1_800_000 : max(quality.Kbps, 8000) * 1000
         for enc in params.encodings {
             enc.isActive = true
             enc.maxBitrateBps = NSNumber(value: maxBps)
@@ -883,7 +938,7 @@ final class MacHost: NSObject, ObservableObject {
 
     private func negotiateWebRTC(reply: @escaping (Int, Data) -> Void, offer: IncomingOffer, peerLabel: String,
                                  allowInput: Bool, allowAudio: Bool, mutualGranted: Bool, isWAN: Bool,
-                                 extraTurnServers: [[String: Any]] = []) {
+                                 extraTurnServers: [[String: Any]] = [], metered: Bool = false) {
         // Tell the phone why video cannot start before opening the control channel.
         if !headlessTestMode && offer.HideCursor == true && !MacPermissions.hasScreenRecording {
             let note = "Mac 无法录制屏幕，请先退出并重新打开璐线。若仍失败，请检查系统设置中的屏幕录制权限。"
@@ -903,6 +958,12 @@ final class MacHost: NSObject, ObservableObject {
                     "stun:stun.syncthing.net:3478"
                 ])
             ]
+            if offer.WANRetry == true {
+                servers.append(RTCIceServer(urlStrings: [
+                    "stun:global.relay.metered.ca:443", "stun:stun.relay.metered.ca:80",
+                    "stun:stun.l.google.com:19302"
+                ]))
+            }
             for entry in extraTurnServers {
                 if let urls = entry["urls"] as? [String], !urls.isEmpty {
                     let usr = entry["username"] as? String
@@ -924,6 +985,7 @@ final class MacHost: NSObject, ObservableObject {
             return
         }
         self.pc = peer
+        self.meteredSession = metered
         self.activeQuality = offer.Quality
         self.allowInput = allowInput
         self.inputActive = false
@@ -1002,10 +1064,10 @@ final class MacHost: NSObject, ObservableObject {
                                     self.stopActiveSession("本地媒体配置失败：\(err.localizedDescription)")
                                     return
                                 }
-                                let maxBps = max(offer.Quality.Kbps, 10000) * 1000
+                                let maxBps = metered ? 1_800_000 : max(offer.Quality.Kbps, 10000) * 1000
                                 peer.setBweMinBitrateBps(
-                                    NSNumber(value: isWAN ? 1_000_000 : 2_000_000),
-                                    currentBitrateBps: NSNumber(value: isWAN ? 6_000_000 : 12_000_000),
+                                    NSNumber(value: metered ? 250_000 : isWAN ? 1_000_000 : 2_000_000),
+                                    currentBitrateBps: NSNumber(value: metered ? 850_000 : isWAN ? 6_000_000 : 12_000_000),
                                     maxBitrateBps: NSNumber(value: maxBps)
                                 )
                                 if let sender = self.videoSender {
@@ -1052,6 +1114,10 @@ final class MacHost: NSObject, ObservableObject {
                 reply(422, jsonErrorData("negotiate"))
                 stopActiveSession("收集网络地址超时")
                 return
+            }
+            if isWAN && !activePeerPub.isEmpty && !meteredSession && dc == nil &&
+                store.device(pubKey: activePeerPub) != nil {
+                pendingWAN = (activePeerPub, activeSessionID, Date().addingTimeInterval(25))
             }
             let replyObj: [String: Any] = [
                 "SDP": sdp,
@@ -1240,6 +1306,7 @@ extension MacHost: RTCPeerConnectionDelegate, RTCDataChannelDelegate {
     func peerConnection(_ peerConnection: RTCPeerConnection, didOpen dataChannel: RTCDataChannel) {
         DispatchQueue.main.async {
             guard self.pc === peerConnection, dataChannel.label == "framedesk.v1" else { return }
+            self.pendingWAN = nil
             self.dc = dataChannel
             dataChannel.delegate = self
             self.lastPing = CACurrentMediaTime()

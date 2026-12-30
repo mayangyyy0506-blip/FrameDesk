@@ -433,9 +433,9 @@ private struct ConnectionForm: View {
                 }
             }
             Divider()
-            DisclosureGroup("高级网络设置（可选免费 TURN 443 兜底 / 自定义中继，默认无需配置）") {
+            DisclosureGroup("高级网络设置（共享 TURN / 自定义中继）") {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("免费 443 兜底推荐：去 Metered.ca 或 Turnix.io 邮箱免费注册（免绑信用卡），将 API 链接或 turns: 地址粘贴到下方「TURN 地址」即可，手机端零配置自动下发。")
+                    Text("下方是旧版共享配置，连接验证前就会返回中继信息，请勿填写私密凭据。已配置钥匙串备用中继的设备无需填写。")
                         .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     HStack(spacing: 8) {
                         TextField("TURN 地址或 Metered API URL（如 https://xxx.metered.live/api/v1/turn/credentials?apiKey=... 或 turns:host:443）", text: $model.options.turnURL)

@@ -71,3 +71,30 @@ test("a fresh subscription recovers two silent sockets without a second pair", a
   assert.equal(sockets.length, 4);
   client.close();
 });
+
+test("lost late ICE upload is resent with the same ID before the retry deadline", async () => {
+  const { client, sockets } = fixture(false, true);
+  try {
+    const result = await client.post("/ice", {Candidates:[{candidate:"new"}]}, new AbortController().signal, 1800);
+    assert.equal(result.status, 200);
+    for (const s of sockets) {
+      assert.equal(s.sent.length, 4);
+      assert.deepEqual(s.sent[2], s.sent[3]);
+    }
+  } finally { client.close(); }
+});
+
+test("an answered session can reuse its broker only for the same computer", async () => {
+  const { client, sockets } = fixture(true, false, 0);
+  const ctrl = new AbortController();
+  assert.equal(client.canReuse("test-room"),false);
+  await client.post("/challenge", {}, ctrl.signal, 4000);
+  ctrl.abort();
+  assert.equal(client.canReuse("TEST-room"),true);
+  assert.equal(client.canReuse("other"),false);
+  await client.post("/challenge", {}, new AbortController().signal, 4000);
+  assert.equal(sockets.length,2);
+  assert.ok(sockets.every(ws => ws.sent.filter(b => b[0]===16).length === 1));
+  client.close();
+  assert.equal(client.canReuse("test-room"),false);
+});
