@@ -139,9 +139,9 @@ struct Encoder {
             type->SetUINT32(MF_MT_VIDEO_PRIMARIES, MFVideoPrimaries_BT709);
             return type;
         };
-        // Prefer High -> Main -> Base H.264 profile (CABAC gives dramatically sharper desktop text).
+        // Prefer Baseline, matching the negotiated 42e01f profile and mobile decoders.
         HRESULT outHR = E_FAIL;
-        for (UINT32 prof : {UINT32(eAVEncH264VProfile_High), UINT32(eAVEncH264VProfile_Main), UINT32(eAVEncH264VProfile_Base)}) {
+        for (UINT32 prof : {UINT32(eAVEncH264VProfile_Base), UINT32(eAVEncH264VProfile_Main), UINT32(eAVEncH264VProfile_High)}) {
             auto out = format(MFVideoFormat_H264);
             out->SetUINT32(MF_MT_AVG_BITRATE, UINT32(kbps) * 1000);
             out->SetUINT32(MF_MT_MPEG2_PROFILE, prof);
@@ -258,6 +258,18 @@ struct Video {
     Clock::time_point next{}, submitted{}, produced{};
     char info[160]{}, error[192]{};
 
+    void useSoftware(int maxWidth, int maxHeight) {
+        encoder.reset();
+        capture = Capture{};
+        capture.software = std::make_unique<SoftwareCapture>();
+        capture.software->open(maxWidth, maxHeight);
+        capture.width = capture.software->width;
+        capture.height = capture.software->height;
+        fps = std::min(fps, 30);
+        kbps = std::min(kbps, 6000);
+        if (!choose(false)) throw Failure(error[0] ? error : "No software H.264 encoder");
+    }
+
     bool choose(bool hardware) {
         Candidates list;
         try { list.enumerate(hardware); }
@@ -267,8 +279,8 @@ struct Video {
                 auto candidate = std::make_unique<Encoder>();
                 candidate->setup(list.items[i], capture, fps, kbps, hardware);
                 encoder = std::move(candidate);
-                std::snprintf(info, sizeof(info), "%ux%u / %d fps / DXGI / H.264 %s",
-                              capture.width, capture.height, fps, hardware?"HW MFT":"SW MFT");
+                std::snprintf(info, sizeof(info), "%ux%u / %d fps / %s / H.264 %s",
+                              capture.width, capture.height, fps, capture.software ? "GDI" : "DXGI", hardware?"HW MFT":"SW MFT");
                 next = produced = Clock::now();
                 submitted = {};
                 force = true;
@@ -278,23 +290,24 @@ struct Video {
         return false;
     }
 
+    bool delivered = false;
     int read(BYTE *dst, int capacity, bool key, bool drawCursor) {
         force |= key;
         auto &enc = *encoder;
         enc.poll();
         if (enc.outputs || enc.syncPending) {
             int n=enc.take(dst,capacity);
-            if (n) { produced=Clock::now(); return n; }
+            if (n) { delivered=true; produced=Clock::now(); return n; }
         }
         auto now = Clock::now();
-        if (now-produced > 4s) throw Failure("Encoder produced no frames for 4 seconds");
+        if (now-produced > (delivered ? 4s : 1800ms)) throw Failure("Encoder produced no frames");
         if (now < next || (enc.events && enc.inputs==0)) {
             auto wait = (now < next) ? std::min<long long>(2, std::chrono::duration_cast<std::chrono::milliseconds>(next - now).count()) : 1LL;
             std::this_thread::sleep_for(std::chrono::milliseconds(std::max<long long>(1, wait)));
             return 0;
         }
         // Event-driven DXGI wait (up to 4ms) wakes immediately on desktop/game frame arrival with zero 15ms jitter.
-        if (!capture.update(force || now-submitted >= 200ms, drawCursor, force ? 0 : 4)) {
+        if (!capture.update(force || now-submitted >= 200ms, drawCursor, force && capture.hasImage ? 0 : 4)) {
             return 0;
         }
         enc.feed(capture,force,now);
@@ -304,7 +317,7 @@ struct Video {
         next = std::max(next+period,now+period/4);
         enc.poll();
         int n=enc.take(dst,capacity);
-        if (n) produced=Clock::now();
+        if (n) { delivered=true; produced=Clock::now(); }
         return n;
     }
 };
@@ -317,9 +330,14 @@ extern "C" void *video_open(int maxWidth, int maxHeight, int fps, int kbps, char
             throw stream::Failure("Invalid capture settings");
         auto v=std::make_unique<stream::Video>();
         v->fps=fps; v->kbps=kbps;
-        v->capture.initialize(maxWidth,maxHeight,fps);
-        if (!v->choose(true) && !v->choose(false))
-            throw stream::Failure(v->error[0] ? v->error : "No H.264 media encoder available");
+        try {
+            v->capture.initialize(maxWidth,maxHeight,fps);
+            if (!v->choose(true) && !v->choose(false))
+                v->useSoftware(maxWidth, maxHeight);
+        } catch (const stream::Failure &e) {
+            if (v->capture.software || std::strstr(e.message, "0x80070005")) throw;
+            v->useSoftware(maxWidth, maxHeight);
+        }
         return v.release();
     } catch (const stream::Failure &e) { stream::report(error,cap,e.message); }
     catch (...) { stream::report(error,cap,"Video initialization failed"); }
@@ -331,10 +349,14 @@ extern "C" int video_read(void *handle, unsigned char *dst, int capacity, int ke
     if (!v || !dst || capacity<=0) return -1;
     try {
         try { return v->read(dst,capacity,key!=0,drawCursor!=0); }
-        catch (const stream::Failure &) {
-            if (!v->encoder->gpu) throw;
-            v->encoder.reset();
-            if (!v->choose(false)) throw;
+        catch (const stream::Failure &e) {
+            if (v->capture.software || std::strstr(e.message, "0x80070005")) throw;
+            if (v->encoder->gpu) {
+                v->encoder.reset();
+                if (v->choose(false)) return 0;
+            }
+            if (v->delivered) throw;
+            v->useSoftware(v->capture.width, v->capture.height);
             return 0;
         }
     } catch (const stream::Failure &e) { stream::report(v->error,sizeof(v->error),e.message); }

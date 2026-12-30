@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"net"
 	"net/http"
 	"net/netip"
 	"strconv"
@@ -159,6 +160,7 @@ type SessionCallbacks struct {
 	OnDigits      func(digits string)
 	OnLive        func(peerName string, canControl bool)
 	OnFrame       func(annexB []byte)
+	PresentFrame  func(annexB []byte) (bool, error)
 	OnAudioOpus   func(opus []byte)
 	OnAudioPCM    func(pcm []byte)
 	OnCursorShape func(shape string)
@@ -188,6 +190,8 @@ type Session struct {
 	mediaInfo     string
 	controlling   atomic.Bool
 	liveFired     atomic.Bool
+	channelOpen   atomic.Bool
+	lastFrame     atomic.Int64
 	ended         atomic.Bool
 	userClosed    atomic.Bool
 	peerStopped   atomic.Bool
@@ -488,6 +492,8 @@ func (s *Session) run() {
 
 	dc.OnOpen(func() {
 		s.lastPong.Store(time.Now().UnixNano())
+		s.channelOpen.Store(true)
+		s.RequestKeyframe()
 		s.maybeGoLive()
 	})
 	dc.OnClose(func() {
@@ -658,6 +664,8 @@ func (s *Session) run() {
 	}
 
 	// Heartbeat loop (15s tolerance for smooth Virtual Desktop / Space residency)
+	opening := time.Now()
+	var firstOpen, requested time.Time
 	tick := time.NewTicker(250 * time.Millisecond)
 	defer tick.Stop()
 	for {
@@ -666,6 +674,29 @@ func (s *Session) run() {
 			s.finish(context.Cause(s.ctx).Error())
 			return
 		case now := <-tick.C:
+			if !s.channelOpen.Load() {
+				if now.Sub(opening) > 10*time.Second {
+					s.finish("控制通道建立超时，请检查局域网 UDP 与防火墙")
+					return
+				}
+				continue
+			}
+			if firstOpen.IsZero() {
+				firstOpen = now
+			}
+			last := firstOpen
+			if ns := s.lastFrame.Load(); ns != 0 {
+				last = time.Unix(0, ns)
+			}
+			stall := now.Sub(last)
+			if s.expectsVideo() && stall > 8*time.Second {
+				s.finish("未收到可显示的画面，请检查被控端屏幕采集")
+				return
+			}
+			if s.expectsVideo() && (stall > time.Second || !s.liveFired.Load()) && now.Sub(requested) >= 500*time.Millisecond {
+				s.RequestKeyframe()
+				requested = now
+			}
 			_ = s.SendJSON(map[string]any{"type": "ping", "seq": uint64(now.UnixMicro())})
 			if last := s.lastPong.Load(); last > 0 && time.Since(time.Unix(0, last)) > 15*time.Second {
 				s.finish("对方没有响应")
@@ -675,8 +706,11 @@ func (s *Session) run() {
 	}
 }
 
+// A control-only consumer (e.g. a headless peer) has no presenter.
+func (s *Session) expectsVideo() bool { return s.cb.PresentFrame != nil || s.cb.OnFrame != nil }
+
 func (s *Session) maybeGoLive() {
-	if !s.liveFired.CompareAndSwap(false, true) {
+	if !s.channelOpen.Load() || (s.expectsVideo() && s.lastFrame.Load() == 0) || s.ctx.Err() != nil || !s.liveFired.CompareAndSwap(false, true) {
 		return
 	}
 	s.mu.Lock()
@@ -719,9 +753,20 @@ func (s *Session) readVideo(track *webrtc.TrackRemote) {
 		}
 		frame := append([]byte(nil), au.Bytes()...)
 		au.Reset()
-		if s.cb.OnFrame != nil {
+		if s.cb.PresentFrame != nil {
+			presented, err := s.cb.PresentFrame(frame)
+			if err != nil {
+				s.cancel(fmt.Errorf("Windows 画面解码失败：%w", err))
+				return
+			}
+			if !presented {
+				return
+			}
+		} else if s.cb.OnFrame != nil {
 			s.cb.OnFrame(frame)
 		}
+		s.lastFrame.Store(time.Now().UnixNano())
+		s.maybeGoLive()
 	}
 
 	for s.ctx.Err() == nil {
@@ -808,7 +853,9 @@ func handshakeOnce(ctx context.Context, target Target, store *trust.Store, sdp, 
 	var certHash string
 	var certMu sync.Mutex
 	tr := &http.Transport{
-		DisableKeepAlives: true,
+		DisableKeepAlives:   true,
+		DialContext:         (&net.Dialer{Timeout: 3 * time.Second}).DialContext,
+		TLSHandshakeTimeout: 4 * time.Second,
 		TLSClientConfig: &tls.Config{
 			MinVersion:         tls.VersionTLS13,
 			InsecureSkipVerify: true, // Pinning enforced explicitly in VerifyPeerCertificate + Ed25519 challenge!
@@ -837,7 +884,9 @@ func handshakeOnce(ctx context.Context, target Target, store *trust.Store, sdp, 
 	baseURL := fmt.Sprintf("https://%s:%d", target.Host, target.Port)
 
 	// Step 1: POST /challenge
-	req1, err := http.NewRequestWithContext(ctx, "POST", baseURL+"/challenge", strings.NewReader("{}"))
+	probe, cancelProbe := context.WithTimeout(ctx, 5*time.Second)
+	defer cancelProbe()
+	req1, err := http.NewRequestWithContext(probe, "POST", baseURL+"/challenge", strings.NewReader("{}"))
 	if err != nil {
 		return HandshakeResult{}, err
 	}

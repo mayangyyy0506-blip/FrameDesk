@@ -14,13 +14,22 @@ import (
 
 func TestEncodeQR(t *testing.T) {
 	url := "https://192.168.100.255:47988/mobile#code=0123456789abcdef0123"
+	checkInvite(t, url, 33)
+	withRoom := url + "&room=0123456789abcdef"
+	long := withRoom + "&relay=https%3A%2F%2Fexample.com%2Frelay"
+	if qrInvite(long) != withRoom || qrInvite(withRoom) != withRoom {
+		t.Fatal("QR lost room or code")
+	}
+	checkInvite(t, qrInvite(long), 37)
+}
+func checkInvite(t *testing.T, url string, size int) {
 	grid := EncodeQR(url)
 	if grid == nil {
 		t.Fatal("EncodeQR returned nil for valid mobile URL")
 	}
 	n := len(grid)
-	if n != 33 {
-		t.Fatalf("expected Version 4 (33x33) for %d-byte payload, got %dx%d", len(url), n, n)
+	if n != size {
+		t.Fatalf("unexpected QR dimensions for %d-byte payload, got %dx%d", len(url), n, n)
 	}
 	// Verify top-left finder outer border is dark
 	for i := 0; i < 7; i++ {
@@ -86,4 +95,3 @@ print(feats.first?.messageString ?? "")
 		}
 	}
 }
-

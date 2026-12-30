@@ -1,6 +1,7 @@
 #pragma once
 
 #include "internal.hpp"
+#include "software_capture.hpp"
 #include <d3d11.h>
 #include <d3d10.h>
 #include <dxgi1_2.h>
@@ -11,6 +12,7 @@ namespace stream {
 // All methods run on the capture thread. The encoder may access D3D11 through
 // its own device manager, hence device multithreading protection.
 struct Capture {
+    std::unique_ptr<SoftwareCapture> software;
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> context;
     ComPtr<IDXGIOutputDuplication> duplication;
@@ -133,6 +135,11 @@ struct Capture {
     }
 
     bool update(bool repeat, bool drawCursor, UINT waitMs = 4) {
+        if (software) {
+            software->update(drawCursor);
+            hasImage = true;
+            return true;
+        }
         DXGI_OUTDUPL_FRAME_INFO info{};
         ComPtr<IDXGIResource> resource;
         HRESULT hr = duplication->AcquireNextFrame(waitMs, &info, &resource);
@@ -162,6 +169,7 @@ struct Capture {
     }
 
     ComPtr<IMFMediaBuffer> convert(bool gpuInput) {
+        if (software) return software->convert();
         // Each outstanding sample owns its texture. No reuse until the MFT
         // drops the corresponding buffer. Only the software path maps NV12.
         ComPtr<ID3D11Texture2D> nv12;

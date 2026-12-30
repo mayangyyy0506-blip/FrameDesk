@@ -742,6 +742,8 @@ func RunViewerWindow(parent context.Context, target Target, store *trust.Store, 
 	}
 
 	startSession = func(q link.Quality) error {
+		registered := make(chan struct{})
+		defer close(registered)
 		var cur *Session
 		var err error
 		cur, err = Start(parent, target, store, q, sw, sh, SessionCallbacks{
@@ -763,17 +765,20 @@ func RunViewerWindow(parent context.Context, target Target, store *trust.Store, 
 			OnLive: func(peerName string, canControl bool) {
 				postMessageW.Call(hwnd, wmViewerLive, 0, 0)
 			},
-			OnFrame: func(annexB []byte) {
+			PresentFrame: func(annexB []byte) (bool, error) {
+				<-registered
+				if currentSess() != cur { return false, nil }
 				viewerMu.Lock()
 				defer viewerMu.Unlock()
 				if viewer == nil {
-					return
+					return false, nil
 				}
-				_, w, h, decErr := viewer.Decode(annexB, fillMode.Load())
+				n, w, h, decErr := viewer.Decode(annexB, fillMode.Load())
 				if decErr == nil && w > 0 && h > 0 {
 					frameW.Store(int32(w))
 					frameH.Store(int32(h))
 				}
+				return n > 0 && w > 0 && h > 0, decErr
 			},
 			OnAudioOpus: func(opus []byte) {
 				if audioPlayer != nil {
@@ -811,6 +816,7 @@ func RunViewerWindow(parent context.Context, target Target, store *trust.Store, 
 				postMessageW.Call(hwnd, wmViewerNotice, 0, 0)
 			},
 			OnEnded: func(reason string) {
+				<-registered
 				// Only handle callbacks for the active session instance.
 				if currentSess() != cur {
 					return

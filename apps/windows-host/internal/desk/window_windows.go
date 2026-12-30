@@ -68,6 +68,7 @@ type Callbacks struct {
 	Addresses      []string
 	StartMinimized bool
 	Bind           func(ip string) error
+	MobileInvite   func(string) string
 	OpenInvite     func() (string, error)
 	CloseInvite    func()
 	StopSession    func()
@@ -605,7 +606,7 @@ func (w *window) command(id int) {
 		}
 		w.refresh()
 	case w.state == waiting && id == copyMobileURL:
-		if clip(w.hwnd, mobileInviteURL(w.invite)) {
+		if clip(w.hwnd, w.cb.MobileInvite(w.invite)) {
 			w.caption = "已复制鸿蒙手机直连网址，发到手机华为浏览器打开并点「继续访问」即可。"
 		} else {
 			w.caption = "无法复制手机链接，请直接使用手机扫码。"
@@ -764,7 +765,7 @@ func (w *window) paint(hwnd uintptr) {
 		w.label(dc, w.code, accent, rx+18, 184, 380, 44, pin)
 		w.label(dc, w.small, muted, rx+18, 312, 378, 56, "鸿蒙手机（华为 Pura Max 等）直接扫描右侧二维码，在华为浏览器点「继续访问」→「添加到桌面」即可全屏直控。")
 		w.label(dc, w.small, accent, rx+18, 378, 378, 40, "手机地址：https://"+addr+"/mobile")
-		w.paintQR(dc, mobileInviteURL(w.invite), rx+418, 146, 200)
+		w.paintQR(dc, qrInvite(w.cb.MobileInvite(w.invite)), rx+418, 146, 200)
 		w.label(dc, w.small, muted, rx+418, 354, 200, 24, "鸿蒙手机扫码直连")
 
 	case asking:

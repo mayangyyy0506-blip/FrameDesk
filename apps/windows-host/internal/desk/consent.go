@@ -101,10 +101,12 @@ func shortInvite(full string) (address, pin string) {
 	return addr, strings.Join([]string{hash[:5], hash[5:10], hash[10:15], hash[15:20]}, " ")
 }
 
-func mobileInviteURL(full string) string {
-	addr, hash, ok := strings.Cut(full, "#")
-	if !ok || len(hash) < 20 {
-		return ""
+// The compact QR must retain the room for first pairing over mobile data.
+// A long optional custom relay is also advertised in the signed-in session.
+func qrInvite(full string) string {
+	if len(full) <= 106 {
+		return full
 	}
-	return "https://" + addr + "/mobile#code=" + hash[:20]
+	short, _, _ := strings.Cut(full, "&relay=")
+	return short
 }

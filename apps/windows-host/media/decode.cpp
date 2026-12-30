@@ -227,10 +227,10 @@ struct Viewer {
         }
     }
 
-    void presentNV12(const BYTE *data, DWORD len, bool fillMode) {
-        if (!nv12Tex || !vp || codedW == 0 || codedH == 0 || visW == 0 || visH == 0) return;
+    bool presentNV12(const BYTE *data, DWORD len, bool fillMode) {
+        if (!nv12Tex || !vp || codedW == 0 || codedH == 0 || visW == 0 || visH == 0) return false;
         const UINT need = stride * (codedH + codedH / 2);
-        if (len < need) return;
+        if (len < need) return false;
         context->UpdateSubresource(nv12Tex.Get(), 0, nullptr, data, stride, 0);
 
         ComPtr<ID3D11Texture2D> back;
@@ -274,7 +274,8 @@ struct Viewer {
         st.Enable = TRUE;
         st.pInputSurface = inView.Get();
         check(vctx->VideoProcessorBlt(vp.Get(), outView.Get(), 0, 1, &st), "Viewer VP blit");
-        swapChain->Present(0, 0);
+        check(swapChain->Present(0, 0), "Present decoded desktop");
+        return true;
     }
 
     int decode(const BYTE *annexB, int length, bool fillMode, int *outW, int *outH) {
@@ -290,10 +291,13 @@ struct Viewer {
         check(inSample->AddBuffer(inBuf.Get()), "Add input buffer");
 
         HRESULT hr = decoder->ProcessInput(0, inSample.Get(), 0);
-        if (hr != MF_E_NOTACCEPTING) check(hr, "Decoder ProcessInput");
+        // An output backlog can refuse new input. Drain it and retry this
+        // same access unit instead of silently losing a keyframe.
+        bool retryInput = hr == MF_E_NOTACCEPTING;
+        if (!retryInput) check(hr, "Decoder ProcessInput");
 
         int presented = 0;
-        for (int tries = 0; tries < 4; ++tries) {
+        for (int tries = 0; tries < 16; ++tries) {
             MFT_OUTPUT_STREAM_INFO info{};
             check(decoder->GetOutputStreamInfo(0, &info), "Decoder output info");
             MFT_OUTPUT_DATA_BUFFER out{};
@@ -309,7 +313,12 @@ struct Viewer {
             DWORD status{};
             hr = decoder->ProcessOutput(0, 1, &out, &status);
             if (out.pEvents) out.pEvents->Release();
-            if (hr == MF_E_TRANSFORM_NEED_MORE_INPUT) break;
+            if (hr == MF_E_TRANSFORM_NEED_MORE_INPUT) {
+                if (!retryInput) break;
+                check(decoder->ProcessInput(0, inSample.Get(), 0), "Retry decoder input");
+                retryInput = false;
+                continue;
+            }
             if (hr == MF_E_TRANSFORM_STREAM_CHANGE) {
                 configureOutputType();
                 continue;
@@ -323,9 +332,13 @@ struct Viewer {
             BYTE *pixels{};
             DWORD pLen{};
             check(contig->Lock(&pixels, nullptr, &pLen), "Lock NV12 pixels");
-            presentNV12(pixels, pLen, fillMode);
+            try {
+                if (presentNV12(pixels, pLen, fillMode)) presented++;
+            } catch (...) {
+                contig->Unlock();
+                throw;
+            }
             contig->Unlock();
-            presented++;
         }
         if (outW) *outW = int(visW);
         if (outH) *outH = int(visH);

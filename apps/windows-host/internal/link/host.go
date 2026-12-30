@@ -574,12 +574,8 @@ func (h *Host) processPair(reqCtx context.Context, raw []byte, remote netip.Addr
 	}
 
 	transferred := false
-	dispPrepared := false
 	defer func() {
 		if !transferred {
-			if dispPrepared && h.disp != nil {
-				h.disp.Restore()
-			}
 			h.mu.Lock()
 			h.sessionBusy = false
 			h.sessionStop = nil
@@ -666,14 +662,7 @@ func (h *Host) processPair(reqCtx context.Context, raw []byte, remote netip.Addr
 	h.activeSessID = sessID
 	h.mu.Unlock()
 
-	var adapt display.AdaptResult
-	if h.disp != nil && (req.ScreenWidth > 0 || req.Privacy == nil || *req.Privacy) {
-		wantPrivacy := req.Privacy == nil || *req.Privacy
-		adapt = h.disp.Prepare(req.ScreenWidth, req.ScreenHeight, wantPrivacy)
-		dispPrepared = true
-	}
-
-	a, run, err := h.negotiate(sessCtx, sessCancel, sessID, req, remote, isWAN, allowInput, allowAudio, mutualGranted, peerLabel, adapt)
+	a, run, err := h.negotiate(sessCtx, sessCancel, sessID, req, remote, isWAN, allowInput, allowAudio, mutualGranted, peerLabel)
 	if err != nil {
 		sessCancel(err)
 		return 422, []byte(`{"error":"negotiate"}`)
@@ -688,9 +677,6 @@ func (h *Host) processPair(reqCtx context.Context, raw []byte, remote netip.Addr
 			defer h.sync.KeepAwake(false)
 		}
 		reason := run()
-		if dispPrepared && h.disp != nil {
-			h.disp.Restore()
-		}
 		h.mu.Lock()
 		h.sessionBusy = false
 		h.sessionStop = nil

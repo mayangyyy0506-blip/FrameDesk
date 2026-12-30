@@ -13,7 +13,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"framedesk/internal/display"
 	"github.com/pion/ice/v4"
 	"github.com/pion/rtcp"
 	"github.com/pion/rtp"
@@ -37,23 +36,26 @@ func sessionLease() time.Duration {
 
 type session struct {
 	*Host
-	ctx        context.Context
-	cancel     context.CancelCauseFunc
-	peerLabel  string
-	pc         *webrtc.PeerConnection
-	video      *webrtc.TrackLocalStaticRTP
-	audio      *webrtc.TrackLocalStaticSample
-	ready      chan *webrtc.DataChannel
-	packets    chan []byte
-	opened        atomic.Bool
-	keyframe      atomic.Bool
-	drawCursor    atomic.Bool
-	privacyActive atomic.Bool
-	allowInput    bool
-	q             Quality
-	resize        chan Quality
-	iceMu         sync.Mutex
-	localCands    []iceCandidateJSON
+	ctx              context.Context
+	cancel           context.CancelCauseFunc
+	peerLabel        string
+	pc               *webrtc.PeerConnection
+	video            *webrtc.TrackLocalStaticRTP
+	audio            *webrtc.TrackLocalStaticSample
+	ready            chan *webrtc.DataChannel
+	packets          chan []byte
+	opened           atomic.Bool
+	keyframe         atomic.Bool
+	drawCursor       atomic.Bool
+	privacyActive    atomic.Bool
+	allowInput       bool
+	q                Quality
+	resize           chan Quality
+	iceMu            sync.Mutex
+	localCands       []iceCandidateJSON
+	screenW, screenH int
+	wantPrivacy      bool
+	firstVideo       chan struct{}
 }
 
 type iceCandidateJSON struct {
@@ -141,7 +143,7 @@ func (s *session) accept(ch *webrtc.DataChannel) {
 	})
 }
 
-func (h *Host) negotiate(ctx context.Context, cancel context.CancelCauseFunc, sessID string, req offer, remote netip.Addr, isWAN, input, audio, trusted bool, peerLabel string, adapt display.AdaptResult) (ans answer, run func() string, err error) {
+func (h *Host) negotiate(ctx context.Context, cancel context.CancelCauseFunc, sessID string, req offer, remote netip.Addr, isWAN, input, audio, trusted bool, peerLabel string) (ans answer, run func() string, err error) {
 	var cfg webrtc.SettingEngine
 	var rtcCfg webrtc.Configuration
 	expectRelay := false
@@ -205,7 +207,9 @@ func (h *Host) negotiate(ctx context.Context, cancel context.CancelCauseFunc, se
 		resize:     make(chan Quality, 1),
 	}
 	s.drawCursor.Store(!req.HideCursor)
-	s.privacyActive.Store(adapt.PrivacyActive)
+	s.screenW, s.screenH = req.ScreenWidth, req.ScreenHeight
+	s.wantPrivacy = req.Privacy == nil || *req.Privacy
+	s.firstVideo = make(chan struct{})
 	wanFastReady := make(chan struct{}, 1)
 	pc.OnICECandidate(func(c *webrtc.ICECandidate) {
 		if c == nil {
@@ -304,19 +308,17 @@ func (h *Host) negotiate(ctx context.Context, cancel context.CancelCauseFunc, se
 		}
 	}
 	return answer{
-		SDP:               pc.LocalDescription().SDP,
-		SessionID:         sessID,
-		Input:             input,
-		Audio:             audio,
-		Trusted:           trusted,
-		DeviceID:          h.store.DeviceID(),
-		DeviceName:        h.store.DeviceName(),
-		DevicePub:         h.store.PublicKeyHex(),
-		ExactAspect:       adapt.ExactAspect,
-		CoalescedDisplays: adapt.CoalescedDisplays,
-		HasVirtualDisplay: adapt.HasVirtualDisplay,
-		PrivacyActive:     adapt.PrivacyActive,
-		PrivacyNote:       adapt.PrivacyNote,
+		SDP:        pc.LocalDescription().SDP,
+		SessionID:  sessID,
+		Input:      input,
+		Audio:      audio,
+		Trusted:    trusted,
+		DeviceID:   h.store.DeviceID(),
+		DeviceName: h.store.DeviceName(),
+		DevicePub:  h.store.PublicKeyHex(),
+		// Report actual changes over the ordered channel, never claim privacy
+		// before the physical curtain has been enabled.
+		PrivacyActive: false,
 	}, s.run, nil
 }
 func (s *session) attach(track webrtc.TrackLocal) error {
@@ -354,18 +356,16 @@ func (s *session) run() string {
 	if s.ctx.Err() != nil {
 		return context.Cause(s.ctx).Error()
 	}
-	info := "仅观看"
-	if s.allowInput {
-		info = "允许键鼠操作"
-	}
-	if s.audio != nil {
-		info += "  ·  共享系统声音"
-	}
-	if s.peerLabel != "" {
-		info = s.peerLabel + "  ·  " + info
-	}
-	if s.ui.Connected != nil {
-		s.ui.Connected(info)
+	// A paired SDP is not proof of connectivity. A failed ICE attempt must
+	// leave the physical monitor, windows and privacy curtain untouched.
+	if s.disp != nil && (s.screenW > 0 || s.wantPrivacy) {
+		adapt := s.disp.Prepare(s.screenW, s.screenH, false)
+		if s.ctx.Err() != nil {
+			s.disp.Restore()
+			return context.Cause(s.ctx).Error()
+		}
+		reply, _ := json.Marshal(map[string]any{"type": "display", "exactAspect": adapt.ExactAspect, "width": adapt.Width, "height": adapt.Height})
+		_ = ch.SendText(string(reply))
 	}
 	notify := func(kind, msg string) {
 		b, _ := json.Marshal(map[string]any{"type": kind, "message": msg})
@@ -401,8 +401,30 @@ func (s *session) run() string {
 			s.cancel(err)
 		}
 	}()
-	// Release immediately on termination, even if the encoder needs time to stop.
-	err := s.control(ch)
+	// Never black out the host or apply remote input while capture is still
+	// starting. Cancel bounded startup failures even if the encoder stalls.
+	err := s.waitForVideo(6 * time.Second)
+	if err == nil {
+		if s.wantPrivacy && s.disp != nil {
+			s.setPrivacy(ch, true)
+		}
+		info := "仅观看"
+		if s.allowInput {
+			info = "允许键鼠操作"
+		}
+		if s.audio != nil {
+			info += "  ·  共享系统声音"
+		}
+		if s.peerLabel != "" {
+			info = s.peerLabel + "  ·  " + info
+		}
+		if s.ui.Connected != nil {
+			s.ui.Connected(info)
+		}
+		err = s.control(ch)
+	} else if s.ctx.Err() == nil {
+		notify("error", err.Error())
+	}
 	if err != nil && (err.Error() == "已停止共享" || err.Error() == "已停止服务") {
 		if ch != nil && ch.ReadyState() == webrtc.DataChannelStateOpen {
 			b, _ := json.Marshal(map[string]any{"type": "bye", "reason": "peer_stopped"})
@@ -410,17 +432,41 @@ func (s *session) run() string {
 			time.Sleep(30 * time.Millisecond)
 		}
 	}
-	// Restore Windows display & remove black privacy curtain IMMEDIATELY before waiting for encoder!
+	s.cancel(err)
+	s.input.Release()
 	if s.disp != nil {
 		s.disp.Restore()
 	}
-	s.cancel(err)
-	s.input.Release()
 	wg.Wait()
 	if c := context.Cause(s.ctx); c != nil {
 		return c.Error()
 	}
 	return "会话已断开"
+}
+
+func (s *session) waitForVideo(limit time.Duration) error {
+	timer := time.NewTimer(limit)
+	defer timer.Stop()
+	select {
+	case <-s.firstVideo:
+		return context.Cause(s.ctx)
+	case <-s.ctx.Done():
+		return context.Cause(s.ctx)
+	case <-timer.C:
+		return errors.New("Windows 首帧超时，请检查屏幕采集和 H.264 编码")
+	}
+}
+
+func (s *session) setPrivacy(ch *webrtc.DataChannel, enabled bool) {
+	active, note := false, ""
+	if s.disp != nil {
+		active, note = s.disp.SetPrivacy(enabled)
+	}
+	s.privacyActive.Store(active)
+	if ch != nil {
+		reply, _ := json.Marshal(map[string]any{"type": "privacy", "enabled": active, "message": note})
+		_ = ch.SendText(string(reply))
+	}
 }
 
 func (s *session) sendFrames(notify func(string, string)) error {
@@ -432,7 +478,7 @@ func (s *session) sendFrames(notify func(string, string)) error {
 	// RTP sequence number, clock and cumulative statistics survive a resize.
 	restart := errors.New("restart video source")
 	current, previous := s.q, s.q
-	var switching, restoring bool
+	var switching, restoring, sentVideo, fallback bool
 	frame := func(data []byte, _ time.Duration) error {
 		if s.ctx.Err() != nil {
 			return s.ctx.Err()
@@ -450,7 +496,12 @@ func (s *session) sendFrames(notify func(string, string)) error {
 			}
 		}
 		timestamp := uint32(time.Since(start).Microseconds() * 90 / 1000)
-		for _, packet := range p.Packetize(data, 0) {
+		packets := p.Packetize(data, 0)
+		if len(packets) == 0 {
+			s.keyframe.Store(true)
+			return nil
+		}
+		for _, packet := range packets {
 			if s.ctx.Err() != nil {
 				return s.ctx.Err()
 			}
@@ -458,6 +509,10 @@ func (s *session) sendFrames(notify func(string, string)) error {
 			if err := s.video.WriteRTP(packet); err != nil {
 				return err
 			}
+		}
+		if !sentVideo {
+			sentVideo = true
+			close(s.firstVideo)
 		}
 		if switching {
 			if restoring {
@@ -481,6 +536,17 @@ func (s *session) sendFrames(notify func(string, string)) error {
 			current = previous
 			restoring = true
 			continue
+		}
+		// Some GPUs reject high resolutions, frame rates or bitrate. Only
+		// lower the startup profile on an actual media failure, never mid-drag.
+		if !sentVideo && !fallback && err != nil && s.ctx.Err() == nil &&
+			(!isTransientCaptureErr(err.Error()) || reopens >= 1) {
+			safe := Quality{min(current.Width, 1280), min(current.Height, 720), min(current.FPS, 30), min(current.Kbps, 6000)}
+			if safe != current {
+				fallback, current = true, safe
+				notify("media", "首帧启动失败，正在使用兼容画质重试")
+				continue
+			}
 		}
 		// Automatically reopen capture during display mode/resolution settling or transient DXGI loss.
 		if err != nil && s.ctx.Err() == nil && reopens < 8 && isTransientCaptureErr(err.Error()) {
@@ -599,15 +665,7 @@ func (s *session) control(ch *webrtc.DataChannel) error {
 			if data.Enabled == nil {
 				return errors.New("控制消息格式错误")
 			}
-			activePrivacy, note := false, ""
-			if s.disp != nil {
-				activePrivacy, note = s.disp.SetPrivacy(*data.Enabled)
-			}
-			s.privacyActive.Store(activePrivacy)
-			if ch != nil {
-				reply, _ := json.Marshal(map[string]any{"type": "privacy", "enabled": activePrivacy, "message": note})
-				_ = ch.SendText(string(reply))
-			}
+			s.setPrivacy(ch, *data.Enabled)
 		case "display":
 			if data.Width >= 320 && data.Height >= 180 && s.disp != nil {
 				adapt := s.disp.Prepare(data.Width, data.Height, s.privacyActive.Load())

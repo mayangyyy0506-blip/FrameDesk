@@ -404,7 +404,7 @@ func pullWindowsIntoWorkArea(maxW, maxH int, excludeHWND uintptr) {
 		ny := max(0, min(int(r.top), maxH-nh))
 		const swpNoZOrder = 0x0004
 		const swpNoActivate = 0x0010
-		setWindowPos.Call(hwnd, 0, uintptr(nx), uintptr(ny), uintptr(nw), uintptr(nh), swpNoZOrder|swpNoActivate)
+		setWindowPos.Call(hwnd, 0, uintptr(nx), uintptr(ny), uintptr(nw), uintptr(nh), swpNoZOrder|swpNoActivate|0x4000) // SWP_ASYNCWINDOWPOS: never wait on a hung app
 		return 1
 	})
 	enumWindows.Call(cb, 0)
@@ -421,6 +421,7 @@ func restoreWindows(wins []SavedWindow) {
 		if ok, _, _ := getWindowPlacement.Call(hwnd, uintptr(unsafe.Pointer(&wp))); ok == 0 {
 			continue
 		}
+		wp.flags |= 0x0004 // WPF_ASYNCWINDOWPLACEMENT
 		wp.rcNormalPosition = winRect{left: w.Left, top: w.Top, right: w.Right, bottom: w.Bottom}
 		if w.ShowCmd > 0 {
 			wp.showCmd = w.ShowCmd

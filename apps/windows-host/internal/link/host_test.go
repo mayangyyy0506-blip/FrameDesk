@@ -266,3 +266,12 @@ func TestLateByeCannotCloseReplacement(t *testing.T) {
 		t.Fatal("matching bye did not stop active session")
 	}
 }
+
+func TestNoPrivacyOnAbortedStartup(t *testing.T) {
+	ctx, cancel := context.WithCancelCause(context.Background())
+	s := session{ctx:ctx, cancel:cancel, firstVideo:make(chan struct{})}
+	if err:=s.waitForVideo(5*time.Millisecond); err==nil {t.Fatal("no timeout")}
+	cancel(context.Canceled)
+	close(s.firstVideo)
+	if err:=s.waitForVideo(time.Second);err!=context.Canceled{t.Fatal("canceled session came back to life")}
+}

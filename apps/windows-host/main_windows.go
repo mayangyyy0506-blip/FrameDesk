@@ -174,6 +174,14 @@ func main() {
 		StartMinimized: startMinimized,
 		Bind:           bind,
 		OpenInvite:     openInvite,
+		MobileInvite: func(invite string) string {
+			mu.Lock()
+			defer mu.Unlock()
+			if active == nil {
+				return ""
+			}
+			return active.MobileInviteURL(invite)
+		},
 		CloseInvite:    closeInvite,
 		StopSession:    stopSession,
 		Shutdown:       shutdown,
