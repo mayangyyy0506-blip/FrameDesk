@@ -2,6 +2,7 @@ import { AbilityConstant, UIAbility, Want } from '@kit.AbilityKit';
 import { BusinessError, Callback } from '@kit.BasicServicesKit';
 import { display, window } from '@kit.ArkUI';
 import { hilog } from '@kit.PerformanceAnalysisKit';
+import { ImmersiveBarManager } from '../model/ImmersiveBarManager';
 
 const DOMAIN = 0x0000;
 
@@ -18,48 +19,82 @@ export default class EntryAbility extends UIAbility {
     AppStorage.setOrCreate<number>('safeBottomVp', 0);
     AppStorage.setOrCreate<number>('safeLeftVp', 0);
     AppStorage.setOrCreate<number>('safeRightVp', 0);
+    AppStorage.setOrCreate<number>('keyboardHeightVp', 0);
+    AppStorage.setOrCreate<boolean>('immersiveRemoteActive', false);
     AppStorage.setOrCreate<number>('foldChangeSeq', 0);
   }
 
   onWindowStageCreate(windowStage: window.WindowStage): void {
-    windowStage.getMainWindow().then((win: window.Window) => {
-      this.mainWindow = win;
-      AppStorage.setOrCreate<window.Window>('mainWindow', win);
-
-      // Edge-to-edge fullscreen layout for Huawei Pura Max unfolded & folded cover screen
-      win.setWindowLayoutFullScreen(true).catch((e: BusinessError) => {
-        hilog.warn(DOMAIN, 'LuXian', 'setWindowLayoutFullScreen err: %{public}s', e.message);
-      });
-      win.setWindowSystemBarProperties({
-        statusBarColor: '#00000000',
-        statusBarContentColor: '#FFFFFF',
-        navigationBarColor: '#00000000',
-        navigationBarContentColor: '#FFFFFF'
-      }).catch(() => {});
-
-      this.syncWindowMetrics(win);
-      this.syncAvoidAreas(win);
-      this.initFoldMonitor();
-
-      win.on('windowSizeChange', (size: window.Size) => {
-        this.applyPixelSize(size.width, size.height);
-        this.syncAvoidAreas(win);
-      });
-      win.on('avoidAreaChange', () => {
-        this.syncAvoidAreas(win);
-      });
-    }).catch((err: BusinessError) => {
-      hilog.error(DOMAIN, 'LuXian', 'getMainWindow failed: %{public}s', err.message);
-    });
+    ImmersiveBarManager.bindWindowStage(windowStage);
 
     windowStage.loadContent('pages/Index', (err) => {
       if (err.code) {
         hilog.error(DOMAIN, 'LuXian', 'loadContent failed: %{public}s', JSON.stringify(err));
+        return;
       }
+      windowStage.getMainWindow().then((win: window.Window) => {
+        this.mainWindow = win;
+        // CRITICAL: Bind raw unwrapped window.Window directly to singleton — NEVER store window.Window in AppStorage!
+        ImmersiveBarManager.bindMainWindow(win);
+
+        // Edge-to-edge fullscreen layout for Huawei Pura Max unfolded & folded cover screen
+        win.setWindowLayoutFullScreen(true).catch((e: BusinessError) => {
+          hilog.warn(DOMAIN, 'LuXian', 'setWindowLayoutFullScreen err: %{public}s', e.message);
+        });
+        win.setWindowSystemBarProperties({
+          statusBarColor: '#00000000',
+          statusBarContentColor: '#FFFFFF',
+          navigationBarColor: '#00000000',
+          navigationBarContentColor: '#FFFFFF'
+        }).catch(() => {});
+
+        this.syncWindowMetrics(win);
+        this.syncAvoidAreas(win);
+        this.initFoldMonitor();
+
+        win.on('windowSizeChange', (size: window.Size) => {
+          this.applyPixelSize(size.width, size.height);
+          this.syncAvoidAreas(win, false);
+          if (ImmersiveBarManager.isActive()) {
+            ImmersiveBarManager.reinforceHide();
+          }
+        });
+        win.on('avoidAreaChange', () => {
+          this.syncAvoidAreas(win, false);
+          ImmersiveBarManager.onAvoidAreaChanged();
+        });
+        win.on('windowEvent', (ev: window.WindowEventType) => {
+          if (
+            (ev === window.WindowEventType.WINDOW_ACTIVE || ev === window.WindowEventType.WINDOW_SHOWN) &&
+            ImmersiveBarManager.isActive()
+          ) {
+            ImmersiveBarManager.reinforceHide();
+          }
+        });
+        win.on('keyboardHeightChange', (kbPx: number) => {
+          let density = 3;
+          try {
+            density = display.getDefaultDisplaySync().densityPixels || 3;
+          } catch {}
+          const kbVp = Math.max(0, Math.round((kbPx || 0) / density));
+          AppStorage.setOrCreate<number>('keyboardHeightVp', kbVp);
+          if (kbVp === 0 && ImmersiveBarManager.isActive()) {
+            ImmersiveBarManager.reinforceHide();
+          }
+        });
+
+        // Re-apply immersive hide if user already navigated to RemotePage right as window finished loading
+        if (ImmersiveBarManager.isActive()) {
+          ImmersiveBarManager.reinforceHide();
+        }
+      }).catch((e: BusinessError) => {
+        hilog.error(DOMAIN, 'LuXian', 'getMainWindow failed: %{public}s', e.message);
+      });
     });
   }
 
   onWindowStageDestroy(): void {
+    ImmersiveBarManager.exitRemoteDesktop();
     if (this.foldCallback) {
       try {
         display.off('foldStatusChange', this.foldCallback);
@@ -79,7 +114,10 @@ export default class EntryAbility extends UIAbility {
           this.applyFoldStatus(status);
           if (this.mainWindow) {
             this.syncWindowMetrics(this.mainWindow);
-            this.syncAvoidAreas(this.mainWindow);
+            this.syncAvoidAreas(this.mainWindow, false);
+          }
+          if (ImmersiveBarManager.isActive()) {
+            ImmersiveBarManager.reinforceHide();
           }
         };
         display.on('foldStatusChange', this.foldCallback);
@@ -123,7 +161,7 @@ export default class EntryAbility extends UIAbility {
     this.bumpSeq();
   }
 
-  private syncAvoidAreas(win: window.Window): void {
+  private syncAvoidAreas(win: window.Window, bumpFold: boolean = true): void {
     let density = 3;
     try {
       density = display.getDefaultDisplaySync().densityPixels || 3;
@@ -133,14 +171,16 @@ export default class EntryAbility extends UIAbility {
       const nav = win.getWindowAvoidArea(window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR);
       const cut = win.getWindowAvoidArea(window.AvoidAreaType.TYPE_CUTOUT);
       const topPx = Math.max(sys.topRect.height, cut.topRect.height);
-      const botPx = Math.max(nav.bottomRect.height, cut.bottomRect.height);
+      const botPx = Math.max(nav.bottomRect.height, sys.bottomRect.height, cut.bottomRect.height);
       const leftPx = Math.max(sys.leftRect.width, cut.leftRect.width);
       const rightPx = Math.max(sys.rightRect.width, cut.rightRect.width);
       AppStorage.setOrCreate<number>('safeTopVp', Math.round(topPx / density));
       AppStorage.setOrCreate<number>('safeBottomVp', Math.round(botPx / density));
       AppStorage.setOrCreate<number>('safeLeftVp', Math.round(leftPx / density));
       AppStorage.setOrCreate<number>('safeRightVp', Math.round(rightPx / density));
-      this.bumpSeq();
+      if (bumpFold) {
+        this.bumpSeq();
+      }
     } catch {}
   }
 

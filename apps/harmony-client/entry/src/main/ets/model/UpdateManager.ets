@@ -4,8 +4,8 @@ import { preferences } from '@kit.ArkData';
 import { common } from '@kit.AbilityKit';
 import { util } from '@kit.ArkTS';
 
-export const APP_NATIVE_VERSION = '0.1.0-alpha.24';
-export const APP_NATIVE_CODE = 10024;
+export const APP_NATIVE_VERSION = '0.1.0-alpha.27';
+export const APP_NATIVE_CODE = 10027;
 
 const PREF_OTA = 'luxian_ota_v1';
 const KEY_OTA_VER = 'ota_version';

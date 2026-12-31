@@ -1,11 +1,12 @@
 import { RelayProfile } from '../model/RelayProfile';
-import { router, window } from '@kit.ArkUI';
+import { KeyboardAvoidMode, router, window } from '@kit.ArkUI';
 import { webview } from '@kit.ArkWeb';
 import { common } from '@kit.AbilityKit';
 import { vibrator } from '@kit.SensorServiceKit';
 import { connection, socket } from '@kit.NetworkKit';
 import { util } from '@kit.ArkTS';
 import { DeviceStore, SavedComputer } from '../model/DeviceStore';
+import { ImmersiveBarManager } from '../model/ImmersiveBarManager';
 import { UpdateManager } from '../model/UpdateManager';
 
 interface RemoteRouteParams {
@@ -28,11 +29,10 @@ class HarmonyJSBridge {
     const status = AppStorage.get<string>('foldStatus') ?? 'folded';
     const width = AppStorage.get<number>('winWidthVp') ?? 390;
     const height = AppStorage.get<number>('winHeightVp') ?? 844;
-    const top = AppStorage.get<number>('safeTopVp') ?? 0;
-    const bottom = AppStorage.get<number>('safeBottomVp') ?? 0;
     const left = AppStorage.get<number>('safeLeftVp') ?? 0;
     const right = AppStorage.get<number>('safeRightVp') ?? 0;
-    return JSON.stringify({ status, width, height, top, bottom, left, right });
+    // In RemotePage immersive desktop mode, top status bar & bottom Dock bar auto-hide, so top/bottom insets are 0!
+    return JSON.stringify({ status, width, height, top: 0, bottom: 0, left, right });
   }
 
   getSeedHex(): string {
@@ -44,24 +44,31 @@ class HarmonyJSBridge {
   }
 
   setKeepScreenOn(on: boolean): void {
-    const win = AppStorage.get<window.Window>('mainWindow');
-    if (win) {
-      win.setWindowKeepScreenOn(!!on).catch(() => {});
-    }
+    ImmersiveBarManager.setKeepScreenOn(!!on, this.ctx);
   }
 
   setOrientation(mode: string): void {
-    const win = AppStorage.get<window.Window>('mainWindow');
-    if (!win) {
-      return;
+    ImmersiveBarManager.setOrientation(mode, this.ctx);
+  }
+
+  setImmersive(on: boolean): void {
+    if (on) {
+      ImmersiveBarManager.enterRemoteDesktop(this.ctx);
+    } else {
+      ImmersiveBarManager.exitRemoteDesktop(this.ctx);
     }
-    let orient = window.Orientation.AUTO_ROTATION_RESTRICTED;
-    if (mode === 'landscape') {
-      orient = window.Orientation.AUTO_ROTATION_LANDSCAPE;
-    } else if (mode === 'portrait') {
-      orient = window.Orientation.PORTRAIT;
-    }
-    win.setPreferredOrientation(orient).catch(() => {});
+  }
+
+  getBarDiag(): string {
+    return ImmersiveBarManager.getDiagnostics();
+  }
+
+  notifyEdgeTouch(): void {
+    ImmersiveBarManager.notifyEdgeTouch();
+  }
+
+  notifyDesktopTouch(): void {
+    ImmersiveBarManager.notifyDesktopTouch();
   }
 
   vibrate(ms: number): void {
@@ -103,6 +110,7 @@ class HarmonyJSBridge {
 @Component
 struct RemotePage {
   @StorageProp('foldChangeSeq') @Watch('onFoldMetricsUpdated') foldChangeSeq: number = 0;
+  @StorageProp('keyboardHeightVp') @Watch('onKeyboardHeightChanged') keyboardHeightVp: number = 0;
 
   private controller: webview.WebviewController = new webview.WebviewController();
   private bridge: HarmonyJSBridge | null = null;
@@ -165,7 +173,7 @@ struct RemotePage {
     try {
       await tcp.connect({
         address: { address: host, port: port, family: 1 },
-        timeout: 260
+        timeout: 550
       });
       tcp.close().catch(() => {});
       return true;
@@ -175,12 +183,28 @@ struct RemotePage {
     }
   }
 
+  private applyRemoteKeyboardMode(enableOverlay: boolean): void {
+    try {
+      this.getUIContext().setKeyboardAvoidMode(enableOverlay ? KeyboardAvoidMode.NONE : KeyboardAvoidMode.OFFSET);
+    } catch {}
+  }
+
   aboutToAppear(): void {
     const ctx = getContext(this) as common.UIAbilityContext;
+    ImmersiveBarManager.enterRemoteDesktop(ctx);
+    this.applyRemoteKeyboardMode(true);
     this.bridge = new HarmonyJSBridge(ctx);
     this.localBundleHtml = this.loadControllerHtml(ctx);
     const params = router.getParams() as RemoteRouteParams | undefined;
     this.resolveAndLoad(params);
+  }
+
+  onPageShow(): void {
+    if (!this.exiting) {
+      const ctx = getContext(this) as common.UIAbilityContext;
+      ImmersiveBarManager.enterRemoteDesktop(ctx);
+      this.applyRemoteKeyboardMode(true);
+    }
   }
 
   private async resolveAndLoad(params: RemoteRouteParams | undefined): Promise<void> {
@@ -229,6 +253,7 @@ struct RemotePage {
       this.probeText = '局域网已就绪，正在进入…';
       const lanHash = baseHash.length > 0 ? `#${baseHash}` : '';
       this.targetUrl = `https://${ep}/mobile?native=1${lanHash}`;
+      ImmersiveBarManager.reinforceHide();
       // Hard 2.2s watchdog: if another Wi-Fi shares 192.168.1.x or TLS stalls, auto-switch to local WAN bundle!
       this.clearLanLoadTimer();
       this.lanLoadTimer = setTimeout(() => {
@@ -241,6 +266,7 @@ struct RemotePage {
       this.switchedToWAN = true;
       this.probeText = '已切换 5G / 跨网直连通道…';
       this.targetUrl = this.wanFallbackUrl;
+      ImmersiveBarManager.reinforceHide();
     }
   }
 
@@ -270,6 +296,7 @@ struct RemotePage {
     }
     this.exiting = true;
     this.triggerImmediateExit();
+    ImmersiveBarManager.exitRemoteDesktop();
     setTimeout(() => {
       router.back();
     }, 65);
@@ -282,11 +309,11 @@ struct RemotePage {
       this.exiting = true;
       this.triggerImmediateExit();
     }
-    const win = AppStorage.get<window.Window>('mainWindow');
-    if (win) {
-      win.setWindowKeepScreenOn(false).catch(() => {});
-      win.setPreferredOrientation(window.Orientation.AUTO_ROTATION_RESTRICTED).catch(() => {});
-    }
+    const ctx = getContext(this) as common.UIAbilityContext;
+    ImmersiveBarManager.setKeepScreenOn(false, ctx);
+    ImmersiveBarManager.setOrientation('auto', ctx);
+    ImmersiveBarManager.exitRemoteDesktop(ctx);
+    this.applyRemoteKeyboardMode(false);
   }
 
   private triggerImmediateExit(): void {
@@ -295,15 +322,24 @@ struct RemotePage {
     } catch {}
   }
 
+  private onKeyboardHeightChanged(): void {
+    const kbVp = AppStorage.get<number>('keyboardHeightVp') ?? 0;
+    const script = `if(window.__luxianKeyboardHeight){window.__luxianKeyboardHeight(${kbVp});}`;
+    try {
+      this.controller.runJavaScript(script).catch(() => {});
+    } catch {}
+  }
+
   private onFoldMetricsUpdated(): void {
+    if (!this.exiting) {
+      ImmersiveBarManager.reinforceHide();
+    }
     const status = AppStorage.get<string>('foldStatus') ?? 'folded';
     const w = AppStorage.get<number>('winWidthVp') ?? 390;
     const h = AppStorage.get<number>('winHeightVp') ?? 844;
-    const top = AppStorage.get<number>('safeTopVp') ?? 0;
-    const bottom = AppStorage.get<number>('safeBottomVp') ?? 0;
     const left = AppStorage.get<number>('safeLeftVp') ?? 0;
     const right = AppStorage.get<number>('safeRightVp') ?? 0;
-    const script = `if(window.__luxianFoldChange){window.__luxianFoldChange(${JSON.stringify(status)},${w},${h},${top},${bottom},${left},${right});}`;
+    const script = `if(window.__luxianFoldChange){window.__luxianFoldChange(${JSON.stringify(status)},${w},${h},0,0,${left},${right});}`;
     try {
       this.controller.runJavaScript(script).catch(() => {});
     } catch {}
@@ -336,7 +372,11 @@ struct RemotePage {
           .domStorageAccess(true)
           .mediaPlayGestureAccess(false)
           .zoomAccess(false)
-          .keyboardAvoidMode(WebKeyboardAvoidMode.RESIZE_VISUAL)
+          .keyboardAvoidMode(WebKeyboardAvoidMode.OVERLAYS_CONTENT)
+          .expandSafeArea(
+            [SafeAreaType.SYSTEM, SafeAreaType.CUTOUT, SafeAreaType.KEYBOARD],
+            [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM, SafeAreaEdge.START, SafeAreaEdge.END]
+          )
           .mixedMode(MixedMode.None)
           .javaScriptProxy({
             object: this.bridge,
@@ -347,6 +387,10 @@ struct RemotePage {
               'saveSeedHex',
               'setKeepScreenOn',
               'setOrientation',
+              'setImmersive',
+              'getBarDiag',
+              'notifyEdgeTouch',
+              'notifyDesktopTouch',
               'vibrate',
               'saveDevice',
               'closeRemote'
@@ -394,6 +438,7 @@ struct RemotePage {
           })
           .onPageEnd(() => {
             this.clearLanLoadTimer();
+            ImmersiveBarManager.reinforceHide();
             this.onFoldMetricsUpdated();
           })
       }
@@ -401,5 +446,9 @@ struct RemotePage {
     .width('100%')
     .height('100%')
     .backgroundColor('#000000')
+    .expandSafeArea(
+      [SafeAreaType.SYSTEM, SafeAreaType.CUTOUT, SafeAreaType.KEYBOARD],
+      [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM, SafeAreaEdge.START, SafeAreaEdge.END]
+    )
   }
 }

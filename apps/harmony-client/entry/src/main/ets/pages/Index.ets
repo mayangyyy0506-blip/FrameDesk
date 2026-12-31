@@ -1,8 +1,9 @@
 import { RelayProfile } from '../model/RelayProfile';
-import { router } from '@kit.ArkUI';
+import { KeyboardAvoidMode, router, window } from '@kit.ArkUI';
 import { common, Want } from '@kit.AbilityKit';
 import { scanBarcode, scanCore } from '@kit.ScanKit';
 import { DeviceStore, SavedComputer } from '../model/DeviceStore';
+import { ImmersiveBarManager } from '../model/ImmersiveBarManager';
 import { APP_NATIVE_VERSION, UpdateCheckResult, UpdateManager } from '../model/UpdateManager';
 
 @Entry
@@ -45,6 +46,9 @@ struct Index {
   }
 
   onPageShow(): void {
+    const ctx = getContext(this) as common.UIAbilityContext;
+    ImmersiveBarManager.exitRemoteDesktop(ctx);
+    try { this.getUIContext().setKeyboardAvoidMode(KeyboardAvoidMode.OFFSET); } catch {}
     this.refreshList();
     // Automatically re-check when user returns to Home (throttled every 60s) so updates apply hands-free!
     if (Date.now() - this.lastAutoCheckAt > 60000) {

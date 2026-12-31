@@ -160,6 +160,9 @@ body.posture-folded .brand h1{font-size:18px}
   position:absolute;left:0;top:0;width:100%;height:100%;
   transform-origin:0 0;will-change:transform;
 }
+#stageTransform.ime-pan{
+  transition:transform .22s cubic-bezier(.2,.8,.2,1);
+}
 #remoteVideo{
   width:100%;height:100%;display:block;background:#000;
   object-fit:contain;pointer-events:none;
@@ -368,7 +371,7 @@ body.posture-folded #orbPanel{padding:12px;border-radius:16px}
       <span id="pwaModeInfo">局域网 WebRTC 硬件解码</span>
     </div>
   </div>
-  <div id="appVersion">v0.1.0-alpha.24</div>
+  <div id="appVersion">v0.1.0-alpha.27</div>
 </div>
 
 <!-- ===== CONNECTING OVERLAY ===== -->
@@ -885,9 +888,24 @@ function revokeTrusted(pubHex) {
  * 3. Foldable Posture Detection (Huawei Pura Max Unfolded + Folded)
  * ==========================================================================*/
 // Keep the full desktop geometry while the IME resizes the webview or
-// just its visual viewport. The same offset is used by touch hit testing.
+// just its visual viewport (UU Remote style: never shrink the desktop, pan whole screen up
+// so the tapped input box sits cleanly right above the soft keyboard).
 let imeLayout = null;
-function stageHeight() { return imeLayout?.height || window.innerHeight || 1; }
+let fullStageMetrics = { width: window.innerWidth || 390, height: window.innerHeight || 844 };
+let nativeKeyboardHeight = 0;
+function recordFullStageMetrics() {
+  const w = window.innerWidth || 1;
+  const h = window.innerHeight || 1;
+  if (Math.abs(w - fullStageMetrics.width) > 36) {
+    fullStageMetrics = { width: w, height: h };
+  } else if (!imeLayout && nativeKeyboardHeight < 55 && h > fullStageMetrics.height) {
+    fullStageMetrics.height = h;
+  }
+}
+function stageHeight() {
+  if (imeLayout && imeLayout.height > 0) return imeLayout.height;
+  return Math.max(window.innerHeight || 1, nativeKeyboardHeight >= 55 ? fullStageMetrics.height : 0);
+}
 function imeLift() { return imeLayout?.lift || 0; }
 function layoutIME() {
   const k = imeLayout;
@@ -897,17 +915,27 @@ function layoutIME() {
     return;
   }
   const vv = window.visualViewport;
-  const bottom = Math.min(innerHeight, vv ? vv.height + vv.offsetTop : innerHeight);
+  const vpBottom = Math.min(innerHeight, vv ? vv.height + vv.offsetTop : innerHeight);
+  const nativeBottom = nativeKeyboardHeight >= 55 ? Math.max(120, k.height - nativeKeyboardHeight) : k.height;
+  const bottom = Math.min(vpBottom, nativeBottom);
   const covered = Math.max(0, k.height - bottom);
   if (covered < 55 && k.visible) {
     closeIME();
     return;
   }
   if (covered >= 55) k.visible = true;
+  k.covered = covered;
+  k.bottom = bottom;
   const r = getBaseVideoRect();
   const anchor = (r.y + k.v * r.h) * vp.scale + vp.panY;
-  const margin = Math.min(76, bottom * .24);
-  k.lift = covered < 55 ? 0 : Math.max(0, Math.min(covered, anchor - bottom + margin));
+  // UU Remote style: NEVER shrink the desktop! Shift the entire 1:1 desktop upward so the tapped
+  // input box sits comfortably above the keyboard (with the desktop bottom flush on top of the
+  // keyboard in landscape/unfolded mode so zero black gap wastes vertical space), while keeping top URL bars visible.
+  const targetY = Math.max(48, bottom * 0.46);
+  const desiredLift = anchor - targetY;
+  const videoBottom = (r.y + r.h) * vp.scale + vp.panY;
+  const maxLift = (r.h * vp.scale >= bottom) ? Math.max(0, Math.min(covered, videoBottom - bottom)) : covered;
+  k.lift = covered < 55 ? 0 : Math.max(0, Math.min(maxLift, desiredLift));
 }
 const posture = {
   mode: "folded", // "unfolded" | "folded"
@@ -919,7 +947,11 @@ const posture = {
 };
 function updatePosture(nativeInfo) {
   const w = window.innerWidth || document.documentElement.clientWidth || 390;
+  recordFullStageMetrics();
   layoutIME();
+  if (imeLayout && (window.scrollY || window.scrollX)) {
+    try { window.scrollTo(0, 0); } catch {}
+  }
   const h = stageHeight();
   posture.width = w;
   posture.height = h;
@@ -941,23 +973,31 @@ function updatePosture(nativeInfo) {
   if (pill) pill.textContent = label;
   if (session && session.live) {
     clampViewport();
-    applyStageTransform();
+    applyStageTransform(!!imeLayout);
     snapOrbToEdge(false);
     updateCursorDOM();
   }
 }
 window.__luxianFoldChange = function(status, w, h, top, bottom, left, right) {
+  const prevMode = posture.mode;
   if (typeof top === "number") document.documentElement.style.setProperty("--sat", top + "px");
   if (typeof bottom === "number") document.documentElement.style.setProperty("--sab", bottom + "px");
   if (typeof left === "number") document.documentElement.style.setProperty("--sal", left + "px");
   if (typeof right === "number") document.documentElement.style.setProperty("--sar", right + "px");
   updatePosture({ status, w, h });
-  if (session && session.live) {
+  if (session && session.live && prevMode !== posture.mode) {
     showToast(posture.mode === "unfolded" ? "已切换展开大屏态（连接保持在线）" : "已切换合盖外屏态（连接保持在线）");
   }
 };
+window.__luxianKeyboardHeight = function(kbVp) {
+  nativeKeyboardHeight = Math.max(0, Number(kbVp) || 0);
+  updatePosture();
+};
 window.addEventListener("resize", () => updatePosture());
-if (window.visualViewport) window.visualViewport.addEventListener("resize", () => updatePosture());
+if (window.visualViewport) {
+  window.visualViewport.addEventListener("resize", () => updatePosture());
+  window.visualViewport.addEventListener("scroll", () => updatePosture());
+}
 
 function nativeScreenQuality(fps = 60, matchPortrait = false, isWAN = false) {
   // Huawei Pura Max / foldable razor-sharp resolution capped safely within H.264 Level 5.0 hardware decode limits
@@ -2459,6 +2499,7 @@ function enterLive(s) {
   document.getElementById("connectOverlay").classList.add("hidden");
   document.getElementById("homeView").classList.add("hidden");
   document.getElementById("remoteView").classList.remove("hidden");
+  try { window.LuXianHarmony?.setImmersive?.(true); } catch {}
 
   const rv = document.getElementById("remoteVideo");
   const ov = document.getElementById("videoWaitOverlay");
@@ -2643,6 +2684,7 @@ function finishSession(s, reason, noAutoReconnect) {
   document.getElementById("connectOverlay").classList.add("hidden");
   document.getElementById("remoteView").classList.add("hidden");
   document.getElementById("homeView").classList.remove("hidden");
+  try { window.LuXianHarmony?.setImmersive?.(false); } catch {}
   if (reason) showHomeNotice(reason, !s.userClosed && !s.peerStopped);
 }
 
@@ -2676,7 +2718,7 @@ const vp = {
 };
 
 function getBaseVideoRect() {
-  const cw = window.innerWidth || 1;
+  const cw = (imeLayout && imeLayout.width > 0) ? imeLayout.width : (window.innerWidth || 1);
   const ch = stageHeight();
   const v = document.getElementById("remoteVideo");
   const vw = (v && v.videoWidth) || (session && session.quality.Width) || 1920;
@@ -2689,7 +2731,7 @@ function getBaseVideoRect() {
 
 function clampViewport() {
   vp.scale = Math.max(1.0, Math.min(4.0, vp.scale));
-  const cw = window.innerWidth || 1, ch = stageHeight();
+  const cw = (imeLayout && imeLayout.width > 0) ? imeLayout.width : (window.innerWidth || 1), ch = stageHeight();
   if (vp.scale <= 1.005) {
     vp.scale = 1.0;
     vp.panX = 0;
@@ -2702,11 +2744,30 @@ function clampViewport() {
   }
 }
 
-function applyStageTransform() {
+function applyStageTransform(smoothIME = false) {
+  const rv = document.getElementById("remoteView");
   const el = document.getElementById("stageTransform");
+  const vid = document.getElementById("remoteVideo");
+  const lockW = imeLayout ? imeLayout.width + "px" : "";
+  const lockH = imeLayout ? imeLayout.height + "px" : "";
+  if (rv) {
+    rv.style.width = lockW;
+    rv.style.height = lockH;
+    rv.style.right = imeLayout ? "auto" : "";
+    rv.style.bottom = imeLayout ? "auto" : "";
+  }
+  if (vid) {
+    vid.style.width = lockW;
+    vid.style.height = lockH;
+  }
   if (el) {
-    el.style.height = imeLayout ? imeLayout.height + "px" : "";
+    el.classList.toggle("ime-pan", !!smoothIME && !vp.dragging);
+    el.style.width = lockW;
+    el.style.height = lockH;
     el.style.transform = `translate3d(${vp.panX.toFixed(1)}px,${(vp.panY - imeLift()).toFixed(1)}px,0) scale(${vp.scale.toFixed(4)})`;
+  }
+  if (typeof applyOrbPosition === "function" && session && session.live) {
+    applyOrbPosition();
   }
   const hud = document.getElementById("zoomHud");
   const txt = document.getElementById("zoomHudText");
@@ -2842,16 +2903,17 @@ function finishTap(s) {
 function imeTap(s, u, v, twice) {
   const prev = s.imeProbe;
   const now = performance.now();
-  const near = twice && prev && now - prev.at < 550 &&
-    Math.abs(prev.u-u) < .015 && Math.abs(prev.v-v) < .015;
+  const near = twice && prev && now - prev.at < 650 &&
+    Math.abs(prev.u-u) < .025 && Math.abs(prev.v-v) < .025;
   const seq = s.imeSeq = (s.imeSeq || 0) + 1;
   s.imeProbe = {seq, u, v, at:now, twice, previous:near ? prev.seq : 0};
-  if (near && (prev.editable === true || (prev.editable == null && s.cursorShape === "ibeam"))) openIME();
+  // Strictly require host-confirmed editable input on double-tap (never guess from ibeam cursor!)
+  if (near && prev.editable === true) openIME();
   return seq;
 }
 function acceptIMEProbe(s, msg) {
   const p = s.imeProbe;
-  if (!p || s !== session || !s.live || !s.controlling || s.ended || performance.now()-p.at > 800) return;
+  if (!p || s !== session || !s.live || !s.controlling || s.ended || performance.now()-p.at > 1400) return;
   if (msg.seq !== p.seq && (!p.previous || msg.seq !== p.previous || p.editable != null)) return;
   if (msg.seq === p.seq) p.editable = msg.editable === true;
   if (p.twice && msg.editable === true && !p.opened) {
@@ -2883,7 +2945,8 @@ const resetTouch = (() => {
   let tStart = 0, lastTapAt = 0;
   let lastDirectTap = { at: 0, x: 0, y: 0, u: 0.5, v: 0.5 };
   let p0 = { x: 0, y: 0 }, pPrev = { x: 0, y: 0 }, moved = 0;
-  let edgeStarted = false;
+  let edgeStarted = false, vEdgeStarted = false;
+  let lastNativeBarHideAt = 0;
   let ignoreOneFingerUntil = 0;
   let longTimer = null, longFired = false;
   let dragHeld = false;
@@ -2996,7 +3059,15 @@ const resetTouch = (() => {
       moved = 0;
       longFired = false;
       const vw = window.innerWidth || 390;
+      const vh = window.innerHeight || 844;
       edgeStarted = (p0.x <= 14 || p0.x >= vw - 14);
+      vEdgeStarted = (p0.y <= 18 || p0.y >= vh - 18);
+      if (vEdgeStarted) {
+        try { window.LuXianHarmony?.notifyEdgeTouch?.(); } catch {}
+      } else if (!edgeStarted && now - lastNativeBarHideAt > 450) {
+        lastNativeBarHideAt = now;
+        try { window.LuXianHarmony?.notifyDesktopTouch?.(); } catch {}
+      }
 
       if (!session.controlling) return;
 
@@ -3024,16 +3095,16 @@ const resetTouch = (() => {
         // Direct-Touch: pre-position pointer IMMEDIATELY at landing pixel p0 (unless system back-gesture edge)
         // so hover/focus is already armed before finger lifts → zero perceived tap latency!
         const uv = screenToRemoteUV(p0.x, p0.y);
-        // Smart Double-Tap Anchor: if 2nd tap lands within 320ms & 28px of 1st tap, snap to exact same (u,v)!
-        const snapDouble = (lastDirectTap.at > 0 && now - lastDirectTap.at < 320 && Math.hypot(p0.x - lastDirectTap.x, p0.y - lastDirectTap.y) <= 28);
+        // Smart Double-Tap Anchor: if 2nd tap lands within 420ms & 36px of 1st tap, snap to exact same (u,v)!
+        const snapDouble = (lastDirectTap.at > 0 && now - lastDirectTap.at < 420 && Math.hypot(p0.x - lastDirectTap.x, p0.y - lastDirectTap.y) <= 36);
         const targetU = snapDouble ? lastDirectTap.u : uv.u;
         const targetV = snapDouble ? lastDirectTap.v : uv.v;
         vp.cursorU = targetU; vp.cursorV = targetV;
-        if (!edgeStarted) {
+        if (!edgeStarted && !vEdgeStarted) {
           sendMove(targetU, targetV);
         }
         longTimer = setTimeout(() => {
-          if (mode === "one" && !edgeStarted && moved < 11 && session && session.controlling && session.touchMode === "direct") {
+          if (mode === "one" && !edgeStarted && !vEdgeStarted && moved < 11 && session && session.controlling && session.touchMode === "direct") {
             longFired = true;
             sendClick(1, targetU, targetV);
             haptic(16);
@@ -3093,8 +3164,9 @@ const resetTouch = (() => {
         const dv = (dy * gain) / Math.max(1, r.h);
         sendMove(vp.cursorU + du, vp.cursorV + dv);
       } else if (!longFired) {
-        // Keep the system back gesture clear. Never abandon a held button.
-        if (!dragHeld && edgeStarted && Math.abs(cur.x - p0.x) > Math.abs(cur.y - p0.y) && distFromStart > 12) {
+        // Keep system side-back, top-down notification bar, and bottom-up Dock swipe gestures clear without dragging remote windows!
+        if (!dragHeld && ((edgeStarted && Math.abs(cur.x - p0.x) > Math.abs(cur.y - p0.y)) ||
+            (vEdgeStarted && Math.abs(cur.y - p0.y) > Math.abs(cur.x - p0.x))) && distFromStart > 12) {
           mode = "idle";
           clearLong();
           clearDragTimer();
@@ -3165,26 +3237,29 @@ const resetTouch = (() => {
           sendMove(uv.u, uv.v);
         }
         pPrev = end;
-        if (!dragHeld && !edgeStarted && distance >= 10 && distance >= moved * 0.85) beginDrag();
+        if (!dragHeld && !edgeStarted && !vEdgeStarted && distance >= 10 && distance >= moved * 0.85) beginDrag();
       }
       const distFromStart = Math.hypot(pPrev.x - p0.x, pPrev.y - p0.y);
       if (dragHeld) {
-        releaseDrag(session.touchMode === "touchpad" && lastTapAt > 0 && tStart-lastTapAt < 280 && moved < 10 && elapsed < 300);
+        releaseDrag(session.touchMode === "touchpad" && lastTapAt > 0 && tStart-lastTapAt < 340 && moved < 10 && elapsed < 300);
         lastTapAt = 0;
         lastDirectTap.at = 0;
       } else if (!longFired && distFromStart < 15 && moved < 22 && elapsed < 420 && session.controlling) {
         if (session.touchMode === "touchpad") {
-          sendClick(0, vp.cursorU, vp.cursorV);
+          const isDouble = (lastTapAt > 0 && now - lastTapAt < 420);
+          sendClick(0, vp.cursorU, vp.cursorV, isDouble);
           showTouchpadRipple(vp.cursorU, vp.cursorV);
-          lastTapAt = now;
+          lastTapAt = isDouble ? 0 : now;
+          if (imeLayout) { imeLayout.v = vp.cursorV; layoutIME(); applyStageTransform(true); }
         } else {
           // Pinpoint click at landing coordinate p0 (with smart double-tap anchor!)
           const uv = screenToRemoteUV(p0.x, p0.y);
-          const isDouble = (lastDirectTap.at > 0 && now - lastDirectTap.at < 320 && Math.hypot(p0.x - lastDirectTap.x, p0.y - lastDirectTap.y) <= 28);
+          const isDouble = (lastDirectTap.at > 0 && now - lastDirectTap.at < 420 && Math.hypot(p0.x - lastDirectTap.x, p0.y - lastDirectTap.y) <= 36);
           const clickU = isDouble ? lastDirectTap.u : uv.u;
           const clickV = isDouble ? lastDirectTap.v : uv.v;
           sendClick(0, clickU, clickV, isDouble);
           lastDirectTap = { at: isDouble ? 0 : now, x: p0.x, y: p0.y, u: clickU, v: clickV };
+          if (imeLayout) { imeLayout.v = clickV; layoutIME(); applyStageTransform(true); }
         }
         haptic(8);
       }
@@ -3238,9 +3313,10 @@ function applyOrbPosition() {
   const ins = safeInsets();
   const minX = Math.max(0, ins.left);
   const maxX = Math.max(minX, window.innerWidth - sz - ins.right);
-  // Strictly keep orb AWAY from top status bar/camera punch-hole AND bottom home gesture bar!
+  // Strictly keep orb AWAY from top status bar/camera punch-hole, bottom gesture bar, AND open soft keyboard!
   const minY = Math.max(60, ins.top + 56);
-  const maxY = Math.max(minY, window.innerHeight - sz - Math.max(64, ins.bottom + 56));
+  const availH = (imeLayout && imeLayout.visible && imeLayout.bottom > 0) ? (imeLayout.bottom - sz - 14) : (window.innerHeight - sz - Math.max(64, ins.bottom + 56));
+  const maxY = Math.max(minY, availH);
   orbPos.x = Math.max(minX, Math.min(maxX, orbPos.x));
   orbPos.y = Math.max(minY, Math.min(maxY, orbPos.y));
   orb.style.left = orbPos.x + "px";
@@ -3512,14 +3588,16 @@ let imeComposing = false;
 function openIME() {
   if (!session || !session.controlling) { showToast("请先开启键鼠控制"); return; }
   closeOrbPanel();
+  recordFullStageMetrics();
   if (session.imeProbe) session.imeProbe.opened = true;
   if (!imeLayout) {
-    imeLayout = {width:innerWidth, height:innerHeight, lift:0, visible:false, v:vp.cursorV};
+    const fullH = Math.max(window.innerHeight || 1, fullStageMetrics.height || 1);
+    imeLayout = {width: innerWidth, height: fullH, lift: 0, visible: false, v: vp.cursorV};
     imeProxy.value = "";
   }
   imeLayout.v = vp.cursorV;
   layoutIME();
-  applyStageTransform();
+  applyStageTransform(true);
   imeProxy.focus({preventScroll:true});
   try { navigator.virtualKeyboard?.show(); } catch {}
 }
@@ -3530,7 +3608,7 @@ function closeIME() {
   imeComposing = false;
   imeProxy.value = "";
   imeProxy.blur();
-  applyStageTransform();
+  applyStageTransform(true);
 }
 document.getElementById("btnKeyboard").addEventListener("click", openIME);
 imeProxy.addEventListener("blur", closeIME);

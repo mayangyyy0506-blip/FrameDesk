@@ -1,12 +1,12 @@
 {
-  "version": "0.1.0-alpha.24",
-  "versionCode": 10024,
-  "nativeVersionCode": 10023,
-  "bundleUrl": "https://cdn.jsdelivr.net/gh/mayangyyy0506-blip/FrameDesk@v0.1.0-alpha.24/apps/mobile-web/index.html",
+  "version": "0.1.0-alpha.27",
+  "versionCode": 10027,
+  "nativeVersionCode": 10027,
+  "bundleUrl": "https://cdn.jsdelivr.net/gh/mayangyyy0506-blip/FrameDesk@v0.1.0-alpha.27/apps/mobile-web/index.html",
   "fallbackBundleUrls": [
-    "https://fastly.jsdelivr.net/gh/mayangyyy0506-blip/FrameDesk@v0.1.0-alpha.24/apps/mobile-web/index.html",
+    "https://fastly.jsdelivr.net/gh/mayangyyy0506-blip/FrameDesk@v0.1.0-alpha.27/apps/mobile-web/index.html",
     "https://github.com/mayangyyy0506-blip/FrameDesk/releases/latest/download/LuXian-Mobile-OTA.html"
   ],
   "hapUrl": "https://github.com/mayangyyy0506-blip/FrameDesk/releases/latest/download/LuXian-HarmonyOS-unsigned.hap",
-  "notes": "绕过电脑代理 Fake-IP 虚拟网卡恢复真公网 IPv4 直连 + 修复 Windows 5G 虚拟网卡干扰与防火墙放行 + 支持家里路由器 UPnP/端口映射 0元无限流量 TCP 穿墙直连 + 移除 500MB 限流中继"
+  "notes": "修复鸿蒙 ArkTS AppStorage 窗口 Proxy 包装导致状态栏与底部导航条隐藏失效问题 + 无操作自动隐藏与边缘滑动呼出 + Mac/Windows 全应用双击输入栏弹键盘 + UU 风格等比上移"
 }

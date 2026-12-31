@@ -1204,6 +1204,18 @@ final class MacHost: NSObject, ObservableObject {
 
     // Accessibility calls may block on another app. Keep one bounded lookup
     // off the control and capture queues. Never fetch the field's contents.
+    private static func warmElectronAccessibility() {
+        guard AXIsProcessTrusted() else { return }
+        DispatchQueue.global(qos: .utility).async {
+            let myPid = ProcessInfo.processInfo.processIdentifier
+            for app in NSWorkspace.shared.runningApplications where app.activationPolicy == .regular && app.processIdentifier != myPid {
+                let appEl = AXUIElementCreateApplication(app.processIdentifier)
+                AXUIElementSetMessagingTimeout(appEl, 0.05)
+                _ = AXUIElementSetAttributeValue(appEl, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+            }
+        }
+    }
+
     private var checkingEditor = false
     private func probeEditor(_ msg: [String: Any], channel: RTCDataChannel) {
         guard !checkingEditor, let seq = msg["imeProbe"] as? Int, seq > 0,
@@ -1214,7 +1226,13 @@ final class MacHost: NSObject, ObservableObject {
         let point = CGPoint(x: bounds.minX + x * bounds.width, y: bounds.minY + y * bounds.height)
         checkingEditor = true
         DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.045) { [weak self] in
-            let editable = Self.editableAtPoint(point)
+            var res = Self.editableProbeAtPoint(point)
+            if !res.editable && res.wokeElectron {
+                // Newly launched Electron/Chromium app just enabled AXManualAccessibility; give renderer ~115ms to populate AX tree.
+                Thread.sleep(forTimeInterval: 0.115)
+                res = Self.editableProbeAtPoint(point)
+            }
+            let editable = res.editable
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.checkingEditor = false
@@ -1224,14 +1242,23 @@ final class MacHost: NSObject, ObservableObject {
         }
     }
 
-    private static func editableAtPoint(_ point: CGPoint) -> Bool {
-        guard AXIsProcessTrusted() else { return false }
+    static func editableAtPoint(_ point: CGPoint) -> Bool {
+        editableProbeAtPoint(point).editable
+    }
+
+    private static func editableProbeAtPoint(_ point: CGPoint) -> (editable: Bool, wokeElectron: Bool) {
+        guard AXIsProcessTrusted() else { return (false, false) }
         let system = AXUIElementCreateSystemWide()
         AXUIElementSetMessagingTimeout(system, 0.10)
         func attribute(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
             var value: CFTypeRef?
             if AXUIElementCopyAttributeValue(element, name as CFString, &value) != .success { return nil }
             return value
+        }
+        func isNonTextControl(_ element: AXUIElement) -> Bool {
+            guard let role = attribute(element, "AXRole") as? String else { return false }
+            return ["AXButton", "AXPopUpButton", "AXCheckBox", "AXRadioButton", "AXMenuItem",
+                    "AXMenuButton", "AXTab", "AXToolbar", "AXScrollBar", "AXLink", "AXSlider"].contains(role)
         }
         func editor(_ element: AXUIElement) -> Bool {
             guard attribute(element, "AXEnabled") as? Bool != false,
@@ -1246,20 +1273,94 @@ final class MacHost: NSObject, ObservableObject {
             }
             return false
         }
+
+        var wokeElectron = false
+        func ensureAppManualAX(_ pid: pid_t) -> AXUIElement? {
+            guard pid > 0 && pid != ProcessInfo.processInfo.processIdentifier else { return nil }
+            let appEl = AXUIElementCreateApplication(pid)
+            AXUIElementSetMessagingTimeout(appEl, 0.08)
+            let wasManual = (attribute(appEl, "AXManualAccessibility") as? Bool) == true
+            if !wasManual {
+                if AXUIElementSetAttributeValue(appEl, "AXManualAccessibility" as CFString, kCFBooleanTrue) == .success {
+                    if (attribute(appEl, "AXManualAccessibility") as? Bool) != true {
+                        // Electron accepts AXManualAccessibility=true even while reading back false initially
+                        wokeElectron = true
+                    }
+                }
+            }
+            return appEl
+        }
+
+        var candidateApps: [AXUIElement] = []
+        var seenPids = Set<pid_t>()
+        if let frontPid = NSWorkspace.shared.frontmostApplication?.processIdentifier, seenPids.insert(frontPid).inserted,
+           let frontApp = ensureAppManualAX(frontPid) {
+            candidateApps.append(frontApp)
+        }
+
+        var blockedByControl = false
         var hit: AXUIElement?
         if AXUIElementCopyElementAtPosition(system, Float(point.x), Float(point.y), &hit) == .success, let hit {
-            if editor(hit) { return true }
+            var hitPid: pid_t = 0
+            if AXUIElementGetPid(hit, &hitPid) == .success, hitPid > 0, seenPids.insert(hitPid).inserted,
+               let hitApp = ensureAppManualAX(hitPid) {
+                candidateApps.insert(hitApp, at: 0)
+            }
+            // Walk hit element and up to 10 ancestors (handles rich-text / Electron contenteditable inner spans & wrappers)
+            var cur: AXUIElement? = hit
+            for _ in 0..<10 {
+                guard let el = cur else { break }
+                if editor(el) { return (true, false) }
+                if isNonTextControl(el) {
+                    blockedByControl = true
+                    break
+                }
+                if let parent = attribute(el, kAXParentAttribute as String), CFGetTypeID(parent) == AXUIElementGetTypeID() {
+                    cur = (parent as! AXUIElement)
+                } else {
+                    break
+                }
+            }
         }
-        guard let current = attribute(system, "AXFocusedUIElement"),
-              CFGetTypeID(current) == AXUIElementGetTypeID() else { return false }
-        let focused = current as! AXUIElement
-        guard editor(focused), let origin = attribute(focused, "AXPosition"),
-              let size = attribute(focused, "AXSize"), CFGetTypeID(origin) == AXValueGetTypeID(),
-              CFGetTypeID(size) == AXValueGetTypeID() else { return false }
-        var p = CGPoint.zero, sz = CGSize.zero
-        guard AXValueGetValue(origin as! AXValue, .cgPoint, &p),
-              AXValueGetValue(size as! AXValue, .cgSize, &sz) else { return false }
-        return CGRect(origin: p, size: sz).insetBy(dx: -3, dy: -3).contains(point)
+
+        if blockedByControl { return (false, false) }
+
+        // Check focused UI element on target app(s) & systemWide (handles Electron / Antigravity / WeChat padded input cards
+        // where clicking inside the card focuses the inner AXTextArea even when hit-test landed on an outer wrapper div!)
+        var focusedCandidates: [AXUIElement] = []
+        for appEl in candidateApps {
+            if let f = attribute(appEl, kAXFocusedUIElementAttribute as String), CFGetTypeID(f) == AXUIElementGetTypeID() {
+                focusedCandidates.append(f as! AXUIElement)
+            }
+        }
+        if let fSys = attribute(system, "AXFocusedUIElement"), CFGetTypeID(fSys) == AXUIElementGetTypeID() {
+            focusedCandidates.append(fSys as! AXUIElement)
+        }
+
+        for startFocused in focusedCandidates {
+            var cur: AXUIElement? = startFocused
+            for _ in 0..<5 {
+                guard let fEl = cur else { break }
+                if editor(fEl),
+                   let origin = attribute(fEl, "AXPosition"),
+                   let size = attribute(fEl, "AXSize"),
+                   CFGetTypeID(origin) == AXValueGetTypeID(),
+                   CFGetTypeID(size) == AXValueGetTypeID() {
+                    var p = CGPoint.zero, sz = CGSize.zero
+                    if AXValueGetValue(origin as! AXValue, .cgPoint, &p),
+                       AXValueGetValue(size as! AXValue, .cgSize, &sz),
+                       CGRect(origin: p, size: sz).insetBy(dx: -24, dy: -32).contains(point) {
+                        return (true, false)
+                    }
+                }
+                if let parent = attribute(fEl, kAXParentAttribute as String), CFGetTypeID(parent) == AXUIElementGetTypeID() {
+                    cur = (parent as! AXUIElement)
+                } else {
+                    break
+                }
+            }
+        }
+        return (false, wokeElectron && focusedCandidates.isEmpty)
     }
 
     private func sendControl(_ obj: [String: Any]) {
@@ -1373,6 +1474,7 @@ extension MacHost: RTCPeerConnectionDelegate, RTCDataChannelDelegate {
             case "activate":
                 self.inputActive = self.allowInput
                 self.capture?.setShowCursor(!self.inputActive)
+                if self.inputActive { Self.warmElectronAccessibility() }
             case "pause":
                 self.inputActive = false
                 self.injector.releaseAll()
