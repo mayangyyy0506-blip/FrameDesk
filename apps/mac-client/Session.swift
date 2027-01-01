@@ -91,6 +91,7 @@ final class Session: NSObject, ObservableObject {
         super.init()
         self.surface.fillMode = self.fillMode
         surface.input.send = { [weak self] packet in self?.send(packet) }
+        surface.input.isChannelCongested = { [weak self] in (self?.dc?.bufferedAmount ?? 0) > 512 }
         surface.input.onUnlock = { [weak self] in
             guard let self else { return }
             self.locked = false

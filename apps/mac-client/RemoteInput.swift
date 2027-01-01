@@ -150,6 +150,7 @@ struct PointerTransform {
 
 struct PointerAccumulator {
     private var x: Double = 0, y: Double = 0
+    var hasPending: Bool { abs(x) >= 1 || abs(y) >= 1 }
     mutating func add(_ dx: Double, _ dy: Double) {
         guard dx.isFinite, dy.isFinite else { return }
         x += dx
@@ -170,6 +171,7 @@ struct PointerAccumulator {
 /// event taps, global monitors or accessibility privileges are needed.
 final class RemoteInput: NSView, NSTextInputClient {
     var send: (([String: Any]) -> Void)?
+    var isChannelCongested: (() -> Bool)?
     var onUnlock: (() -> Void)?
     var onTopCenterHover: ((Bool) -> Void)?
     var onToggleFullscreen: (() -> Void)?
@@ -220,9 +222,12 @@ final class RemoteInput: NSView, NSTextInputClient {
     private var previousPointer: CGPoint?
     private var state = RemoteKeys()
     private var pending: CGPoint?
+    private var lastSentMove: CGPoint?
     private var movement = PointerAccumulator()
     private var wheel = PointerAccumulator()
     private var timer: Timer?
+    private var wheelTimer: Timer?
+    private var lastWheelFlushAt: Double = 0
     private var composing = ""
     private var selection = NSRange(location: 0, length: 0)
     private var commandEvent: NSEvent?
@@ -339,7 +344,11 @@ final class RemoteInput: NSView, NSTextInputClient {
         buttonDownAt.removeAll()
         timer?.invalidate()
         timer = nil
+        wheelTimer?.invalidate()
+        wheelTimer = nil
         pending = nil
+        lastSentMove = nil
+        lastWheelFlushAt = 0
         movement = PointerAccumulator()
         wheel = PointerAccumulator()
         state = RemoteKeys()
@@ -518,9 +527,48 @@ final class RemoteInput: NSView, NSTextInputClient {
         guard active else { return }
         if let point = pending {
             pending = nil
+            lastSentMove = point
             send?(["type":"move", "x":point.x, "y":point.y])
         }
         if let packet = movement.take("relative") { send?(packet) }
+        flushWheel(force: true)
+    }
+
+    private func flushWheel(force: Bool) {
+        wheelTimer?.invalidate()
+        wheelTimer = nil
+        guard active else { return }
+        guard wheel.hasPending else { return }
+        let now = CACurrentMediaTime()
+        let sinceLast = now - lastWheelFlushAt
+        if !force && (sinceLast < 0.008 || (isChannelCongested?() ?? false)) {
+            let wait = sinceLast < 0.008 ? max(0.002, 0.008 - sinceLast) : 0.008
+            let t = Timer(timeInterval: wait, repeats: false) { [weak self] _ in
+                MainActor.assumeIsolated { self?.flushWheel(force: false) }
+            }
+            RunLoop.main.add(t, forMode: .common)
+            wheelTimer = t
+            return
+        }
+        if let point = pending {
+            pending = nil
+            lastSentMove = point
+            send?(["type":"move", "x":point.x, "y":point.y])
+        }
+        if let packet = wheel.take("wheel") {
+            lastWheelFlushAt = now
+            send?(packet)
+        }
+    }
+
+    static func preciseWheelDelta(_ delta: Double) -> Double {
+        guard delta.isFinite, delta != 0 else { return 0 }
+        let sign = delta < 0 ? -1.0 : 1.0
+        let mag = abs(delta)
+        // Pure 1:1 linear precision up to 6pt/frame for line-accurate text alignment;
+        // smoothly strip macOS's built-in non-linear trackpad acceleration above 6pt/frame.
+        let linearized = mag <= 6.0 ? mag : (6.0 + pow(mag - 6.0, 0.75) * 1.35)
+        return sign * linearized * 1.75
     }
 
     private func flushDelayedUp(for button: Int) {
@@ -618,17 +666,40 @@ final class RemoteInput: NSView, NSTextInputClient {
 
     override func scrollWheel(with event: NSEvent) {
         guard active else { return }
+        if event.hasPreciseScrollingDeltas {
+            // Drop synthetic post-lift macOS inertia so remote text stops immediately
+            // where fingers stop/lift instead of double-coasting on Windows smooth scroll.
+            if !event.momentumPhase.isEmpty { return }
+            if event.phase == .ended || event.phase == .cancelled {
+                flushWheel(force: true)
+                wheel = PointerAccumulator()
+                return
+            }
+            if event.phase == .began || event.phase == .mayBegin {
+                wheel = PointerAccumulator()
+            }
+        }
         if !locked {
             guard let p = position(event, dragging: state.dragging) else { return }
-            pending = p
+            if let last = lastSentMove {
+                if hypot(p.x - last.x, p.y - last.y) > 0.0002 {
+                    pending = p
+                }
+            } else {
+                pending = p
+            }
         }
-        flush()
+        if pending != nil || movement.hasPending {
+            flush()
+        }
         modifiers(event.modifierFlags)
-        // NSEvent already incorporates Mac's natural scrolling direction.
-        // Boost precise trackpad deltas (3 -> 8) so Windows pages & lists scroll smoothly without lag.
-        let scale: Double = event.hasPreciseScrollingDeltas ? 8 : 120
-        wheel.add(-event.scrollingDeltaX * scale, event.scrollingDeltaY * scale)
-        if let packet = wheel.take("wheel") { send?(packet) }
+        if event.hasPreciseScrollingDeltas {
+            wheel.add(Self.preciseWheelDelta(-event.scrollingDeltaX),
+                      Self.preciseWheelDelta(event.scrollingDeltaY))
+        } else {
+            wheel.add(-event.scrollingDeltaX * 120.0, event.scrollingDeltaY * 120.0)
+        }
+        flushWheel(force: false)
     }
 
     // Text mode is explicit. Marked composition stays on the Mac. Only commits

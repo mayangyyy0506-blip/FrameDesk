@@ -134,8 +134,10 @@ func (s *session) accept(ch *webrtc.DataChannel) {
 		case <-s.ctx.Done():
 		case s.packets <- m.Data:
 		default:
-			// Never disconnect over a high-polling-rate mouse move burst; drop stale moves only.
-			if strings.Contains(string(m.Data), `"type":"move"`) || strings.Contains(string(m.Data), `"type": "move"`) {
+			// Never disconnect over a high-polling-rate mouse move or scroll wheel burst; drop stale move/wheel only.
+			raw := string(m.Data)
+			if strings.Contains(raw, `"type":"move"`) || strings.Contains(raw, `"type": "move"`) ||
+				strings.Contains(raw, `"type":"wheel"`) || strings.Contains(raw, `"type": "wheel"`) {
 				return
 			}
 			s.cancel(errors.New("输入队列已满，已断开"))
@@ -644,33 +646,38 @@ func (s *session) control(ch *webrtc.DataChannel) error {
 	}
 	lastClipText := ""
 	clipCheckAt := time.Now()
+	var staged []byte
 	for {
 		var b []byte
-		select {
-		case <-s.ctx.Done():
-			return context.Cause(s.ctx)
-		case <-tick.C:
-			if ch != nil && ch.ReadyState() == webrtc.DataChannelStateOpen {
-				if active && s.sync.CursorShape != nil {
-					if shape := s.sync.CursorShape(); shape != "" && shape != lastShape {
-						lastShape = shape
-						msg, _ := json.Marshal(map[string]any{"type": "cursorShape", "shape": shape})
-						_ = ch.SendText(string(msg))
-					}
-				}
-				if s.sync.ClipboardSeq != nil && s.sync.ReadClipboard != nil && time.Since(clipCheckAt) >= 350*time.Millisecond {
-					clipCheckAt = time.Now()
-					if seq := s.sync.ClipboardSeq(); seq != 0 && seq != lastClipSeq {
-						lastClipSeq = seq
-						if txt := s.sync.ReadClipboard(); txt != "" && txt != lastClipText && len(txt) <= 6000 {
-							lastClipText = txt
-							msg, _ := json.Marshal(map[string]any{"type": "clipboard", "text": txt})
+		if staged != nil {
+			b, staged = staged, nil
+		} else {
+			select {
+			case <-s.ctx.Done():
+				return context.Cause(s.ctx)
+			case <-tick.C:
+				if ch != nil && ch.ReadyState() == webrtc.DataChannelStateOpen {
+					if active && s.sync.CursorShape != nil {
+						if shape := s.sync.CursorShape(); shape != "" && shape != lastShape {
+							lastShape = shape
+							msg, _ := json.Marshal(map[string]any{"type": "cursorShape", "shape": shape})
 							_ = ch.SendText(string(msg))
 						}
 					}
+					if s.sync.ClipboardSeq != nil && s.sync.ReadClipboard != nil && time.Since(clipCheckAt) >= 350*time.Millisecond {
+						clipCheckAt = time.Now()
+						if seq := s.sync.ClipboardSeq(); seq != 0 && seq != lastClipSeq {
+							lastClipSeq = seq
+							if txt := s.sync.ReadClipboard(); txt != "" && txt != lastClipText && len(txt) <= 6000 {
+								lastClipText = txt
+								msg, _ := json.Marshal(map[string]any{"type": "clipboard", "text": txt})
+								_ = ch.SendText(string(msg))
+							}
+						}
+					}
 				}
+			case b = <-s.packets:
 			}
-		case b = <-s.packets:
 		}
 		if s.ctx.Err() != nil {
 			return context.Cause(s.ctx)
@@ -691,6 +698,7 @@ func (s *session) control(ch *webrtc.DataChannel) error {
 			Type     string
 			IMEProbe uint64
 			X, Y     *float64
+			DX, DY   *int
 			Down     *bool
 			Button   int
 			Seq      uint64
@@ -774,6 +782,59 @@ func (s *session) control(ch *webrtc.DataChannel) error {
 		default:
 			if !active {
 				return errors.New("未授权的键鼠消息，已断开")
+			}
+			// Coalesce consecutive queued move or wheel packets from network/touch bursts
+			// into a single Win32 SendInput call while strictly preserving causal FIFO order
+			// of buttons, keys, and probes via `staged`.
+			if data.Type == "move" {
+			drainMoves:
+				for {
+					select {
+					case next := <-s.packets:
+						var peek struct {
+							Type string
+							X, Y *float64
+						}
+						if json.Unmarshal(next, &peek) == nil && peek.Type == "move" &&
+							peek.X != nil && peek.Y != nil && *peek.X >= 0 && *peek.X <= 1 && *peek.Y >= 0 && *peek.Y <= 1 {
+							b = next
+							continue
+						}
+						staged = next
+						break drainMoves
+					default:
+						break drainMoves
+					}
+				}
+			} else if data.Type == "wheel" && data.DX != nil && data.DY != nil &&
+				*data.DX >= -32767 && *data.DX <= 32767 && *data.DY >= -32767 && *data.DY <= 32767 {
+				sumDX, sumDY := *data.DX, *data.DY
+				merged := false
+			drainWheels:
+				for {
+					select {
+					case next := <-s.packets:
+						var peek struct {
+							Type   string
+							DX, DY *int
+						}
+						if json.Unmarshal(next, &peek) == nil && peek.Type == "wheel" &&
+							peek.DX != nil && peek.DY != nil &&
+							*peek.DX >= -32767 && *peek.DX <= 32767 && *peek.DY >= -32767 && *peek.DY <= 32767 {
+							sumDX = max(-32767, min(32767, sumDX+*peek.DX))
+							sumDY = max(-32767, min(32767, sumDY+*peek.DY))
+							merged = true
+							continue
+						}
+						staged = next
+						break drainWheels
+					default:
+						break drainWheels
+					}
+				}
+				if merged {
+					b, _ = json.Marshal(map[string]any{"type": "wheel", "dx": sumDX, "dy": sumDY})
+				}
 			}
 			if err := s.input.Apply(b); err != nil {
 				if strings.Contains(err.Error(), "Windows 暂未接受输入") || strings.Contains(err.Error(), "Windows 未接受输入") {

@@ -38,6 +38,18 @@ final class MacInputInjector {
     private var lastClickPoint: CGPoint = .zero
     private var lastClickButton: Int = -1
     private var clickCount: Int64 = 0
+    private var wheelRemX: Double = 0
+    private var wheelRemY: Double = 0
+
+    static func consumeWheelPixels(dx: Int, dy: Int, remX: inout Double, remY: inout Double) -> (px: Int32, py: Int32) {
+        remY += Double(dy) / 1.5
+        remX += Double(-dx) / 1.5
+        let py = Int32(min(32767.0, max(-32767.0, remY)).rounded(.towardZero))
+        let px = Int32(min(32767.0, max(-32767.0, remX)).rounded(.towardZero))
+        remY -= Double(py)
+        remX -= Double(px)
+        return (px, py)
+    }
 
     // Reverse map from PC Scan Set 1 (bit 8 = extended E0) to macOS virtual key code.
     private static let scanToMac: [Int: CGKeyCode] = {
@@ -112,9 +124,12 @@ final class MacInputInjector {
             }
             postButton(button, down: down, at: lastPoint)
         case "wheel":
-            let dx = Int32((msg["dx"] as? NSNumber)?.intValue ?? 0)
-            let dy = Int32((msg["dy"] as? NSNumber)?.intValue ?? 0)
-            if let ev = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: dy / 4, wheel2: -dx / 4, wheel3: 0) {
+            let dx = (msg["dx"] as? NSNumber)?.intValue ?? 0
+            let dy = (msg["dy"] as? NSNumber)?.intValue ?? 0
+            let (px, py) = Self.consumeWheelPixels(dx: dx, dy: dy, remX: &wheelRemX, remY: &wheelRemY)
+            guard px != 0 || py != 0 else { return }
+            if let ev = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: py, wheel2: px, wheel3: 0) {
+                ev.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1)
                 ev.flags = modifiers
                 ev.post(tap: .cghidEventTap)
             }
@@ -233,5 +248,7 @@ final class MacInputInjector {
         }
         heldKeys.removeAll()
         modifiers = []
+        wheelRemX = 0
+        wheelRemY = 0
     }
 }

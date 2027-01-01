@@ -142,6 +142,26 @@ func PointerPosition(px, py, canvasW, canvasH, frameW, frameH float64, dragging,
 	return u, v, true
 }
 
+// NormalizeWheelDelta preserves exact 120-unit detents from notched physical
+// mouse wheels while linearizing high-velocity spikes from Windows Precision
+// Touchpads (sub-detent deltas where delta%120 != 0) so remote text scrolls 1:1.
+func NormalizeWheelDelta(delta int) int {
+	if delta == 0 || delta%120 == 0 {
+		return delta
+	}
+	sign := 1
+	mag := delta
+	if mag < 0 {
+		sign = -1
+		mag = -mag
+	}
+	if mag <= 36 {
+		return delta
+	}
+	compressed := 36.0 + math.Pow(float64(mag-36), 0.75)*1.4
+	return sign * int(math.Round(compressed))
+}
+
 type HandshakeResult struct {
 	SDP               string
 	Input             bool
@@ -390,6 +410,16 @@ func (s *Session) SendClipboard(text string) {
 		return
 	}
 	_ = s.SendJSON(map[string]any{"type": "clipboard", "text": text})
+}
+
+func (s *Session) BufferedAmount() uint64 {
+	s.mu.Lock()
+	ch := s.dc
+	s.mu.Unlock()
+	if ch == nil || ch.ReadyState() != webrtc.DataChannelStateOpen {
+		return 0
+	}
+	return ch.BufferedAmount()
 }
 
 func (s *Session) SendJSON(v any) error {

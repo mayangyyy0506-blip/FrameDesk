@@ -34,6 +34,7 @@ var (
 	getWindowLongPtrW  = user32.NewProc("GetWindowLongPtrW")
 	getClientRectW     = user32.NewProc("GetClientRect")
 	getWindowRectW     = user32.NewProc("GetWindowRect")
+	screenToClientW    = user32.NewProc("ScreenToClient")
 	monitorFromWindowW = user32.NewProc("MonitorFromWindow")
 	getMonitorInfoW    = user32.NewProc("GetMonitorInfoW")
 	defWindowProcW     = user32.NewProc("DefWindowProcW")
@@ -148,11 +149,16 @@ func RunViewerWindow(parent context.Context, target Target, store *trust.Store, 
 		centerX      int32
 		centerY      int32
 		ignoreWarp   bool
-		pendingMove  bool
-		pendingU     float64
-		pendingV     float64
-		lastMoveSent time.Time
-		cancelBtnR   vRect
+		pendingMove    bool
+		pendingU       float64
+		pendingV       float64
+		lastSentU      = -1.0
+		lastSentV      = -1.0
+		lastMoveSent   time.Time
+		pendingWheelDX int
+		pendingWheelDY int
+		lastWheelSent  time.Time
+		cancelBtnR     vRect
 		sess         *Session
 		sessMu       sync.Mutex
 		reconnecting atomic.Bool
@@ -232,7 +238,55 @@ func RunViewerWindow(parent context.Context, target Target, store *trust.Store, 
 		}
 		pendingMove = false
 		lastMoveSent = time.Now()
+		lastSentU, lastSentV = pendingU, pendingV
 		s.SendMove(pendingU, pendingV)
+	}
+
+	flushPendingWheel := func(force bool) {
+		s := currentSess()
+		if (pendingWheelDX == 0 && pendingWheelDY == 0) || s == nil || !live.Load() {
+			if s == nil || !live.Load() {
+				pendingWheelDX, pendingWheelDY = 0, 0
+			}
+			return
+		}
+		if !force && (time.Since(lastWheelSent) < 8*time.Millisecond || s.BufferedAmount() > 512) {
+			return
+		}
+		if pendingMove {
+			flushPendingMove()
+		}
+		dx := max(-32767, min(32767, pendingWheelDX))
+		dy := max(-32767, min(32767, pendingWheelDY))
+		pendingWheelDX, pendingWheelDY = 0, 0
+		lastWheelSent = time.Now()
+		if dx != 0 || dy != 0 {
+			s.SendWheel(dx, dy)
+		}
+	}
+
+	syncWheelCursor := func(lp uintptr) {
+		if relativeLock {
+			return
+		}
+		pt := vPoint{
+			x: int32(int16(lp & 0xffff)),
+			y: int32(int16((lp >> 16) & 0xffff)),
+		}
+		screenToClientW.Call(hwnd, uintptr(unsafe.Pointer(&pt)))
+		var r vRect
+		getClientRectW.Call(hwnd, uintptr(unsafe.Pointer(&r)))
+		cw := float64(r.right - r.left)
+		ch := float64(r.bottom - r.top)
+		fw := float64(frameW.Load())
+		fh := float64(frameH.Load())
+		if u, v, ok := PointerPosition(float64(pt.x), float64(pt.y), cw, ch, fw, fh, anyButtonHeld(), fillMode.Load()); ok {
+			du, dv := u-lastSentU, v-lastSentV
+			if lastSentU < 0 || du*du+dv*dv > 0.0002*0.0002 {
+				pendingU, pendingV = u, v
+				pendingMove = true
+			}
+		}
 	}
 
 	toggleFullscreen := func(enable bool) {
@@ -345,6 +399,7 @@ func RunViewerWindow(parent context.Context, target Target, store *trust.Store, 
 				for k := range heldButtons {
 					delete(heldButtons, k)
 				}
+				pendingWheelDX, pendingWheelDY = 0, 0
 				releaseCaptureW.Call()
 				if s := currentSess(); s != nil {
 					s.SendRelease()
@@ -377,9 +432,12 @@ func RunViewerWindow(parent context.Context, target Target, store *trust.Store, 
 				orb.show(false)
 			}
 			destroyWindowW.Call(h)
-		case 0x0113: // WM_TIMER (4ms flush + orb tick + 350ms clipboard sync)
+		case 0x0113: // WM_TIMER (4ms move / 8ms wheel flush + orb tick + 350ms clipboard sync)
 			if pendingMove && time.Since(lastMoveSent) >= 4*time.Millisecond {
 				flushPendingMove()
+			}
+			if pendingWheelDX != 0 || pendingWheelDY != 0 {
+				flushPendingWheel(false)
 			}
 			if live.Load() && orb != nil {
 				orb.tick()
@@ -461,6 +519,7 @@ func RunViewerWindow(parent context.Context, target Target, store *trust.Store, 
 				}
 			}
 			flushPendingMove()
+			flushPendingWheel(true)
 			if down {
 				if !anyButtonHeld() {
 					setCaptureW.Call(h)
@@ -480,17 +539,20 @@ func RunViewerWindow(parent context.Context, target Target, store *trust.Store, 
 			}
 		case 0x020A: // WM_MOUSEWHEEL
 			if s := currentSess(); live.Load() && s != nil {
-				flushPendingMove()
-				delta := int(int16((wp >> 16) & 0xffff))
-				s.SendWheel(0, delta)
+				syncWheelCursor(lp)
+				delta := NormalizeWheelDelta(int(int16((wp >> 16) & 0xffff)))
+				pendingWheelDY = max(-32767, min(32767, pendingWheelDY+delta))
+				flushPendingWheel(false)
 			}
 		case 0x020E: // WM_MOUSEHWHEEL
 			if s := currentSess(); live.Load() && s != nil {
-				flushPendingMove()
-				delta := int(int16((wp >> 16) & 0xffff))
-				s.SendWheel(delta, 0)
+				syncWheelCursor(lp)
+				delta := NormalizeWheelDelta(int(int16((wp >> 16) & 0xffff)))
+				pendingWheelDX = max(-32767, min(32767, pendingWheelDX+delta))
+				flushPendingWheel(false)
 			}
 		case 0x0100, 0x0101, 0x0104, 0x0105: // WM_KEYDOWN/UP, SYSKEYDOWN/UP
+			flushPendingWheel(true)
 			down := id == 0x0100 || id == 0x0104
 			scan := int((lp >> 16) & 0xff)
 			ext := (lp>>24)&1 != 0

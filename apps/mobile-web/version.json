@@ -1,12 +1,12 @@
 {
-  "version": "0.1.0-alpha.27",
-  "versionCode": 10027,
+  "version": "0.1.0-alpha.28",
+  "versionCode": 10028,
   "nativeVersionCode": 10027,
-  "bundleUrl": "https://cdn.jsdelivr.net/gh/mayangyyy0506-blip/FrameDesk@v0.1.0-alpha.27/apps/mobile-web/index.html",
+  "bundleUrl": "https://cdn.jsdelivr.net/gh/mayangyyy0506-blip/FrameDesk@v0.1.0-alpha.28/apps/mobile-web/index.html",
   "fallbackBundleUrls": [
-    "https://fastly.jsdelivr.net/gh/mayangyyy0506-blip/FrameDesk@v0.1.0-alpha.27/apps/mobile-web/index.html",
+    "https://fastly.jsdelivr.net/gh/mayangyyy0506-blip/FrameDesk@v0.1.0-alpha.28/apps/mobile-web/index.html",
     "https://github.com/mayangyyy0506-blip/FrameDesk/releases/latest/download/LuXian-Mobile-OTA.html"
   ],
   "hapUrl": "https://github.com/mayangyyy0506-blip/FrameDesk/releases/latest/download/LuXian-HarmonyOS-unsigned.hap",
-  "notes": "修复鸿蒙 ArkTS AppStorage 窗口 Proxy 包装导致状态栏与底部导航条隐藏失效问题 + 无操作自动隐藏与边缘滑动呼出 + Mac/Windows 全应用双击输入栏弹键盘 + UU 风格等比上移"
+  "notes": "三端双指滚动 1:1 线性跟手优化（鸿蒙 1.8px 零延迟启动与缩放自适应 + Mac 触控板去加速去合成惯性及亚像素连续注入 + Windows 帧级合并与零积压注入，精准停在目标文字）"
 }

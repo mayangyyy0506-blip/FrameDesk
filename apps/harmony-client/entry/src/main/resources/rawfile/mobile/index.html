@@ -371,7 +371,7 @@ body.posture-folded #orbPanel{padding:12px;border-radius:16px}
       <span id="pwaModeInfo">局域网 WebRTC 硬件解码</span>
     </div>
   </div>
-  <div id="appVersion">v0.1.0-alpha.27</div>
+  <div id="appVersion">v0.1.0-alpha.28</div>
 </div>
 
 <!-- ===== CONNECTING OVERLAY ===== -->
@@ -2480,9 +2480,10 @@ function bindControlChannel(s, dc) {
 
 function sendControl(obj) {
   if (!session || !session.dc || session.dc.readyState !== "open") return;
-  // Preserve the order of the last position and every discrete input.
-  if (session.pendingMove && obj.type !== "move" && obj.type !== "ping" && obj.type !== "keyframe") {
-    flushMove(session, true);
+  // Preserve strict causal ordering of pending pointer moves, wheel scrolls, and discrete inputs.
+  if (obj.type !== "move" && obj.type !== "wheel" && obj.type !== "ping" && obj.type !== "keyframe") {
+    if (session.pendingMove) flushMove(session, true);
+    if (session.pendingWheelX || session.pendingWheelY) flushWheel(session, true);
   }
   try { session.dc.send(JSON.stringify(obj)); } catch {}
 }
@@ -2642,6 +2643,8 @@ function finishSession(s, reason, noAutoReconnect) {
   clearTimeout(s.connectLimit);
   clearTimeout(s.discTimer);
   clearTimeout(s.iceOpenTimer);
+  clearTimeout(s.moveTimer);
+  clearTimeout(s.wheelTimer);
   clearInterval(s.trickleTimer);
   clearInterval(s.statsTimer);
   clearInterval(s.videoCheckTimer);
@@ -2889,6 +2892,58 @@ function sendMove(u, v) {
   if (session.touchMode === "touchpad") updateCursorDOM();
 }
 
+// Frame-paced (8ms) lossless wheel coalescer with SCTP backpressure guard:
+// Frame #1 sends at 0ms latency; rapid 120-240Hz touchmove samples coalesce
+// into one linear delta per frame so packets never queue or lag behind fingers.
+const WHEEL_FRAME_MS = 8;
+function flushWheel(s, force = false) {
+  if (!s || (!s.pendingWheelX && !s.pendingWheelY)) return;
+  if (s !== session || !s.controlling || !s.live || s.ended || !s.dc) {
+    s.pendingWheelX = 0;
+    s.pendingWheelY = 0;
+    clearTimeout(s.wheelTimer);
+    s.wheelTimer = null;
+    return;
+  }
+  const now = performance.now();
+  const sinceLast = now - (s.lastWheelSentAt || 0);
+  if (!force && (sinceLast < WHEEL_FRAME_MS || s.dc.bufferedAmount > MOVE_WATERMARK)) {
+    if (!s.wheelTimer) {
+      const wait = sinceLast < WHEEL_FRAME_MS ? Math.max(2, Math.ceil(WHEEL_FRAME_MS - sinceLast)) : WHEEL_FRAME_MS;
+      s.wheelTimer = setTimeout(() => {
+        s.wheelTimer = null;
+        flushWheel(s);
+      }, wait);
+    }
+    return;
+  }
+  const dx = Math.max(-32767, Math.min(32767, Math.trunc(s.pendingWheelX)));
+  const dy = Math.max(-32767, Math.min(32767, Math.trunc(s.pendingWheelY)));
+  s.pendingWheelX = 0;
+  s.pendingWheelY = 0;
+  clearTimeout(s.wheelTimer);
+  s.wheelTimer = null;
+  if (dx === 0 && dy === 0) return;
+  s.lastWheelSentAt = now;
+  if (s.pendingMove) flushMove(s, true);
+  sendControl({ type: "wheel", dx, dy });
+}
+
+function queueWheel(dx, dy) {
+  if (!session || !session.controlling || (dx === 0 && dy === 0)) return;
+  session.pendingWheelX = Math.max(-32767, Math.min(32767, (session.pendingWheelX || 0) + dx));
+  session.pendingWheelY = Math.max(-32767, Math.min(32767, (session.pendingWheelY || 0) + dy));
+  flushWheel(session, false);
+}
+
+// Compute 1:1 linear finger-to-remote-pixel wheel gain (zero velocity acceleration,
+// automatically scaled by viewport height & 3-finger zoom so text moves locked to fingertips).
+function computeLinearWheelScale() {
+  const r = getBaseVideoRect();
+  const spanPx = Math.max(240, (r.h || 540) * Math.max(1, vp.scale || 1));
+  return Math.max(0.45, Math.min(2.8, 1120 / spanPx));
+}
+
 // A release belongs to the session and press that created it. Flush it before
 // the next press, even when two taps arrive within a single display frame.
 function finishTap(s) {
@@ -2950,7 +3005,7 @@ const resetTouch = (() => {
   let ignoreOneFingerUntil = 0;
   let longTimer = null, longFired = false;
   let dragHeld = false;
-  let twoPrevMid = { x: 0, y: 0 }, twoMoved = 0, twoScrollAccY = 0, twoScrollAccX = 0;
+  let twoStartMid = { x: 0, y: 0 }, twoPrevMid = { x: 0, y: 0 }, twoMoved = 0, twoMaxDist = 0, twoScrollActive = false, twoScrollAccY = 0, twoScrollAccX = 0;
   let threeStartSpread = 20, threeStartScale = 1, threePrevCenter = { x: 0, y: 0 };
 
   function clearLong() { if (longTimer) { clearTimeout(longTimer); longTimer = null; } }
@@ -3023,12 +3078,17 @@ const resetTouch = (() => {
         finishTap(session);
         releaseDrag();
         flushMove(session, true);
+        flushWheel(session, true);
       }
       clearTimeout(session.tapTimer);
       clearTimeout(session.moveTimer);
-      session.tapUp = session.pendingMove = session.moveTimer = null;
+      clearTimeout(session.wheelTimer);
+      session.tapUp = session.pendingMove = session.moveTimer = session.wheelTimer = null;
+      session.pendingWheelX = session.pendingWheelY = 0;
     }
     mode = "idle";
+    twoScrollActive = false;
+    twoScrollAccX = twoScrollAccY = 0;
     dragHeld = vp.dragging = false;
     if (session) session.imeProbe = null;
     lastTapAt = lastDirectTap.at = ignoreOneFingerUntil = 0;
@@ -3118,8 +3178,11 @@ const resetTouch = (() => {
       if (mode !== "three") {
         mode = "two";
         tStart = now;
-        twoPrevMid = mid2(ts[0], ts[1]);
+        twoStartMid = mid2(ts[0], ts[1]);
+        twoPrevMid = { ...twoStartMid };
         twoMoved = 0;
+        twoMaxDist = 0;
+        twoScrollActive = false;
         twoScrollAccX = 0; twoScrollAccY = 0;
       }
     } else if (ts.length >= 3) {
@@ -3180,22 +3243,42 @@ const resetTouch = (() => {
       }
     } else if (mode === "two" && ts.length === 2) {
       ignoreOneFingerUntil = now + 200;
-      // 2-finger slide = EXCLUSIVELY mouse scroll wheel (zero accidental zoom!)
+      // 2-finger slide = EXCLUSIVELY 1:1 linear mouse scroll wheel (zero velocity acceleration, zero zoom!)
       const m = mid2(ts[0], ts[1]);
-      const mdx = m.x - twoPrevMid.x;
-      const mdy = m.y - twoPrevMid.y;
+      let mdx = m.x - twoPrevMid.x;
+      let mdy = m.y - twoPrevMid.y;
+      twoPrevMid = m;
       twoMoved += Math.hypot(mdx, mdy);
-      if (session.controlling && twoMoved > 6) {
-        twoScrollAccY += mdy * 4.5;
-        twoScrollAccX += mdx * 4.5;
+      const distFromStart = Math.hypot(m.x - twoStartMid.x, m.y - twoStartMid.y);
+      if (distFromStart > twoMaxDist) twoMaxDist = distFromStart;
+      const SCROLL_DEADZONE = 1.8;
+      if (session.controlling) {
+        if (!twoScrollActive) {
+          if (distFromStart < SCROLL_DEADZONE) return;
+          twoScrollActive = true;
+          // Position remote pointer once at the 2-finger center in Direct-Touch mode
+          // so the exact scrollable pane/editor under the fingers receives wheel events.
+          if (session.touchMode === "direct") {
+            const uv = screenToRemoteUV(twoStartMid.x, twoStartMid.y);
+            vp.cursorU = uv.u; vp.cursorV = uv.v;
+            session.pendingMove = { type: "move", x: uv.u, y: uv.v, touch: true };
+            flushMove(session, true);
+          }
+          // Smoothly subtract the 1.8px anti-jitter threshold so Frame #1 has zero jump.
+          const keep = (distFromStart - SCROLL_DEADZONE) / distFromStart;
+          mdx = (m.x - twoStartMid.x) * keep;
+          mdy = (m.y - twoStartMid.y) * keep;
+        }
+        const scale = computeLinearWheelScale();
+        twoScrollAccY += mdy * scale;
+        twoScrollAccX += -mdx * scale;
         const wy = Math.trunc(twoScrollAccY);
         const wx = Math.trunc(twoScrollAccX);
         if (wy !== 0 || wx !== 0) {
           twoScrollAccY -= wy; twoScrollAccX -= wx;
-          sendControl({ type: "wheel", dx: wx, dy: wy });
+          queueWheel(wx, wy);
         }
       }
-      twoPrevMid = m;
     } else if (ts.length >= 3) {
       ignoreOneFingerUntil = now + 240;
       if (mode !== "three") {
@@ -3267,7 +3350,10 @@ const resetTouch = (() => {
     } else if (mode === "two") {
       ignoreOneFingerUntil = now + 200;
       if (e.touches.length === 0) {
-        if (twoMoved < 18 && elapsed < 280 && session.controlling) {
+        flushWheel(session, true);
+        twoScrollActive = false;
+        twoScrollAccX = 0; twoScrollAccY = 0;
+        if (twoMaxDist < 12 && twoMoved < 16 && elapsed < 260 && session.controlling) {
           const uv = session.touchMode === "touchpad" ? { u: vp.cursorU, v: vp.cursorV } : screenToRemoteUV(twoPrevMid.x, twoPrevMid.y);
           sendClick(1, uv.u, uv.v);
           if (session.touchMode === "touchpad") showTouchpadRipple(uv.u, uv.v);

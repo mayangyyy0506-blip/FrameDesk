@@ -37,6 +37,16 @@ func TestParseInviteAndPointerMapping(t *testing.T) {
 	if !ok || u <= 0.04 || u >= 0.06 || math.Abs(v-1) > 1e-6 {
 		t.Fatalf("fill bottom-left wrong: %f %f %v", u, v, ok)
 	}
+	// Verify notched 120-detent mouse wheels stay exact while Precision Touchpad spikes linearize smoothly.
+	if NormalizeWheelDelta(120) != 120 || NormalizeWheelDelta(-120) != -120 || NormalizeWheelDelta(240) != 240 {
+		t.Fatal("notched mouse wheel detents altered")
+	}
+	if NormalizeWheelDelta(18) != 18 || NormalizeWheelDelta(-36) != -36 {
+		t.Fatal("fine precision touchpad deltas altered")
+	}
+	if got := NormalizeWheelDelta(-95); got >= -36 || got <= -95 {
+		t.Fatalf("precision touchpad spike not linearized: %d", got)
+	}
 }
 
 type winProbe struct {

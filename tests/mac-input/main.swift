@@ -47,10 +47,24 @@ precondition(map(20,13)==nil && map(0,0,true)==CGPoint.zero)
 precondition(map(2500,2000,true)==CGPoint(x:1,y:1))
 var mouse = PointerAccumulator()
 mouse.add(0.6,-0.7)
-precondition(mouse.take("relative")==nil)
+precondition(!mouse.hasPending && mouse.take("relative")==nil)
 mouse.add(0.5,-0.5)
+precondition(mouse.hasPending)
 let movement = mouse.take("relative")
 precondition(movement?["dx"] as? Int == 1 && movement?["dy"] as? Int == -1)
+
+// Verify linear trackpad wheel de-acceleration & MacInputInjector sub-pixel wheel accumulation.
+precondition(abs(RemoteInput.preciseWheelDelta(2.0) - 3.5) < 1e-6)
+precondition(abs(RemoteInput.preciseWheelDelta(-6.0) - (-10.5)) < 1e-6)
+let fastWheel = RemoteInput.preciseWheelDelta(30.0)
+precondition(fastWheel > 10.5 && fastWheel < 45.0, "trackpad high-speed spike must be de-accelerated")
+var remX = 0.0, remY = 0.0
+// Slow 1-unit & 2-unit deltas must accumulate across events instead of truncating to 0!
+let s1 = MacInputInjector.consumeWheelPixels(dx: 0, dy: 1, remX: &remX, remY: &remY)
+let s2 = MacInputInjector.consumeWheelPixels(dx: 0, dy: 1, remX: &remX, remY: &remY)
+precondition(s1.py == 0 && s2.py == 1, "sub-pixel wheel remainder failed to accumulate")
+let s3 = MacInputInjector.consumeWheelPixels(dx: -3, dy: -3, remX: &remX, remY: &remY)
+precondition(s3.px == 2 && (s3.py == -1 || s3.py == -2))
 
 // Verify flipped NSView window-to-remote coordinate orientation on macOS (prevents convertToBacking Y inversion).
 let _ = NSApplication.shared

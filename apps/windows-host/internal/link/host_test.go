@@ -275,3 +275,63 @@ func TestNoPrivacyOnAbortedStartup(t *testing.T) {
 	close(s.firstVideo)
 	if err:=s.waitForVideo(time.Second);err!=context.Canceled{t.Fatal("canceled session came back to life")}
 }
+
+type recordProbe struct {
+	loopProbe
+	events []string
+}
+
+func (r *recordProbe) Apply(b []byte) error {
+	r.events = append(r.events, string(b))
+	r.received.Add(1)
+	return nil
+}
+
+func TestWheelAndMoveBurstCoalescing(t *testing.T) {
+	p := &recordProbe{}
+	ctx, cancel := context.WithCancelCause(context.Background())
+	s := session{
+		Host:       &Host{input: p},
+		ctx:        ctx,
+		cancel:     cancel,
+		allowInput: true,
+		packets:    make(chan []byte, 32),
+		resize:     make(chan Quality, 1),
+	}
+	for _, cmd := range []string{
+		`{"type":"activate"}`,
+		`{"type":"move","x":0.1,"y":0.2}`,
+		`{"type":"move","x":0.3,"y":0.4}`,
+		`{"type":"move","x":0.5,"y":0.6}`,
+		`{"type":"wheel","dx":4,"dy":-18}`,
+		`{"type":"wheel","dx":6,"dy":-22}`,
+		`{"type":"wheel","dx":-2,"dy":-15}`,
+		`{"type":"button","button":0,"down":true,"x":0.5,"y":0.6}`,
+		`{"type":"button","button":0,"down":false,"x":0.5,"y":0.6}`,
+		`{"type":"wheel","dx":0,"dy":30}`,
+		`{"type":"bye"}`,
+	} {
+		s.packets <- []byte(cmd)
+	}
+	_ = s.control(nil)
+	// Expect: 1 final move (0.5, 0.6), 1 coalesced wheel (dx=8, dy=-55), button down, button up, 1 wheel (dy=30)
+	if len(p.events) != 5 {
+		t.Fatalf("expected 5 coalesced events, got %d: %v", len(p.events), p.events)
+	}
+	if !strings.Contains(p.events[0], `"x":0.5`) || !strings.Contains(p.events[0], `"y":0.6`) {
+		t.Fatalf("expected latest move first, got %s", p.events[0])
+	}
+	var w struct {
+		Type   string
+		DX, DY int
+	}
+	if json.Unmarshal([]byte(p.events[1]), &w) != nil || w.Type != "wheel" || w.DX != 8 || w.DY != -55 {
+		t.Fatalf("expected coalesced wheel (8, -55), got %s", p.events[1])
+	}
+	if !strings.Contains(p.events[2], `"down":true`) || !strings.Contains(p.events[3], `"down":false`) {
+		t.Fatalf("button ordering broken: %v", p.events)
+	}
+	if json.Unmarshal([]byte(p.events[4]), &w) != nil || w.DY != 30 {
+		t.Fatalf("trailing wheel lost: %s", p.events[4])
+	}
+}
