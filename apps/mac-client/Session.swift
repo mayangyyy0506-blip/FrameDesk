@@ -189,11 +189,8 @@ final class Session: NSObject, ObservableObject {
         }
         digits = stride(from:0,to:16,by:4).map { String(hash.dropFirst($0).prefix(4)) }.joined(separator:" ")
         change(.approving,timeout:65)
-        let screen = NSScreen.main ?? NSScreen.screens.first
-        let scale = screen?.backingScaleFactor ?? 2.0
-        let safeTop = screen?.safeAreaInsets.top ?? 0
-        let targetW = Int(((screen?.frame.width ?? 1440) * scale).rounded())
-        let targetH = Int((((screen?.frame.height ?? 900) - safeTop) * scale).rounded())
+        let targetW = quality.Width
+        let targetH = quality.Height
         let connection = Pairing(target: target, store: store)
         pairing = connection
         connection.connect(sdp: local.sdp, sdpFingerprint: hash, quality: quality, audio: audio,
@@ -319,6 +316,7 @@ final class Session: NSObject, ObservableObject {
         switching = true
         changedAt = CACurrentMediaTime()
         requestQuality = target
+        send(["type":"display","width":target.Width,"height":target.Height])
         send(["type":"quality","quality":["Width":target.Width,"Height":target.Height,
                                          "FPS":target.FPS,"Kbps":target.Kbps]])
     }

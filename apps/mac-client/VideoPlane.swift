@@ -136,6 +136,7 @@ final class VideoPlane: MTKView {
         clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
         (layer as? CAMetalLayer)?.maximumDrawableCount = 2
         (layer as? CAMetalLayer)?.allowsNextDrawableTimeout = true
+        (layer as? CAMetalLayer)?.displaySyncEnabled = false
         CVMetalTextureCacheCreate(kCFAllocatorDefault, nil, gpu, nil, &textureCache)
         if let lib = try? gpu.makeLibrary(source: nv12MetalSource, options: nil),
            let vf = lib.makeFunction(name: "nv12Vertex"),

@@ -13,36 +13,44 @@ enum Page: String, CaseIterable {
     }
 }
 enum Preset: String, CaseIterable, Codable {
-    case native = "原生高清", ultra120 = "120帧 丝滑", fast = "极速", normal = "1080p", clear = "2K 高清", design = "4K 超清", animate = "高码率", custom = "自定义"
+    case native = "自适应流畅", ultra120 = "120帧 丝滑", fast = "极速", normal = "1080p", clear = "2K 高清", design = "4K 超清", animate = "高码率", custom = "自定义"
+
+    /// Computes a crisp, low-latency resolution matching the Mac display's exact aspect ratio
+    /// (e.g. 1920×1200 on 16:10 MacBook, 1920×1080 on 16:9 display) so Windows switches 1:1
+    /// without wasting GPU encode/Wi-Fi bandwidth on 3K Retina pixels.
+    static func adaptiveMacSize(maxLongEdge: Int = 1920) -> (Int, Int) {
+        let screen = NSScreen.main ?? NSScreen.screens.first
+        let safeTop = screen?.safeAreaInsets.top ?? 0
+        let logicalW = max(640.0, Double(screen?.frame.width ?? 1440))
+        let logicalH = max(360.0, Double((screen?.frame.height ?? 900) - safeTop))
+        let long = max(logicalW, logicalH)
+        let scale = Double(maxLongEdge) / long
+        var w = Int((logicalW * scale).rounded()) & ~1
+        var h = Int((logicalH * scale).rounded()) & ~1
+        w = max(1280, min(maxLongEdge, w))
+        h = max(720, min(maxLongEdge, h))
+        return (w, h)
+    }
+
     var quality: Quality {
         switch self {
-        case .native, .ultra120:
-            let screen = NSScreen.main ?? NSScreen.screens.first
-            let scale = screen?.backingScaleFactor ?? 2.0
-            let safeTop = screen?.safeAreaInsets.top ?? 0
-            var w = Int(((screen?.frame.width ?? 1920) * scale).rounded()) & ~1
-            var h = Int((((screen?.frame.height ?? 1080) - safeTop) * scale).rounded()) & ~1
-            if w > 3840 || h > 2160 {
-                let s = min(3840.0 / Double(w), 2160.0 / Double(h))
-                w = Int((Double(w) * s).rounded()) & ~1
-                h = Int((Double(h) * s).rounded()) & ~1
-            }
-            w = max(1280, w); h = max(720, h)
-            let fps = self == .ultra120 ? 120 : 60
-            let baseKbps = (w * h >= 3840 * 2000) ? 48000 : ((w * h >= 2500 * 1300) ? 36000 : 24000)
-            let kbps = self == .ultra120 ? max(48000, baseKbps + 12000) : baseKbps
-            return Quality(Width: w, Height: h, FPS: fps, Kbps: kbps)
+        case .native:
+            let (w, h) = Self.adaptiveMacSize(maxLongEdge: 1920)
+            return Quality(Width: w, Height: h, FPS: 60, Kbps: 16000)
+        case .ultra120:
+            let (w, h) = Self.adaptiveMacSize(maxLongEdge: 1920)
+            return Quality(Width: w, Height: h, FPS: 120, Kbps: 28000)
         case .fast: return Quality(Width:1280,Height:720,FPS:60,Kbps:8000)
         case .normal,.custom: return Quality()
-        case .clear: return Quality(Width:2560,Height:1440,FPS:60,Kbps:36000)
-        case .design: return Quality(Width:3840,Height:2160,FPS:60,Kbps:48000)
-        case .animate: return Quality(Width:1920,Height:1080,FPS:60,Kbps:32000)
+        case .clear: return Quality(Width:2560,Height:1440,FPS:60,Kbps:24000)
+        case .design: return Quality(Width:3840,Height:2160,FPS:60,Kbps:36000)
+        case .animate: return Quality(Width:1920,Height:1080,FPS:60,Kbps:22000)
         }
     }
     var detail: String {
         switch self {
-        case .native:return "按本机显示器物理像素自动适配 60fps，画面点对点锐利清晰、绝不模糊拉伸。"
-        case .ultra120:return "原生高清 + 120fps 高刷超丝滑模式，适合高刷显示器与动作游戏。"
+        case .native:return "按 Mac 屏幕比例自适应 60fps（约 1920×1200 · 16Mbps），Windows 1:1 匹配分辨率，兼顾清晰与超低延迟跟手。"
+        case .ultra120:return "自适应比例 + 120fps 高刷丝滑模式，适合高刷显示器与动作游戏。"
         case .fast:return "优先降低传输负载，适合带宽有限的网络。"
         case .normal:return "兼顾文字清晰度与响应速度，适合日常操作。"
         case .clear:return "保留更多纹理和界面细节，适合 2K 显示器。"

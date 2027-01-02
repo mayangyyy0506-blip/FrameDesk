@@ -1,12 +1,12 @@
 {
-  "version": "0.1.0-alpha.37",
-  "versionCode": 10037,
+  "version": "0.1.0-alpha.38",
+  "versionCode": 10038,
   "nativeVersionCode": 10027,
-  "bundleUrl": "https://cdn.jsdelivr.net/gh/mayangyyy0506-blip/FrameDesk@v0.1.0-alpha.37/apps/mobile-web/index.html",
+  "bundleUrl": "https://cdn.jsdelivr.net/gh/mayangyyy0506-blip/FrameDesk@v0.1.0-alpha.38/apps/mobile-web/index.html",
   "fallbackBundleUrls": [
-    "https://fastly.jsdelivr.net/gh/mayangyyy0506-blip/FrameDesk@v0.1.0-alpha.37/apps/mobile-web/index.html",
+    "https://fastly.jsdelivr.net/gh/mayangyyy0506-blip/FrameDesk@v0.1.0-alpha.38/apps/mobile-web/index.html",
     "https://github.com/mayangyyy0506-blip/FrameDesk/releases/latest/download/LuXian-Mobile-OTA.html"
   ],
   "hapUrl": "https://github.com/mayangyyy0506-blip/FrameDesk/releases/latest/download/LuXian-HarmonyOS-unsigned.hap",
-  "notes": "1. Mac 远程 Windows 新增微信输入法语音实时上屏（边说边输入，无需切换文本模式，支持语音纠错且不漏原始拼音）。\n2. Windows 新增原生 CCD 精确多显示器布局快照（支持 3 屏主屏 + 复制/克隆模式）：断开时优先精确还原；右键托盘图标新增「记住当前屏幕布局」与「恢复已记住的屏幕布局」一键恢复按钮。"
+  "notes": "Mac 远程 Windows 延迟与分辨率自适应深度优化：默认改为按 Mac 屏幕比例自适应 60fps（约 1920×1200 · 16Mbps，取代原先 2940×1836 · 36Mbps 的高负载 3K 流），Windows 1:1 匹配相同分辨率避免二次缩放，Mac Metal 关闭 VSync 等待（displaySyncEnabled=false），大幅降低延迟并提升操作跟手度。"
 }
