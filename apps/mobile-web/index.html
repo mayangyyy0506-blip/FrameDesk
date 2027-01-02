@@ -399,7 +399,7 @@ body.posture-folded #orbPanel{padding:12px;border-radius:16px}
       <span id="pwaModeInfo">局域网 WebRTC 硬件解码</span>
     </div>
   </div>
-  <div id="appVersion">v0.1.0-alpha.35</div>
+  <div id="appVersion">v0.1.0-alpha.36</div>
 </div>
 
 <!-- ===== CONNECTING OVERLAY ===== -->
@@ -3755,6 +3755,29 @@ document.getElementById("btnCopyClip").addEventListener("click", async () => {
 // so HarmonyOS ArkWeb can NEVER re-pop the soft keyboard on subsequent touches/swipes!)
 const imeProxy = document.getElementById("imeProxy");
 let imeComposing = false;
+let imeLastSent = "";
+const CJK_RE = /[\u4e00-\u9fff\u3000-\u303f\uff00-\uffef]/;
+const RAW_PINYIN_TAIL_RE = /[a-zA-Z']{2,}$/;
+
+function syncVoiceIMEText(nextVal, isFinal) {
+  if (!imeLayout || !session?.controlling) return;
+  const val = String(nextVal || "");
+  // For intermediate composition updates, only stream real CJK/voice dictation (never raw ASCII pinyin like "jintian").
+  if (!isFinal && (!CJK_RE.test(val) || RAW_PINYIN_TAIL_RE.test(val))) return;
+  if (val === imeLastSent) return;
+  let prefix = 0;
+  const maxPrefix = Math.min(imeLastSent.length, val.length);
+  while (prefix < maxPrefix && imeLastSent.charCodeAt(prefix) === val.charCodeAt(prefix)) prefix++;
+  const backspaces = imeLastSent.length - prefix;
+  const delta = val.slice(prefix);
+  for (let i = 0; i < backspaces; i++) {
+    sendControl({ type: "key", scan: 14, extended: false, down: true });
+    sendControl({ type: "key", scan: 14, extended: false, down: false });
+  }
+  if (delta) sendControl({ type: "text", text: delta });
+  imeLastSent = val;
+}
+
 function openIME() {
   if (!session || !session.controlling) { showToast("请先开启键鼠控制"); return; }
   closeOrbPanel();
@@ -3772,6 +3795,7 @@ function openIME() {
   imeProxy.readOnly = false;
   imeProxy.setAttribute("inputmode", "text");
   imeProxy.value = "";
+  imeLastSent = "";
   layoutIME();
   applyStageTransform(true);
   imeProxy.focus({preventScroll:true});
@@ -3783,6 +3807,7 @@ function closeIME() {
   const hadLayout = !!imeLayout;
   imeLayout = null;
   imeComposing = false;
+  imeLastSent = "";
   try {
     imeProxy.value = "";
     imeProxy.blur();
@@ -3807,20 +3832,26 @@ imeProxy.addEventListener("focus", () => {
 });
 imeProxy.addEventListener("blur", closeIME);
 imeProxy.addEventListener("compositionstart", () => { imeComposing = true; });
+imeProxy.addEventListener("compositionupdate", () => {
+  if (!imeLayout || !session?.controlling) return;
+  syncVoiceIMEText(imeProxy.value, false);
+});
 imeProxy.addEventListener("compositionend", () => {
   imeComposing = false;
   if (!imeLayout || !session?.controlling) return;
-  if (imeProxy.value) {
-    sendControl({ type: "text", text: imeProxy.value });
-    imeProxy.value = "";
-  }
+  syncVoiceIMEText(imeProxy.value, true);
+  imeProxy.value = "";
+  imeLastSent = "";
 });
 imeProxy.addEventListener("input", (e) => {
-  if ((e && e.isComposing) || imeComposing || !imeLayout || !session?.controlling) return;
-  if (imeProxy.value) {
-    sendControl({ type: "text", text: imeProxy.value });
-    imeProxy.value = "";
+  if (!imeLayout || !session?.controlling) return;
+  if ((e && e.isComposing) || imeComposing) {
+    syncVoiceIMEText(imeProxy.value, false);
+    return;
   }
+  syncVoiceIMEText(imeProxy.value, true);
+  imeProxy.value = "";
+  imeLastSent = "";
 });
 imeProxy.addEventListener("keydown", (e) => {
   if ((e && e.isComposing) || imeComposing || !imeLayout || !session?.controlling) return;

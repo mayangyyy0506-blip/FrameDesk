@@ -37,8 +37,8 @@ const (
 	dmPelsHeight                   = 0x00100000
 	dmDisplayFrequency             = 0x00400000
 	cdsUpdateRegistry              = 0x00000001
+	cdsSetPrimary                  = 0x00000010
 	cdsNoReset                     = 0x10000000
-	cdsReset                       = 0x40000000
 )
 
 type displayDeviceW struct {
@@ -330,52 +330,61 @@ func restoreMonitors(monitors []SavedMonitor) {
 	if len(monitors) == 0 {
 		return
 	}
-	for _, m := range monitors {
-		var dm devModeW
-		dm.size = uint16(unsafe.Sizeof(dm))
-		dm.fields = dmPosition | dmPelsWidth | dmPelsHeight | dmBitsPerPel
-		dm.posX = m.PosX
-		dm.posY = m.PosY
-		dm.pelsWidth = uint32(m.Width)
-		dm.pelsHeight = uint32(m.Height)
-		dm.bitsPerPel = uint32(max(32, m.Bits))
-		if m.Refresh > 0 {
-			dm.fields |= dmDisplayFrequency
-			dm.displayFreq = uint32(m.Refresh)
+	applyTopology := func() {
+		// Apply saved primary monitor first with CDS_SET_PRIMARY, then every secondary monitor,
+		// always including DM_POSITION + full resolution/refresh so Windows preserves multi-screen layout.
+		for pass := 0; pass < 2; pass++ {
+			for _, m := range monitors {
+				if (pass == 0) != m.Primary {
+					continue
+				}
+				var dm devModeW
+				dm.size = uint16(unsafe.Sizeof(dm))
+				dm.fields = dmPosition | dmPelsWidth | dmPelsHeight | dmBitsPerPel
+				dm.posX = m.PosX
+				dm.posY = m.PosY
+				dm.pelsWidth = uint32(m.Width)
+				dm.pelsHeight = uint32(m.Height)
+				dm.bitsPerPel = uint32(max(32, m.Bits))
+				if m.Refresh > 0 {
+					dm.fields |= dmDisplayFrequency
+					dm.displayFreq = uint32(m.Refresh)
+				}
+				flags := uintptr(cdsUpdateRegistry | cdsNoReset)
+				if m.Primary {
+					flags |= cdsSetPrimary
+				}
+				dev, _ := windows.UTF16PtrFromString(m.DeviceName)
+				changeDisplaySettingsEx.Call(uintptr(unsafe.Pointer(dev)), uintptr(unsafe.Pointer(&dm)), 0, flags, 0)
+			}
 		}
-		dev, _ := windows.UTF16PtrFromString(m.DeviceName)
-		changeDisplaySettingsEx.Call(uintptr(unsafe.Pointer(dev)), uintptr(unsafe.Pointer(&dm)), 0, cdsUpdateRegistry|cdsNoReset, 0)
+		changeDisplaySettingsEx.Call(0, 0, 0, 0, 0)
 	}
-	changeDisplaySettingsEx.Call(0, 0, 0, 0, 0)
 
-	// Verify each monitor actually snapped back to its saved resolution/refresh.
-	// When Prepare() applied a temporary mode (flags=0), the registry already matches
-	// the saved mode, so CDS_UPDATEREGISTRY|CDS_NORESET + commit can be a no-op unless
-	// we force-apply with CDS_RESET!
-	for _, m := range monitors {
-		dev, _ := windows.UTF16PtrFromString(m.DeviceName)
-		var cur devModeW
-		cur.size = uint16(unsafe.Sizeof(cur))
-		r, _, _ := enumDisplaySettingsW.Call(uintptr(unsafe.Pointer(dev)), uintptr(enumCurrentSettings), uintptr(unsafe.Pointer(&cur)))
-		matched := r != 0 && int(cur.pelsWidth) == m.Width && int(cur.pelsHeight) == m.Height && (m.Refresh <= 0 || int(cur.displayFreq) == m.Refresh)
-		if matched {
-			continue
+	applyTopology()
+
+	// Verify topology after GPU/DWM modeset settles; if any saved monitor is still detached
+	// or at the wrong resolution/position, atomically re-apply the FULL multi-monitor topology
+	// (never call single-monitor CDS_RESET without DM_POSITION or NULL reset!).
+	monitorsMatch := func() bool {
+		for _, m := range monitors {
+			dev, _ := windows.UTF16PtrFromString(m.DeviceName)
+			var cur devModeW
+			cur.size = uint16(unsafe.Sizeof(cur))
+			r, _, _ := enumDisplaySettingsW.Call(uintptr(unsafe.Pointer(dev)), uintptr(enumCurrentSettings), uintptr(unsafe.Pointer(&cur)))
+			if r == 0 || int(cur.pelsWidth) != m.Width || int(cur.pelsHeight) != m.Height || cur.posX != m.PosX || cur.posY != m.PosY {
+				return false
+			}
 		}
-		var dm devModeW
-		dm.size = uint16(unsafe.Sizeof(dm))
-		dm.fields = dmPelsWidth | dmPelsHeight | dmBitsPerPel
-		dm.pelsWidth = uint32(m.Width)
-		dm.pelsHeight = uint32(m.Height)
-		dm.bitsPerPel = uint32(max(32, m.Bits))
-		if m.Refresh > 0 {
-			dm.fields |= dmDisplayFrequency
-			dm.displayFreq = uint32(m.Refresh)
+		return true
+	}
+
+	for attempt := 0; attempt < 2; attempt++ {
+		time.Sleep(260 * time.Millisecond)
+		if monitorsMatch() {
+			return
 		}
-		res, _, _ := changeDisplaySettingsEx.Call(uintptr(unsafe.Pointer(dev)), uintptr(unsafe.Pointer(&dm)), 0, cdsReset, 0)
-		if res != 0 {
-			// Fallback: reset directly to registry default mode.
-			changeDisplaySettingsEx.Call(uintptr(unsafe.Pointer(dev)), 0, 0, 0, 0)
-		}
+		applyTopology()
 	}
 }
 

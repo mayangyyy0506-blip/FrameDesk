@@ -2,8 +2,8 @@
   "app": {
     "bundleName": "com.luxian.remote",
     "vendor": "luxian",
-    "versionCode": 10035,
-    "versionName": "0.1.0-alpha.35",
+    "versionCode": 10036,
+    "versionName": "0.1.0-alpha.36",
     "icon": "$media:app_icon",
     "label": "$string:app_name"
   }
