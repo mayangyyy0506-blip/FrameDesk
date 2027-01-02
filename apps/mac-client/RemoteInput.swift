@@ -190,7 +190,7 @@ final class RemoteInput: NSView, NSTextInputClient {
     private var buttonDownAt: [Int: Double] = [:]
     private var delayedUpWork: [Int: DispatchWorkItem] = [:]
     private var delayedUpPackets: [Int: [[String: Any]]] = [:]
-    private let minClickDwell: Double = 0.016 // 16ms dwell guarantees MacBook Trackpad tap-to-click registers in games & Win32 UI
+    private let minClickDwell: Double = 0.012 // 12ms crisp dwell guarantees MacBook Trackpad tap-to-click registers in games & Win32 UI
     var videoSize: CGSize = .zero {
         didSet { if oldValue != .zero && videoSize != oldValue { releaseAll() } }
     }
@@ -226,6 +226,7 @@ final class RemoteInput: NSView, NSTextInputClient {
     private var movement = PointerAccumulator()
     private var wheel = PointerAccumulator()
     private var timer: Timer?
+    private var lastMoveFlushAt: Double = 0
     private var wheelTimer: Timer?
     private var lastWheelFlushAt: Double = 0
     private var composing = ""
@@ -348,6 +349,7 @@ final class RemoteInput: NSView, NSTextInputClient {
         wheelTimer = nil
         pending = nil
         lastSentMove = nil
+        lastMoveFlushAt = 0
         lastWheelFlushAt = 0
         movement = PointerAccumulator()
         wheel = PointerAccumulator()
@@ -511,26 +513,42 @@ final class RemoteInput: NSView, NSTextInputClient {
             guard let p = position(event, dragging: state.dragging) else { return }
             pending = p
         }
-        // Never queue hundreds of obsolete positions from a high-rate mouse.
-        if timer == nil {
-            let timer = Timer(timeInterval: 0.004, repeats: false) { [weak self] _ in
-                MainActor.assumeIsolated { self?.flush() }
+        // Leading-edge 0ms dispatch for 60-120Hz trackpad/mouse drags; trailing 4ms coalescer for 1000Hz bursts.
+        let now = CACurrentMediaTime()
+        if (now - lastMoveFlushAt) >= 0.004 && !(isChannelCongested?() ?? false) {
+            flushMoveOnly()
+        } else if timer == nil {
+            let wait = max(0.001, 0.004 - min(0.004, now - lastMoveFlushAt))
+            let timer = Timer(timeInterval: wait, repeats: false) { [weak self] _ in
+                MainActor.assumeIsolated { self?.flushMoveOnly() }
             }
             RunLoop.main.add(timer, forMode: .common)
             self.timer = timer
         }
     }
 
-    private func flush() {
+    private func flushMoveOnly() {
         timer?.invalidate()
         timer = nil
         guard active else { return }
+        var sentAny = false
         if let point = pending {
             pending = nil
             lastSentMove = point
+            sentAny = true
             send?(["type":"move", "x":point.x, "y":point.y])
         }
-        if let packet = movement.take("relative") { send?(packet) }
+        if let packet = movement.take("relative") {
+            sentAny = true
+            send?(packet)
+        }
+        if sentAny {
+            lastMoveFlushAt = CACurrentMediaTime()
+        }
+    }
+
+    private func flush() {
+        flushMoveOnly()
         flushWheel(force: true)
     }
 

@@ -15,6 +15,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -351,14 +352,26 @@ func (s *Session) SendMove(x, y float64) {
 	if !s.controlling.Load() {
 		return
 	}
-	_ = s.SendJSON(map[string]any{"type": "move", "x": x, "y": y})
+	var buf [96]byte
+	b := append(buf[:0], `{"type":"move","x":`...)
+	b = strconv.AppendFloat(b, math.Round(x*100000)/100000, 'f', -1, 64)
+	b = append(b, `,"y":`...)
+	b = strconv.AppendFloat(b, math.Round(y*100000)/100000, 'f', -1, 64)
+	b = append(b, '}')
+	_ = s.sendRawText(string(b))
 }
 
 func (s *Session) SendRelative(dx, dy int) {
 	if !s.controlling.Load() || (dx == 0 && dy == 0) {
 		return
 	}
-	_ = s.SendJSON(map[string]any{"type": "relative", "dx": dx, "dy": dy})
+	var buf [96]byte
+	b := append(buf[:0], `{"type":"relative","dx":`...)
+	b = strconv.AppendInt(b, int64(dx), 10)
+	b = append(b, `,"dy":`...)
+	b = strconv.AppendInt(b, int64(dy), 10)
+	b = append(b, '}')
+	_ = s.sendRawText(string(b))
 }
 
 func (s *Session) SendButton(button int, down bool, x, y float64, hasPos bool) {
@@ -377,7 +390,13 @@ func (s *Session) SendWheel(dx, dy int) {
 	if !s.controlling.Load() {
 		return
 	}
-	_ = s.SendJSON(map[string]any{"type": "wheel", "dx": dx, "dy": dy})
+	var buf [96]byte
+	b := append(buf[:0], `{"type":"wheel","dx":`...)
+	b = strconv.AppendInt(b, int64(dx), 10)
+	b = append(b, `,"dy":`...)
+	b = strconv.AppendInt(b, int64(dy), 10)
+	b = append(b, '}')
+	_ = s.sendRawText(string(b))
 }
 
 func (s *Session) SendKey(scan int, extended, down bool) {
@@ -422,18 +441,22 @@ func (s *Session) BufferedAmount() uint64 {
 	return ch.BufferedAmount()
 }
 
-func (s *Session) SendJSON(v any) error {
+func (s *Session) sendRawText(raw string) error {
 	s.mu.Lock()
 	ch := s.dc
 	s.mu.Unlock()
 	if ch == nil || ch.ReadyState() != webrtc.DataChannelStateOpen {
 		return nil
 	}
+	return ch.SendText(raw)
+}
+
+func (s *Session) SendJSON(v any) error {
 	raw, err := json.Marshal(v)
 	if err != nil {
 		return err
 	}
-	return ch.SendText(string(raw))
+	return s.sendRawText(string(raw))
 }
 
 func (s *Session) finish(reason string) {
@@ -770,6 +793,13 @@ func (s *Session) readAudio(track *webrtc.TrackRemote) {
 	}
 }
 
+var videoFramePool = sync.Pool{
+	New: func() any {
+		b := make([]byte, 0, 256*1024)
+		return &b
+	},
+}
+
 func (s *Session) readVideo(track *webrtc.TrackRemote) {
 	var depkt codecs.H264Packet
 	var au bytes.Buffer
@@ -777,26 +807,52 @@ func (s *Session) readVideo(track *webrtc.TrackRemote) {
 	hasTS := false
 	startCode := []byte{0, 0, 0, 1}
 
+	frames := make(chan *[]byte, 24)
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
+		defer wg.Done()
+		for bufPtr := range frames {
+			frame := *bufPtr
+			if s.ctx.Err() == nil {
+				if s.cb.PresentFrame != nil {
+					presented, err := s.cb.PresentFrame(frame)
+					if err != nil {
+						s.cancel(fmt.Errorf("Windows 画面解码失败：%w", err))
+					} else if presented {
+						s.lastFrame.Store(time.Now().UnixNano())
+						s.maybeGoLive()
+					}
+				} else if s.cb.OnFrame != nil {
+					s.cb.OnFrame(frame)
+					s.lastFrame.Store(time.Now().UnixNano())
+					s.maybeGoLive()
+				}
+			}
+			*bufPtr = frame[:0]
+			videoFramePool.Put(bufPtr)
+		}
+	}()
+	defer func() {
+		close(frames)
+		wg.Wait()
+	}()
+
 	flush := func() {
 		if au.Len() == 0 {
 			return
 		}
-		frame := append([]byte(nil), au.Bytes()...)
+		bufPtr := videoFramePool.Get().(*[]byte)
+		*bufPtr = append((*bufPtr)[:0], au.Bytes()...)
 		au.Reset()
-		if s.cb.PresentFrame != nil {
-			presented, err := s.cb.PresentFrame(frame)
-			if err != nil {
-				s.cancel(fmt.Errorf("Windows 画面解码失败：%w", err))
-				return
-			}
-			if !presented {
-				return
-			}
-		} else if s.cb.OnFrame != nil {
-			s.cb.OnFrame(frame)
+		select {
+		case frames <- bufPtr:
+		case <-s.ctx.Done():
+			*bufPtr = (*bufPtr)[:0]
+			videoFramePool.Put(bufPtr)
 		}
-		s.lastFrame.Store(time.Now().UnixNano())
-		s.maybeGoLive()
 	}
 
 	for s.ctx.Err() == nil {

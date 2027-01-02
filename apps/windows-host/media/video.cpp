@@ -49,6 +49,9 @@ struct Encoder {
     ComPtr<ICodecAPI> tuning;
     ComPtr<IMFMediaEventGenerator> events;
     ComPtr<IMFDXGIDeviceManager> manager;
+    ComPtr<IMFSample> syncOutSample;
+    ComPtr<IMFMediaBuffer> syncOutBuffer;
+    DWORD syncOutCap{};
     MFT_OUTPUT_STREAM_INFO output{};
     H264 stream;
     bool gpu{}, running{};
@@ -120,11 +123,15 @@ struct Encoder {
         codec.As(&tuning);
         set(CODECAPI_AVLowLatencyMode, 1, true);
         set(CODECAPI_AVEncCommonRealTime, 1, true);
+        set(CODECAPI_AVEncCommonLowLatency, 1, true);
         set(CODECAPI_AVEncCommonRateControlMode, eAVEncCommonRateControlMode_CBR);
         set(CODECAPI_AVEncMPVDefaultBPictureCount, 0);
         // Long GOP eliminates periodic 2-second keyframe spikes; PLI triggers instant IDR on packet loss.
         set(CODECAPI_AVEncMPVGOPSize, fps * 10);
-        set(CODECAPI_AVEncCommonQualityVsSpeed, 45);
+        set(CODECAPI_AVEncCommonQualityVsSpeed, 30);
+        set(CODECAPI_AVEncCommonMaxBitRate, UINT32(kbps) * 1250);
+        // Tight 0.5s VBV buffer prevents bursty motion frames from queuing in UDP buffers during fast window drags.
+        set(CODECAPI_AVEncCommonBufferSize, UINT32(kbps) * 500);
         auto format = [&](const GUID &subtype) {
             ComPtr<IMFMediaType> type;
             check(MFCreateMediaType(&type), "Create video format");
@@ -200,11 +207,18 @@ struct Encoder {
         MFT_OUTPUT_DATA_BUFFER result{};
         ComPtr<IMFSample> sample;
         if (!(output.dwFlags & MFT_OUTPUT_STREAM_PROVIDES_SAMPLES)) {
-            check(MFCreateSample(&sample), "Encoder output");
-            ComPtr<IMFMediaBuffer> data;
-            check(MFCreateAlignedMemoryBuffer(std::max<DWORD>(output.cbSize, 1024*1024),
-                  output.cbAlignment ? output.cbAlignment-1 : 0, &data), "Output allocation");
-            check(sample->AddBuffer(data.Get()), "Prepare encoder output");
+            const DWORD need = std::max<DWORD>(output.cbSize, 1024 * 1024);
+            if (!syncOutSample || !syncOutBuffer || syncOutCap < need) {
+                syncOutSample.Reset();
+                syncOutBuffer.Reset();
+                check(MFCreateSample(&syncOutSample), "Encoder output");
+                check(MFCreateAlignedMemoryBuffer(need,
+                      output.cbAlignment ? output.cbAlignment - 1 : 0, &syncOutBuffer), "Output allocation");
+                check(syncOutSample->AddBuffer(syncOutBuffer.Get()), "Prepare encoder output");
+                syncOutCap = need;
+            }
+            syncOutBuffer->SetCurrentLength(0);
+            sample = syncOutSample;
             result.pSample = sample.Get();
         }
         DWORD flags{};
@@ -291,8 +305,10 @@ struct Video {
     }
 
     bool delivered = false;
-    int read(BYTE *dst, int capacity, bool key, bool drawCursor) {
+    bool pendingNudge = false;
+    int read(BYTE *dst, int capacity, bool key, bool drawCursor, bool nudge) {
         force |= key;
+        pendingNudge |= nudge;
         auto &enc = *encoder;
         enc.poll();
         if (enc.outputs || enc.syncPending) {
@@ -301,21 +317,42 @@ struct Video {
         }
         auto now = Clock::now();
         if (now-produced > (delivered ? 4s : 1800ms)) throw Failure("Encoder produced no frames");
-        if (now < next || (enc.events && enc.inputs==0)) {
-            auto wait = (now < next) ? std::min<long long>(2, std::chrono::duration_cast<std::chrono::milliseconds>(next - now).count()) : 1LL;
+        auto period = std::chrono::nanoseconds(1000000000 / fps);
+        auto minInteractiveGap = std::max(period / 2, std::chrono::nanoseconds(4000000));
+        bool earlyWake = force || (pendingNudge && (now - submitted >= minInteractiveGap));
+        if ((!earlyWake && now < next) || (enc.events && enc.inputs==0)) {
+            auto wait = (!earlyWake && now < next) ? std::min<long long>(2, std::chrono::duration_cast<std::chrono::milliseconds>(next - now).count()) : 1LL;
             std::this_thread::sleep_for(std::chrono::milliseconds(std::max<long long>(1, wait)));
             return 0;
         }
-        // Event-driven DXGI wait (up to 4ms) wakes immediately on desktop/game frame arrival with zero 15ms jitter.
-        if (!capture.update(force || now-submitted >= 200ms, drawCursor, force && capture.hasImage ? 0 : 4)) {
+        // Event-driven DXGI wait (2ms on interactive input nudge, 4ms steady-state) wakes immediately on DWM frame arrival.
+        if (!capture.update(force || now-submitted >= 200ms, drawCursor, (force && capture.hasImage) ? 0 : (pendingNudge ? 2 : 4))) {
             return 0;
         }
         enc.feed(capture,force,now);
         force=false;
+        pendingNudge=false;
         submitted=now;
-        auto period=std::chrono::nanoseconds(1000000000/fps);
-        next = std::max(next+period,now+period/4);
-        enc.poll();
+        if (earlyWake && now < next) {
+            next = now + period;
+        } else {
+            next = std::max(next+period,now+period/4);
+        }
+        // Harvest hardware encoder output immediately (~0.5-1.5ms on NVENC/AMF/QSV) instead of falling into an outer 2.5ms timer sleep.
+        if (enc.events) {
+            auto spinUntil = Clock::now() + 450us;
+            while (!enc.outputs && Clock::now() < spinUntil) {
+                enc.poll();
+                if (enc.outputs) break;
+                SwitchToThread();
+            }
+            if (!enc.outputs) {
+                std::this_thread::sleep_for(1ms);
+                enc.poll();
+            }
+        } else {
+            enc.poll();
+        }
         int n=enc.take(dst,capacity);
         if (n) { delivered=true; produced=Clock::now(); }
         return n;
@@ -344,11 +381,11 @@ extern "C" void *video_open(int maxWidth, int maxHeight, int fps, int kbps, char
     return nullptr;
 }
 
-extern "C" int video_read(void *handle, unsigned char *dst, int capacity, int key, int drawCursor) {
+extern "C" int video_read(void *handle, unsigned char *dst, int capacity, int key, int drawCursor, int nudge) {
     auto *v=static_cast<stream::Video *>(handle);
     if (!v || !dst || capacity<=0) return -1;
     try {
-        try { return v->read(dst,capacity,key!=0,drawCursor!=0); }
+        try { return v->read(dst,capacity,key!=0,drawCursor!=0,nudge!=0); }
         catch (const stream::Failure &e) {
             if (v->capture.software || std::strstr(e.message, "0x80070005")) throw;
             if (v->encoder->gpu) {

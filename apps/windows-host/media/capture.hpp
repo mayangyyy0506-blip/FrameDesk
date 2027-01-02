@@ -2,6 +2,7 @@
 
 #include "internal.hpp"
 #include "software_capture.hpp"
+#include <array>
 #include <d3d11.h>
 #include <d3d10.h>
 #include <dxgi1_2.h>
@@ -24,8 +25,17 @@ struct Capture {
     ComPtr<ID3D11VideoProcessorInputView> inputView;
     D3D11_TEXTURE2D_DESC output{};
     UINT width{}, height{};
-    bool hasImage{}, separateCursor{}, gdi{}, lastDrawCursor{true};
+    bool hasImage{}, separateCursor{}, gdi{}, lastDrawCursor{true}, rawValid{};
     LUID adapterID{};
+    struct NV12Slot {
+        ComPtr<ID3D11Texture2D> tex;
+        ComPtr<ID3D11VideoProcessorOutputView> view;
+        ULONG idleRefs{};
+    };
+    std::array<NV12Slot, 8> nv12Pool{};
+    size_t poolCursor{};
+    ComPtr<ID3D11Texture2D> swNv12;
+    ComPtr<ID3D11VideoProcessorOutputView> swView;
 
     void initialize(int maxWidth, int maxHeight, UINT fps) {
         ComPtr<IDXGIFactory1> factory;
@@ -96,7 +106,7 @@ struct Capture {
         content.OutputWidth = width;
         content.OutputHeight = height;
         content.InputFrameRate = content.OutputFrameRate = {fps, 1};
-        content.Usage = D3D11_VIDEO_USAGE_PLAYBACK_NORMAL;
+        content.Usage = D3D11_VIDEO_USAGE_OPTIMAL_SPEED;
         check(video->CreateVideoProcessorEnumerator(&content, &enumerator), "Video processor enumeration");
         check(video->CreateVideoProcessor(enumerator.Get(), 0, &processor), "Video processor");
         D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC iv{};
@@ -146,7 +156,11 @@ struct Capture {
         if (hr == DXGI_ERROR_WAIT_TIMEOUT) {
             if (!hasImage) return false;
             if (drawCursor != lastDrawCursor) {
-                context->CopyResource(desktop.Get(), raw.Get());
+                if (!rawValid && !lastDrawCursor) {
+                    context->CopyResource(raw.Get(), desktop.Get());
+                    rawValid = true;
+                }
+                if (rawValid) context->CopyResource(desktop.Get(), raw.Get());
                 if (drawCursor && separateCursor && gdi) cursor();
                 lastDrawCursor = drawCursor;
                 return true;
@@ -156,13 +170,29 @@ struct Capture {
         check(hr, "Desktop changed or disconnected");
         ComPtr<ID3D11Texture2D> frame;
         hr = resource.As(&frame);
-        if (SUCCEEDED(hr)) context->CopyResource(raw.Get(), frame.Get());
+        const bool needOverlay = drawCursor && separateCursor && gdi;
+        if (SUCCEEDED(hr)) {
+            if (needOverlay) {
+                context->CopyResource(raw.Get(), frame.Get());
+                rawValid = true;
+            } else {
+                // Fast zero-redundant-copy path when host hardware cursor is hidden!
+                context->CopyResource(desktop.Get(), frame.Get());
+                rawValid = false;
+            }
+        }
         check(duplication->ReleaseFrame(), "Release desktop frame");
         check(hr, "Desktop texture access");
         if (info.LastMouseUpdateTime.QuadPart)
             separateCursor = info.PointerPosition.Visible != FALSE;
-        context->CopyResource(desktop.Get(), raw.Get());
-        if (drawCursor && separateCursor && gdi) cursor();
+        if (needOverlay) {
+            context->CopyResource(desktop.Get(), raw.Get());
+            if (drawCursor && separateCursor && gdi) cursor();
+        } else if (drawCursor && separateCursor && gdi) {
+            context->CopyResource(raw.Get(), desktop.Get());
+            rawValid = true;
+            cursor();
+        }
         lastDrawCursor = drawCursor;
         hasImage = true;
         return true;
@@ -170,15 +200,54 @@ struct Capture {
 
     ComPtr<IMFMediaBuffer> convert(bool gpuInput) {
         if (software) return software->convert();
-        // Each outstanding sample owns its texture. No reuse until the MFT
-        // drops the corresponding buffer. Only the software path maps NV12.
+        // Reuse pre-allocated NV12 GPU surfaces once released by the async MFT
+        // (eliminating 60-120/sec kernel WDDM CreateTexture2D page-table stalls).
         ComPtr<ID3D11Texture2D> nv12;
-        check(device->CreateTexture2D(&output, nullptr, &nv12), "NV12 texture");
-        D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC ov{};
-        ov.ViewDimension = D3D11_VPOV_DIMENSION_TEXTURE2D;
         ComPtr<ID3D11VideoProcessorOutputView> view;
-        check(video->CreateVideoProcessorOutputView(nv12.Get(), enumerator.Get(), &ov, &view),
-              "Video processor NV12 output");
+        if (gpuInput) {
+            for (size_t k = 0; k < nv12Pool.size(); ++k) {
+                const size_t idx = (poolCursor + k) % nv12Pool.size();
+                auto &slot = nv12Pool[idx];
+                if (!slot.tex) {
+                    check(device->CreateTexture2D(&output, nullptr, &slot.tex), "NV12 texture");
+                    D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC ov{};
+                    ov.ViewDimension = D3D11_VPOV_DIMENSION_TEXTURE2D;
+                    check(video->CreateVideoProcessorOutputView(slot.tex.Get(), enumerator.Get(), &ov, &slot.view),
+                          "Video processor NV12 output");
+                    slot.tex->AddRef();
+                    slot.idleRefs = slot.tex->Release();
+                    nv12 = slot.tex;
+                    view = slot.view;
+                    poolCursor = (idx + 1) % nv12Pool.size();
+                    break;
+                }
+                slot.tex->AddRef();
+                const ULONG refs = slot.tex->Release();
+                if (refs <= slot.idleRefs) {
+                    nv12 = slot.tex;
+                    view = slot.view;
+                    poolCursor = (idx + 1) % nv12Pool.size();
+                    break;
+                }
+            }
+        } else {
+            if (!swNv12) {
+                check(device->CreateTexture2D(&output, nullptr, &swNv12), "NV12 texture");
+                D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC ov{};
+                ov.ViewDimension = D3D11_VPOV_DIMENSION_TEXTURE2D;
+                check(video->CreateVideoProcessorOutputView(swNv12.Get(), enumerator.Get(), &ov, &swView),
+                      "Video processor NV12 output");
+            }
+            nv12 = swNv12;
+            view = swView;
+        }
+        if (!nv12) {
+            check(device->CreateTexture2D(&output, nullptr, &nv12), "NV12 texture");
+            D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC ov{};
+            ov.ViewDimension = D3D11_VPOV_DIMENSION_TEXTURE2D;
+            check(video->CreateVideoProcessorOutputView(nv12.Get(), enumerator.Get(), &ov, &view),
+                  "Video processor NV12 output");
+        }
         D3D11_VIDEO_PROCESSOR_STREAM stream{};
         stream.Enable = TRUE;
         stream.pInputSurface = inputView.Get();

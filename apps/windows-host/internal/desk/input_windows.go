@@ -4,18 +4,22 @@ package desk
 
 import (
 	"math"
+	"sync/atomic"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
 
 var (
-	user32           = windows.NewLazySystemDLL("user32.dll")
-	sendInput        = user32.NewProc("SendInput")
-	mapKey           = user32.NewProc("MapVirtualKeyW")
-	keyState         = user32.NewProc("GetAsyncKeyState")
-	setCursorPos     = user32.NewProc("SetCursorPos")
-	getSystemMetrics = user32.NewProc("GetSystemMetrics")
+	user32            = windows.NewLazySystemDLL("user32.dll")
+	sendInput         = user32.NewProc("SendInput")
+	mapKey            = user32.NewProc("MapVirtualKeyW")
+	keyState          = user32.NewProc("GetAsyncKeyState")
+	setCursorPos      = user32.NewProc("SetCursorPos")
+	getSystemMetrics  = user32.NewProc("GetSystemMetrics")
+	lastCursorPixel   atomic.Uint64
+	lastCursorSetNano atomic.Int64
 )
 
 func send(events []nativeEvent) int {
@@ -37,6 +41,13 @@ func setCursorNormalized(x, y float64) {
 	if py < 0 {
 		py = 0
 	}
+	packed := (uint64(uint32(px)) << 32) | uint64(uint32(py))
+	now := time.Now().UnixNano()
+	if lastCursorPixel.Load() == packed && now-lastCursorSetNano.Load() < int64(40*time.Millisecond) {
+		return
+	}
+	lastCursorPixel.Store(packed)
+	lastCursorSetNano.Store(now)
 	setCursorPos.Call(uintptr(px), uintptr(py))
 }
 

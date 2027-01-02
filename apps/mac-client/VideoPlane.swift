@@ -134,7 +134,7 @@ final class VideoPlane: MTKView {
         colorPixelFormat = .bgra8Unorm
         colorspace = space
         clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
-        (layer as? CAMetalLayer)?.maximumDrawableCount = 3
+        (layer as? CAMetalLayer)?.maximumDrawableCount = 2
         (layer as? CAMetalLayer)?.allowsNextDrawableTimeout = true
         CVMetalTextureCacheCreate(kCFAllocatorDefault, nil, gpu, nil, &textureCache)
         if let lib = try? gpu.makeLibrary(source: nv12MetalSource, options: nil),
@@ -153,7 +153,11 @@ final class VideoPlane: MTKView {
 
     func display(_ frame: RTCVideoFrame) {
         latest = frame
-        needsDisplay = true
+        if inFlight < 2 && window != nil && drawableSize.width > 0 && drawableSize.height > 0 {
+            draw()
+        } else {
+            needsDisplay = true
+        }
     }
 
     private func renderNV12ZeroCopy(pixelBuffer: CVPixelBuffer, frameSize: CGSize, drawable: CAMetalDrawable, cmd: MTLCommandBuffer) -> Bool {

@@ -166,6 +166,7 @@ body.posture-folded .brand h1{font-size:18px}
 #remoteVideo{
   width:100%;height:100%;display:block;background:#000;
   object-fit:contain;pointer-events:none;
+  transform:translateZ(0);backface-visibility:hidden;
 }
 #remoteVideo.fill-mode{object-fit:cover}
 #touchLayer{
@@ -176,6 +177,7 @@ body.posture-folded .brand h1{font-size:18px}
 #virtualCursor{
   position:fixed;left:0;top:0;z-index:15;pointer-events:none;
   width:24px;height:24px;margin-left:-3px;margin-top:-2px;
+  will-change:transform;backface-visibility:hidden;
   filter:drop-shadow(0 2px 4px rgba(0,0,0,.8));
   transition:opacity .15s;
 }
@@ -371,7 +373,7 @@ body.posture-folded #orbPanel{padding:12px;border-radius:16px}
       <span id="pwaModeInfo">局域网 WebRTC 硬件解码</span>
     </div>
   </div>
-  <div id="appVersion">v0.1.0-alpha.28</div>
+  <div id="appVersion">v0.1.0-alpha.29</div>
 </div>
 
 <!-- ===== CONNECTING OVERLAY ===== -->
@@ -1859,6 +1861,17 @@ function mediaPath(stats) {
   return "";
 }
 
+function applyZeroPlayoutDelay(pc) {
+  if (!pc || typeof pc.getReceivers !== "function") return;
+  try {
+    for (const r of pc.getReceivers()) {
+      if (!r) continue;
+      if ("playoutDelayHint" in r) r.playoutDelayHint = 0;
+      if ("jitterBufferTarget" in r) r.jitterBufferTarget = 0;
+    }
+  } catch {}
+}
+
 async function buildPeerOffer(s, iceServers, isWAN, hasTurn, relayOnly = false) {
   const pc = new RTCPeerConnection({ iceServers, bundlePolicy: "max-bundle",
     ...(relayOnly ? { iceTransportPolicy: "relay" } : {}) });
@@ -1866,6 +1879,10 @@ async function buildPeerOffer(s, iceServers, isWAN, hasTurn, relayOnly = false) 
   signal.addEventListener("abort", () => pc.close(), { once: true });
   const vTrans = pc.addTransceiver("video", { direction: "recvonly" });
   try {
+    if (vTrans && vTrans.receiver) {
+      if ("playoutDelayHint" in vTrans.receiver) vTrans.receiver.playoutDelayHint = 0;
+      if ("jitterBufferTarget" in vTrans.receiver) vTrans.receiver.jitterBufferTarget = 0;
+    }
     if (RTCRtpReceiver.getCapabilities && vTrans.setCodecPreferences) {
       const caps = RTCRtpReceiver.getCapabilities("video");
       if (caps && caps.codecs) {
@@ -1909,6 +1926,7 @@ async function buildPeerOffer(s, iceServers, isWAN, hasTurn, relayOnly = false) 
     if (ev.track.kind === "video") {
       s.videoStream = stream;
       attachAndPlayVideo(s);
+  applyZeroPlayoutDelay(s.pc);
     } else if (ev.track.kind === "audio") {
       const a = document.getElementById("remoteAudio");
       a.srcObject = stream;
@@ -2150,6 +2168,7 @@ async function runSingleHandshake(s) {
     if (st === "connected" || st === "completed") {
       clearTimeout(s.discTimer); s.discTimer = null;
       attachAndPlayVideo(s);
+  applyZeroPlayoutDelay(s.pc);
     } else if (st === "disconnected") {
       if (!s.discTimer) {
         s.discTimer = setTimeout(() => {
@@ -2413,9 +2432,12 @@ function bindControlChannel(s, dc) {
   const signal = s.ctrl.signal;
   // Drain immediately on supporting WebViews. A short timer covers older ones.
   try {
-    dc.bufferedAmountLowThreshold = MOVE_WATERMARK;
+    dc.bufferedAmountLowThreshold = MOVE_LOW_WATERMARK;
     dc.onbufferedamountlow = () => {
-      if (!signal.aborted && s === session && !s.ended && s.dc === dc) flushMove(s);
+      if (!signal.aborted && s === session && !s.ended && s.dc === dc) {
+        flushMove(s);
+        flushWheel(s);
+      }
     };
   } catch {}
   dc.onopen = () => {
@@ -2514,6 +2536,7 @@ function enterLive(s) {
     ov.classList.remove("hidden");
   }
   attachAndPlayVideo(s);
+  applyZeroPlayoutDelay(s.pc);
   const ra = document.getElementById("remoteAudio");
   if (ra && ra.srcObject) ra.play().catch(() => {});
   resetViewport();
@@ -2534,6 +2557,7 @@ function enterLive(s) {
       if (!firstFrameReady(s, rv)) {
         sendControl({ type: "keyframe" });
         attachAndPlayVideo(s);
+  applyZeroPlayoutDelay(s.pc);
       }
     }, delay);
     s.keyframeTimers.push(t);
@@ -2547,6 +2571,7 @@ function enterLive(s) {
       return;
     }
     attachAndPlayVideo(s);
+  applyZeroPlayoutDelay(s.pc);
     if (performance.now() - enteredAt > 7500 && s.target.trusted && !s.userClosed && !s.peerStopped) {
       const retry = !s.target.frameRetry;
       const target = { ...s.target, frameRetry: true };
@@ -2858,21 +2883,32 @@ function showTouchpadRipple(u, v) {
   setTimeout(() => r.classList.remove("show"), 260);
 }
 
-// Keep presses, releases and coordinates on the same ordered channel. One
-// unsent absolute position is enough while the channel is congested.
-const MOVE_WATERMARK = 192;
+// Keep presses, releases and coordinates on the same ordered channel.
+// 2048-byte watermark allows ~38 in-flight compact move packets across 5G/WAN RTTs
+// so window dragging never stalls waiting for SCTP SACKs, while 4ms frame pacing
+// coalesces 240Hz touch bursts cleanly with 0ms leading-edge dispatch on Frame #1.
+const MOVE_WATERMARK = 2048;
+const MOVE_LOW_WATERMARK = 512;
+const MOVE_FRAME_MS = 4;
+function round5(v) { return Math.round(v * 100000) / 100000; }
+
 function flushMove(s, force = false) {
   if (!s.pendingMove) return;
   if (s !== session || !s.controlling || !s.live || s.ended || !s.dc) {
     s.pendingMove = null;
+    clearTimeout(s.moveTimer);
+    s.moveTimer = null;
     return;
   }
-  if (!force && s.dc.bufferedAmount > MOVE_WATERMARK) {
+  const now = performance.now();
+  const sinceLast = now - (s.lastMoveSentAt || 0);
+  if (!force && (sinceLast < MOVE_FRAME_MS || s.dc.bufferedAmount > MOVE_WATERMARK)) {
     if (!s.moveTimer) {
+      const wait = sinceLast < MOVE_FRAME_MS ? Math.max(2, Math.ceil(MOVE_FRAME_MS - sinceLast)) : MOVE_FRAME_MS;
       s.moveTimer = setTimeout(() => {
         s.moveTimer = null;
         flushMove(s);
-      }, 8);
+      }, wait);
     }
     return;
   }
@@ -2880,6 +2916,7 @@ function flushMove(s, force = false) {
   s.pendingMove = null;
   clearTimeout(s.moveTimer);
   s.moveTimer = null;
+  s.lastMoveSentAt = now;
   sendControl(move);
 }
 
@@ -2887,7 +2924,7 @@ function sendMove(u, v) {
   if (!session || !session.controlling) return;
   vp.cursorU = Math.max(0, Math.min(1, u));
   vp.cursorV = Math.max(0, Math.min(1, v));
-  session.pendingMove = { type: "move", x: vp.cursorU, y: vp.cursorV, touch: true };
+  session.pendingMove = { type: "move", x: round5(vp.cursorU), y: round5(vp.cursorV), touch: true };
   flushMove(session);
   if (session.touchMode === "touchpad") updateCursorDOM();
 }
@@ -2980,13 +3017,14 @@ function sendClick(btn, u, v, twice = false) {
   const s = session;
   if (!s || !s.controlling) return;
   finishTap(s);
-  vp.cursorU = u; vp.cursorV = v;
-  sendControl({ type: "button", button: btn, down: true, x: u, y: v });
-  s.tapUp = { type: "button", button: btn, down: false, x: u, y: v };
-  if (btn === 0) s.tapUp.imeProbe = imeTap(s, u, v, twice);
+  const ru = round5(u), rv = round5(v);
+  vp.cursorU = ru; vp.cursorV = rv;
+  sendControl({ type: "button", button: btn, down: true, x: ru, y: rv });
+  s.tapUp = { type: "button", button: btn, down: false, x: ru, y: rv };
+  if (btn === 0) s.tapUp.imeProbe = imeTap(s, ru, rv, twice);
   else s.imeProbe = null;
-  // Preserve the established button dwell for games and touchpad clicks.
-  s.tapTimer = setTimeout(() => finishTap(s), 16);
+  // Crisp 12ms button dwell registers cleanly in Win32/Mac/games with instant tap feel.
+  s.tapTimer = setTimeout(() => finishTap(s), 12);
   if (s.touchMode === "touchpad") updateCursorDOM();
 }
 
@@ -3053,19 +3091,19 @@ const resetTouch = (() => {
 
   function trackDrag(distance, age) {
     clearDragTimer();
-    // Quick, deliberate strokes get a shorter guard. Keep the wider window
-    // for noisy paths, edge gestures and staggered multi-touch landings.
-    if (distance >= furthest + 1) {
+    // Instant interior window-drag engagement (4.5px / 8ms) while preserving the
+    // wider 14px / 45ms guard on screen edges and staggered multi-touch landings.
+    if (distance >= furthest + 0.8) {
       progressSamples++;
       furthest = distance;
     }
     const straight = distance >= moved * 0.85;
-    if (edgeStarted || !straight) {
+    if (edgeStarted || vEdgeStarted || !straight) {
       if (distance <= 14) return;
-    } else if (distance < 6 || (distance < 10 && progressSamples < 2)) {
-      return; // A single small shift can be a tap or the start of a pinch.
+    } else if (distance < 4.5 || (distance < 7 && progressSamples < 2)) {
+      return; // A single tiny shift can be a tap or the start of a pinch.
     }
-    const guard = edgeStarted || !straight ? 45 : distance >= 8 ? 16 : 32;
+    const guard = (edgeStarted || vEdgeStarted || !straight) ? 45 : (distance >= 6.5 ? 8 : 16);
     if (age >= guard) beginDrag();
     else dragTimer = setTimeout(beginDrag, guard - age);
   }
@@ -3688,6 +3726,7 @@ function openIME() {
   try { navigator.virtualKeyboard?.show(); } catch {}
 }
 function closeIME() {
+  flushPendingKeyUp();
   if (session) session.imeProbe = null;
   if (!imeLayout) return;
   imeLayout = null;
@@ -3707,15 +3746,15 @@ imeProxy.addEventListener("compositionend", () => {
     imeProxy.value = "";
   }
 });
-imeProxy.addEventListener("input", () => {
-  if (imeComposing || !imeLayout || !session?.controlling) return;
+imeProxy.addEventListener("input", (e) => {
+  if ((e && e.isComposing) || imeComposing || !imeLayout || !session?.controlling) return;
   if (imeProxy.value) {
     sendControl({ type: "text", text: imeProxy.value });
     imeProxy.value = "";
   }
 });
 imeProxy.addEventListener("keydown", (e) => {
-  if (imeComposing || !imeLayout || !session?.controlling) return;
+  if ((e && e.isComposing) || imeComposing || !imeLayout || !session?.controlling) return;
   if (e.key === "Backspace") { e.preventDefault(); tapScan(14, false); }
   else if (e.key === "Enter") { e.preventDefault(); tapScan(28, false); }
   else if (e.key === "Tab") { e.preventDefault(); tapScan(15, false); }
@@ -3725,13 +3764,23 @@ imeProxy.addEventListener("keydown", (e) => {
 // Sticky Modifiers + Shortcut Dock
 const MOD_SCANS = { ctrl: [29, false], alt: [56, false], win: [91, true], shift: [42, false] };
 const activeMods = new Set();
+let pendingKeyUp = null, pendingKeyTimer = null;
+function flushPendingKeyUp() {
+  if (!pendingKeyUp) return;
+  clearTimeout(pendingKeyTimer);
+  const fn = pendingKeyUp;
+  pendingKeyUp = pendingKeyTimer = null;
+  fn();
+}
 function tapScan(scan, ext = false) {
   if (!session || !session.controlling) return;
+  flushPendingKeyUp();
   sendControl({ type: "key", scan, extended: ext, down: true });
-  setTimeout(() => {
+  pendingKeyUp = () => {
     sendControl({ type: "key", scan, extended: ext, down: false });
     releaseStickyMods();
-  }, 24);
+  };
+  pendingKeyTimer = setTimeout(flushPendingKeyUp, 6);
 }
 function releaseStickyMods() {
   if (!activeMods.size) return;

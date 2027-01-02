@@ -91,7 +91,7 @@ final class Session: NSObject, ObservableObject {
         super.init()
         self.surface.fillMode = self.fillMode
         surface.input.send = { [weak self] packet in self?.send(packet) }
-        surface.input.isChannelCongested = { [weak self] in (self?.dc?.bufferedAmount ?? 0) > 512 }
+        surface.input.isChannelCongested = { [weak self] in (self?.dc?.bufferedAmount ?? 0) > 2048 }
         surface.input.onUnlock = { [weak self] in
             guard let self else { return }
             self.locked = false
@@ -370,8 +370,26 @@ final class Session: NSObject, ObservableObject {
         }
     }
     func send(_ packet: [String:Any]) {
-        guard let channel = dc, channel.readyState == .open,
-              let data = try? JSONSerialization.data(withJSONObject:packet) else {return}
+        guard let channel = dc, channel.readyState == .open else { return }
+        let data: Data
+        if let type = packet["type"] as? String {
+            if type == "move",
+               let x = (packet["x"] as? CGFloat).map(Double.init) ?? (packet["x"] as? Double),
+               let y = (packet["y"] as? CGFloat).map(Double.init) ?? (packet["y"] as? Double) {
+                let rx = (x * 100000).rounded() / 100000
+                let ry = (y * 100000).rounded() / 100000
+                data = Data("{\"type\":\"move\",\"x\":\(rx),\"y\":\(ry)}".utf8)
+            } else if (type == "relative" || type == "wheel"),
+                      let dx = packet["dx"] as? Int, let dy = packet["dy"] as? Int {
+                data = Data("{\"type\":\"\(type)\",\"dx\":\(dx),\"dy\":\(dy)}".utf8)
+            } else if let encoded = try? JSONSerialization.data(withJSONObject: packet) {
+                data = encoded
+            } else {
+                return
+            }
+        } else {
+            return
+        }
         if channel.bufferedAmount > 65536 || !channel.sendData(RTCDataBuffer(data:data,isBinary:false)) {
             DispatchQueue.main.async { [weak self] in self?.finish("控制通道阻塞，已停止会话") }
         }

@@ -244,15 +244,16 @@ final class MacCapture: NSObject, SCStreamOutput, SCStreamDelegate {
                   CVPixelBufferGetWidth(pixelBuffer) > 0,
                   CVPixelBufferGetHeight(pixelBuffer) > 0 else { return }
             receivedFrameCount += 1
+            // Push live IOSurface directly to VideoToolbox FIRST (0.0ms delay, zero CPU copy on hot path!).
+            emitPixelBuffer(pixelBuffer)
             let now = CACurrentMediaTime()
-            // Snapshot an independent copy (never retain SCStream's IOSurface pool buffer!)
-            if lastPixelBuffer == nil || (now - lastCopyAt) >= 0.25 {
-                if let copy = Self.copyPixelBuffer(pixelBuffer) {
+            // Refresh static-screen keepalive snapshot AFTER live encode submission, reusing buffer in-place.
+            if lastPixelBuffer == nil || (now - lastCopyAt) >= 0.75 {
+                if let copy = Self.copyPixelBuffer(pixelBuffer, reusing: lastPixelBuffer) {
                     lastPixelBuffer = copy
                     lastCopyAt = now
                 }
             }
-            emitPixelBuffer(pixelBuffer)
             return
         }
         if type == .audio, let onAudioPCM {
@@ -260,16 +261,25 @@ final class MacCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         }
     }
 
-    private static func copyPixelBuffer(_ src: CVPixelBuffer) -> CVPixelBuffer? {
+    private static func copyPixelBuffer(_ src: CVPixelBuffer, reusing existing: CVPixelBuffer? = nil) -> CVPixelBuffer? {
         let w = CVPixelBufferGetWidth(src)
         let h = CVPixelBufferGetHeight(src)
         let fmt = CVPixelBufferGetPixelFormatType(src)
-        let attrs: [String: Any] = [
-            kCVPixelBufferIOSurfacePropertiesKey as String: [:]
-        ]
-        var dstOpt: CVPixelBuffer?
-        guard CVPixelBufferCreate(kCFAllocatorDefault, w, h, fmt, attrs as CFDictionary, &dstOpt) == kCVReturnSuccess,
-              let dst = dstOpt else { return nil }
+        let dst: CVPixelBuffer
+        if let existing,
+           CVPixelBufferGetWidth(existing) == w,
+           CVPixelBufferGetHeight(existing) == h,
+           CVPixelBufferGetPixelFormatType(existing) == fmt {
+            dst = existing
+        } else {
+            let attrs: [String: Any] = [
+                kCVPixelBufferIOSurfacePropertiesKey as String: [:]
+            ]
+            var dstOpt: CVPixelBuffer?
+            guard CVPixelBufferCreate(kCFAllocatorDefault, w, h, fmt, attrs as CFDictionary, &dstOpt) == kCVReturnSuccess,
+                  let created = dstOpt else { return nil }
+            dst = created
+        }
         CVPixelBufferLockBaseAddress(src, .readOnly)
         CVPixelBufferLockBaseAddress(dst, [])
         defer {

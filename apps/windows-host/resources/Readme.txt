@@ -1,4 +1,4 @@
-璐线（LuXian）0.1.0-alpha.28 · 局域网与全网直连双向互控版 · Windows 10 / 11 x64
+璐线（LuXian）0.1.0-alpha.29 · 局域网与全网直连双向互控版 · Windows 10 / 11 x64
 
 支持 Mac ↔ Windows 与 Windows ↔ Windows 局域网双向互控。无需账号，不安装后台服务，无会员或时长限制。
 

@@ -25,6 +25,11 @@ import (
 
 type Desktop struct{ Status func(string) }
 
+var inputNudgeFlag atomic.Bool
+
+// NudgeInput wakes the DXGI capture pacer early on interactive mouse/keyboard input.
+func (Desktop) NudgeInput() { inputNudgeFlag.Store(true) }
+
 func (d Desktop) Video(ctx context.Context, q link.Quality, key, cursor *atomic.Bool, send func([]byte, time.Duration) error, notify func(string)) error {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
@@ -49,7 +54,11 @@ func (d Desktop) Video(ctx context.Context, q link.Quality, key, cursor *atomic.
 		if cursor != nil && !cursor.Load() {
 			draw = 0
 		}
-		n := int(C.video_read(v, (*C.uchar)(unsafe.Pointer(&data[0])), C.int(len(data)), force, draw))
+		var nudge C.int
+		if inputNudgeFlag.Swap(false) {
+			nudge = 1
+		}
+		n := int(C.video_read(v, (*C.uchar)(unsafe.Pointer(&data[0])), C.int(len(data)), force, draw, nudge))
 		if n < 0 {
 			return errors.New("桌面采集中断 · " + C.GoString(C.video_error(v)))
 		}

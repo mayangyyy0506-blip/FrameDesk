@@ -1,11 +1,12 @@
 #include "internal.hpp"
 #include "media.h"
 #include <d3d11.h>
-#include <dxgi.h>
+#include <dxgi1_2.h>
 #include <mfapi.h>
 #include <mfidl.h>
 #include <mftransform.h>
 #include <mferror.h>
+#include <icodecapi.h>
 #include <codecapi.h>
 #include <algorithm>
 #include <cmath>
@@ -35,6 +36,14 @@ struct Viewer {
     ComPtr<ID3D11VideoProcessorInputView> inView;
     ComPtr<IMFTransform> decoder;
     ComPtr<IMFActivate> activation;
+    ComPtr<IMFSample> reusableInSample;
+    ComPtr<IMFMediaBuffer> reusableInBuf;
+    DWORD reusableInCap{};
+    ComPtr<IMFSample> reusableOutSample;
+    ComPtr<IMFMediaBuffer> reusableOutBuf;
+    DWORD reusableOutCap{};
+    MFT_OUTPUT_STREAM_INFO cachedOutInfo{};
+    bool hasOutInfo{};
 
     UINT canvasW{}, canvasH{};
     UINT codedW{}, codedH{};
@@ -67,16 +76,29 @@ struct Viewer {
         scd.OutputWindow = hwnd;
         scd.SampleDesc.Count = 1;
         scd.Windowed = TRUE;
-        scd.SwapEffect = DXGI_SWAP_EFFECT_DISCARD;
+        // Prefer modern flip-model swapchain + 1-frame max latency (-16..33ms DWM compositor lag),
+        // with automatic fallback to classic discard swapchain on legacy drivers.
+        scd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
 
         UINT flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT;
         HRESULT hr = D3D11CreateDeviceAndSwapChain(
             nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, flags,
             nullptr, 0, D3D11_SDK_VERSION, &scd, &swapChain, &device, nullptr, &context);
         if (FAILED(hr)) {
+            scd.SwapEffect = DXGI_SWAP_EFFECT_DISCARD;
+            hr = D3D11CreateDeviceAndSwapChain(
+                nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, flags,
+                nullptr, 0, D3D11_SDK_VERSION, &scd, &swapChain, &device, nullptr, &context);
+        }
+        if (FAILED(hr)) {
+            scd.SwapEffect = DXGI_SWAP_EFFECT_DISCARD;
             check(D3D11CreateDeviceAndSwapChain(
                 nullptr, D3D_DRIVER_TYPE_WARP, nullptr, flags,
                 nullptr, 0, D3D11_SDK_VERSION, &scd, &swapChain, &device, nullptr, &context), "D3D11 viewer device");
+        }
+        ComPtr<IDXGIDevice1> dxgiDev;
+        if (SUCCEEDED(device.As(&dxgiDev))) {
+            dxgiDev->SetMaximumFrameLatency(1);
         }
         check(device.As(&video), "D3D11 video device");
         check(context.As(&vctx), "D3D11 video context");
@@ -102,6 +124,14 @@ struct Viewer {
         if (SUCCEEDED(decoder->GetAttributes(&attrs))) {
             attrs->SetUINT32(MF_LOW_LATENCY, TRUE);
         }
+        // Enable true 0-frame DPB reorder delay on Microsoft's H.264 MFT (msmpeg2vdec.dll) via ICodecAPI.
+        ComPtr<ICodecAPI> api;
+        if (SUCCEEDED(decoder.As(&api))) {
+            VARIANT lowLat{};
+            lowLat.vt = VT_BOOL;
+            lowLat.boolVal = VARIANT_TRUE;
+            api->SetValue(&CODECAPI_AVLowLatencyMode, &lowLat);
+        }
         ComPtr<IMFMediaType> inMT;
         check(MFCreateMediaType(&inMT), "Decoder input type");
         check(inMT->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video), "Input major");
@@ -123,6 +153,7 @@ struct Viewer {
             GUID sub{};
             if (SUCCEEDED(candidate->GetGUID(MF_MT_SUBTYPE, &sub)) && sub == MFVideoFormat_NV12) {
                 check(decoder->SetOutputType(0, candidate.Get(), 0), "Set NV12 output");
+                hasOutInfo = false;
                 UINT32 w{}, h{};
                 if (SUCCEEDED(MFGetAttributeSize(candidate.Get(), MF_MT_FRAME_SIZE, &w, &h)) && w >= 64 && h >= 64) {
                     UINT32 st = w;
@@ -193,7 +224,7 @@ struct Viewer {
         desc.InputHeight = h;
         desc.OutputWidth = std::max<UINT>(16, canvasW);
         desc.OutputHeight = std::max<UINT>(16, canvasH);
-        desc.Usage = D3D11_VIDEO_USAGE_PLAYBACK_NORMAL;
+        desc.Usage = D3D11_VIDEO_USAGE_OPTIMAL_SPEED;
         check(video->CreateVideoProcessorEnumerator(&desc, &vpEnum), "Viewer VP enum");
         check(video->CreateVideoProcessor(vpEnum.Get(), 0, &vp), "Viewer VP");
         D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC iv{};
@@ -279,18 +310,23 @@ struct Viewer {
     }
 
     int decode(const BYTE *annexB, int length, bool fillMode, int *outW, int *outH) {
-        ComPtr<IMFSample> inSample;
-        check(MFCreateSample(&inSample), "Create input sample");
-        ComPtr<IMFMediaBuffer> inBuf;
-        check(MFCreateMemoryBuffer(DWORD(length), &inBuf), "Create input buffer");
+        const DWORD inLen = DWORD(length);
+        if (!reusableInSample || !reusableInBuf || reusableInCap < inLen) {
+            reusableInSample.Reset();
+            reusableInBuf.Reset();
+            const DWORD cap = std::max<DWORD>(inLen * 2, 256 * 1024);
+            check(MFCreateSample(&reusableInSample), "Create input sample");
+            check(MFCreateMemoryBuffer(cap, &reusableInBuf), "Create input buffer");
+            check(reusableInSample->AddBuffer(reusableInBuf.Get()), "Add input buffer");
+            reusableInCap = cap;
+        }
         BYTE *dst{};
-        check(inBuf->Lock(&dst, nullptr, nullptr), "Lock input buffer");
-        std::memcpy(dst, annexB, size_t(length));
-        inBuf->Unlock();
-        check(inBuf->SetCurrentLength(DWORD(length)), "Set input length");
-        check(inSample->AddBuffer(inBuf.Get()), "Add input buffer");
+        check(reusableInBuf->Lock(&dst, nullptr, nullptr), "Lock input buffer");
+        std::memcpy(dst, annexB, size_t(inLen));
+        reusableInBuf->Unlock();
+        check(reusableInBuf->SetCurrentLength(inLen), "Set input length");
 
-        HRESULT hr = decoder->ProcessInput(0, inSample.Get(), 0);
+        HRESULT hr = decoder->ProcessInput(0, reusableInSample.Get(), 0);
         // An output backlog can refuse new input. Drain it and retry this
         // same access unit instead of silently losing a keyframe.
         bool retryInput = hr == MF_E_NOTACCEPTING;
@@ -298,16 +334,25 @@ struct Viewer {
 
         int presented = 0;
         for (int tries = 0; tries < 16; ++tries) {
-            MFT_OUTPUT_STREAM_INFO info{};
-            check(decoder->GetOutputStreamInfo(0, &info), "Decoder output info");
+            if (!hasOutInfo) {
+                check(decoder->GetOutputStreamInfo(0, &cachedOutInfo), "Decoder output info");
+                hasOutInfo = true;
+            }
+            const auto &info = cachedOutInfo;
             MFT_OUTPUT_DATA_BUFFER out{};
             ComPtr<IMFSample> outSample;
             if (!(info.dwFlags & (MFT_OUTPUT_STREAM_PROVIDES_SAMPLES | MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES))) {
-                check(MFCreateSample(&outSample), "Create output sample");
-                ComPtr<IMFMediaBuffer> outBuf;
-                DWORD sz = std::max<DWORD>(info.cbSize, std::max<DWORD>(codedW * codedH * 3 / 2, 3840 * 2160 * 3 / 2));
-                check(MFCreateMemoryBuffer(sz, &outBuf), "Create output buffer");
-                check(outSample->AddBuffer(outBuf.Get()), "Add output buffer");
+                const DWORD need = std::max<DWORD>(info.cbSize, std::max<DWORD>(stride * (codedH + codedH / 2), 1920 * 1088 * 3 / 2));
+                if (!reusableOutSample || !reusableOutBuf || reusableOutCap < need) {
+                    reusableOutSample.Reset();
+                    reusableOutBuf.Reset();
+                    check(MFCreateSample(&reusableOutSample), "Create output sample");
+                    check(MFCreateMemoryBuffer(need, &reusableOutBuf), "Create output buffer");
+                    check(reusableOutSample->AddBuffer(reusableOutBuf.Get()), "Add output buffer");
+                    reusableOutCap = need;
+                }
+                reusableOutBuf->SetCurrentLength(0);
+                outSample = reusableOutSample;
                 out.pSample = outSample.Get();
             }
             DWORD status{};
@@ -315,7 +360,7 @@ struct Viewer {
             if (out.pEvents) out.pEvents->Release();
             if (hr == MF_E_TRANSFORM_NEED_MORE_INPUT) {
                 if (!retryInput) break;
-                check(decoder->ProcessInput(0, inSample.Get(), 0), "Retry decoder input");
+                check(decoder->ProcessInput(0, reusableInSample.Get(), 0), "Retry decoder input");
                 retryInput = false;
                 continue;
             }

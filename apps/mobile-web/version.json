@@ -1,12 +1,12 @@
 {
-  "version": "0.1.0-alpha.28",
-  "versionCode": 10028,
+  "version": "0.1.0-alpha.29",
+  "versionCode": 10029,
   "nativeVersionCode": 10027,
-  "bundleUrl": "https://cdn.jsdelivr.net/gh/mayangyyy0506-blip/FrameDesk@v0.1.0-alpha.28/apps/mobile-web/index.html",
+  "bundleUrl": "https://cdn.jsdelivr.net/gh/mayangyyy0506-blip/FrameDesk@v0.1.0-alpha.29/apps/mobile-web/index.html",
   "fallbackBundleUrls": [
-    "https://fastly.jsdelivr.net/gh/mayangyyy0506-blip/FrameDesk@v0.1.0-alpha.28/apps/mobile-web/index.html",
+    "https://fastly.jsdelivr.net/gh/mayangyyy0506-blip/FrameDesk@v0.1.0-alpha.29/apps/mobile-web/index.html",
     "https://github.com/mayangyyy0506-blip/FrameDesk/releases/latest/download/LuXian-Mobile-OTA.html"
   ],
   "hapUrl": "https://github.com/mayangyyy0506-blip/FrameDesk/releases/latest/download/LuXian-HarmonyOS-unsigned.hap",
-  "notes": "三端双指滚动 1:1 线性跟手优化（鸿蒙 1.8px 零延迟启动与缩放自适应 + Mac 触控板去加速去合成惯性及亚像素连续注入 + Windows 帧级合并与零积压注入，精准停在目标文字）"
+  "notes": "全链路超低延迟与零顿挫优化（Windows 零内存分配 H.264 编解码 + 0 帧重排 + FLIP_DISCARD 单帧交换链 + 键鼠交互即时唤醒采集；Mac 直播零阻塞采集 + Metal 直绘 + 0ms 前沿输入；鸿蒙快速拖拽起手 + 5G 零停顿流控 + 6ms 极速按键）"
 }

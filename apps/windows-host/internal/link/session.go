@@ -846,6 +846,13 @@ func (s *session) control(ch *webrtc.DataChannel) error {
 				}
 				return err
 			}
+			// Wake the capture pacer immediately after interactive input so window drags,
+			// button clicks, and typed text hit the encoder without waiting out an idle frame period.
+			if s.stream != nil {
+				if nudger, ok := s.stream.(interface{ NudgeInput() }); ok {
+					nudger.NudgeInput()
+				}
+			}
 			// Optional button-up metadata keeps legacy desktop peers compatible.
 			// UI Automation may wait on another application. Never block input.
 			if data.Type == "button" && data.IMEProbe > 0 && data.Button == 0 && data.Down != nil && !*data.Down && data.X != nil && data.Y != nil && ch != nil {

@@ -433,7 +433,7 @@ func RunViewerWindow(parent context.Context, target Target, store *trust.Store, 
 			}
 			destroyWindowW.Call(h)
 		case 0x0113: // WM_TIMER (4ms move / 8ms wheel flush + orb tick + 350ms clipboard sync)
-			if pendingMove && time.Since(lastMoveSent) >= 4*time.Millisecond {
+			if pendingMove && time.Since(lastMoveSent) >= 4*time.Millisecond && currentSess() != nil && currentSess().BufferedAmount() <= 2048 {
 				flushPendingMove()
 			}
 			if pendingWheelDX != 0 || pendingWheelDY != 0 {
@@ -477,7 +477,7 @@ func RunViewerWindow(parent context.Context, target Target, store *trust.Store, 
 				pendingU = u
 				pendingV = v
 				pendingMove = true
-				if time.Since(lastMoveSent) >= 4*time.Millisecond {
+				if time.Since(lastMoveSent) >= 4*time.Millisecond && s.BufferedAmount() <= 2048 {
 					flushPendingMove()
 				}
 			}
@@ -791,7 +791,7 @@ func RunViewerWindow(parent context.Context, target Target, store *trust.Store, 
 	})
 	defer orb.close()
 
-	setTimerW.Call(hwnd, 1, 16, 0)
+	setTimerW.Call(hwnd, 1, 10, 0)
 	showWindowW.Call(hwnd, 5)
 
 	isFatalReason := func(r string) bool {
