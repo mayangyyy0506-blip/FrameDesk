@@ -638,7 +638,13 @@ func (s *session) control(ch *webrtc.DataChannel) error {
 	lastPing := time.Now()
 	releasedForGap := false
 	active := false
-	var checkingEditor atomic.Bool
+	type imeProbeReq struct {
+		x, y float64
+		seq  uint64
+	}
+	var probeMu sync.Mutex
+	probeRunning := false
+	var pendingProbe *imeProbeReq
 	lastShape := ""
 	var lastClipSeq uint32
 	if s.sync.ClipboardSeq != nil {
@@ -854,23 +860,48 @@ func (s *session) control(ch *webrtc.DataChannel) error {
 				}
 			}
 			// Optional button-up metadata keeps legacy desktop peers compatible.
-			// UI Automation may wait on another application. Never block input.
+			// UI Automation may wait on another application. Never block input, and
+			// queue the latest probe (e.g. Tap #2 of a fast double-tap) instead of dropping it!
 			if data.Type == "button" && data.IMEProbe > 0 && data.Button == 0 && data.Down != nil && !*data.Down && data.X != nil && data.Y != nil && ch != nil {
-				if probe, ok := s.input.(interface{ EditableAt(float64, float64) bool }); ok && checkingEditor.CompareAndSwap(false, true) {
-					go func(x, y float64, seq uint64) {
-						defer checkingEditor.Store(false)
-						select {
-						case <-s.ctx.Done():
-							return
-						case <-time.After(45 * time.Millisecond):
-						}
-						editable := probe.EditableAt(x, y)
-						if s.ctx.Err() != nil || ch.ReadyState() != webrtc.DataChannelStateOpen {
-							return
-						}
-						response, _ := json.Marshal(map[string]any{"type": "imeTarget", "seq": seq, "editable": editable})
-						_ = ch.SendText(string(response))
-					}(*data.X, *data.Y, data.IMEProbe)
+				if probe, ok := s.input.(interface{ EditableAt(float64, float64) bool }); ok {
+					req := imeProbeReq{x: *data.X, y: *data.Y, seq: data.IMEProbe}
+					probeMu.Lock()
+					if probeRunning {
+						pendingProbe = &req
+						probeMu.Unlock()
+					} else {
+						probeRunning = true
+						probeMu.Unlock()
+						go func(first imeProbeReq) {
+							cur := first
+							for {
+								select {
+								case <-s.ctx.Done():
+									probeMu.Lock()
+									probeRunning = false
+									pendingProbe = nil
+									probeMu.Unlock()
+									return
+								case <-time.After(45 * time.Millisecond):
+								}
+								editable := probe.EditableAt(cur.x, cur.y)
+								if s.ctx.Err() == nil && ch.ReadyState() == webrtc.DataChannelStateOpen {
+									response, _ := json.Marshal(map[string]any{"type": "imeTarget", "seq": cur.seq, "editable": editable})
+									_ = ch.SendText(string(response))
+								}
+								probeMu.Lock()
+								if pendingProbe != nil && s.ctx.Err() == nil {
+									cur = *pendingProbe
+									pendingProbe = nil
+									probeMu.Unlock()
+									continue
+								}
+								probeRunning = false
+								probeMu.Unlock()
+								return
+							}
+						}(req)
+					}
 				}
 			}
 		}

@@ -1217,13 +1217,23 @@ final class MacHost: NSObject, ObservableObject {
     }
 
     private var checkingEditor = false
+    private var pendingEditorProbe: (point: CGPoint, seq: Int, channel: RTCDataChannel)?
     private func probeEditor(_ msg: [String: Any], channel: RTCDataChannel) {
-        guard !checkingEditor, let seq = msg["imeProbe"] as? Int, seq > 0,
+        guard let seq = msg["imeProbe"] as? Int, seq > 0,
               msg["button"] as? Int == 0, msg["down"] as? Bool == false,
               let x = msg["x"] as? Double, let y = msg["y"] as? Double,
               (0...1).contains(x), (0...1).contains(y) else { return }
         let bounds = CGDisplayBounds(CGMainDisplayID())
         let point = CGPoint(x: bounds.minX + x * bounds.width, y: bounds.minY + y * bounds.height)
+        if checkingEditor {
+            // Never drop Tap #2 of a fast double-tap while Tap #1 is still probing Electron/AX!
+            pendingEditorProbe = (point, seq, channel)
+            return
+        }
+        runEditorProbe(point: point, seq: seq, channel: channel)
+    }
+
+    private func runEditorProbe(point: CGPoint, seq: Int, channel: RTCDataChannel) {
         checkingEditor = true
         DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.045) { [weak self] in
             var res = Self.editableProbeAtPoint(point)
@@ -1235,9 +1245,16 @@ final class MacHost: NSObject, ObservableObject {
             let editable = res.editable
             DispatchQueue.main.async {
                 guard let self else { return }
-                self.checkingEditor = false
-                guard self.dc === channel, self.inputActive else { return }
-                self.sendControl(["type":"imeTarget", "seq":seq, "editable":editable])
+                if self.dc === channel, self.inputActive {
+                    self.sendControl(["type":"imeTarget", "seq":seq, "editable":editable])
+                }
+                if let next = self.pendingEditorProbe, self.dc === next.channel, self.inputActive {
+                    self.pendingEditorProbe = nil
+                    self.runEditorProbe(point: next.point, seq: next.seq, channel: next.channel)
+                } else {
+                    self.pendingEditorProbe = nil
+                    self.checkingEditor = false
+                }
             }
         }
     }

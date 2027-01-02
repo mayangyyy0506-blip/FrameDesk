@@ -12,10 +12,39 @@ package desk
 static int boolProperty(IUIAutomationElement *el, PROPERTYID id) {
     VARIANT value;
     VariantInit(&value);
-    HRESULT hr = IUIAutomationElement_GetCurrentPropertyValueEx(el,id,TRUE,&value);
+    HRESULT hr = IUIAutomationElement_GetCurrentPropertyValueEx(el,id,FALSE,&value);
     int result = SUCCEEDED(hr) && V_VT(&value)==VT_BOOL ? V_BOOL(&value)!=VARIANT_FALSE : -1;
     VariantClear(&value);
     return result;
+}
+
+static int stringPropertyContainsAny(IUIAutomationElement *el, PROPERTYID id, const wchar_t *const *needles, int count) {
+    VARIANT value;
+    VariantInit(&value);
+    HRESULT hr = IUIAutomationElement_GetCurrentPropertyValueEx(el, id, FALSE, &value);
+    int found = 0;
+    if (SUCCEEDED(hr) && V_VT(&value) == VT_BSTR && value.bstrVal && value.bstrVal[0]) {
+        for (int i = 0; i < count; i++) {
+            if (wcsstr(value.bstrVal, needles[i]) != NULL) {
+                found = 1;
+                break;
+            }
+        }
+    }
+    VariantClear(&value);
+    return found;
+}
+
+static int isEditableAriaRole(IUIAutomationElement *el) {
+    static const wchar_t *const roles[] = { L"textbox", L"searchbox", L"combobox", L"spinbutton" };
+    // 30101 = UIA_AriaRolePropertyId
+    return stringPropertyContainsAny(el, 30101, roles, 4);
+}
+
+static int isEditableClassName(IUIAutomationElement *el) {
+    static const wchar_t *const classes[] = { L"RichEdit", L"RICHEDIT", L"Scintilla", L"Chrome_OmniboxView", L"TermControl", L"Edit" };
+    // 30012 = UIA_ClassNamePropertyId
+    return stringPropertyContainsAny(el, 30012, classes, 6);
 }
 
 static int isNonEditorInteractive(CONTROLTYPEID kind) {
@@ -38,19 +67,24 @@ static int isNonEditorInteractive(CONTROLTYPEID kind) {
 
 static int isEditableControl(IUIAutomationElement *el, CONTROLTYPEID kind) {
     int enabled = boolProperty(el, UIA_IsEnabledPropertyId);
-    int ro = boolProperty(el, UIA_ValueIsReadOnlyPropertyId);
-    if (enabled == 0 || ro == 1) return 0;
+    if (enabled == 0) return 0;
+    int hasVal = boolProperty(el, UIA_IsValuePatternAvailablePropertyId);
+    int ro = (hasVal == 1) ? boolProperty(el, UIA_ValueIsReadOnlyPropertyId) : -1;
+    if (ro == 1) return 0;
     if (kind == UIA_EditControlTypeId) return 1;
     if (kind == UIA_ComboBoxControlTypeId) {
-        if (ro == 0 || boolProperty(el, UIA_IsValuePatternAvailablePropertyId) == 1) return 1;
+        if (ro == 0 || hasVal == 1 || boolProperty(el, UIA_IsKeyboardFocusablePropertyId) == 1) return 1;
     }
     if (kind == UIA_DocumentControlTypeId) {
         // 30149 = UIA_IsTextEditPatternAvailablePropertyId
-        if (ro == 0 || boolProperty(el, 30149) == 1) return 1;
+        if (ro == 0 || boolProperty(el, 30149) == 1 || isEditableAriaRole(el) || isEditableClassName(el)) return 1;
     }
-    if (ro == 0 && boolProperty(el, UIA_IsValuePatternAvailablePropertyId) == 1 &&
-        kind != UIA_ProgressBarControlTypeId && kind != UIA_SpinnerControlTypeId && !isNonEditorInteractive(kind)) {
-        return 1;
+    if (!isNonEditorInteractive(kind) && kind != UIA_ProgressBarControlTypeId && kind != UIA_SpinnerControlTypeId) {
+        if (isEditableAriaRole(el)) return 1;
+        if (boolProperty(el, 30149) == 1) return 1;
+        if (hasVal == 1 && ro == 0 && (kind == UIA_CustomControlTypeId || kind == UIA_GroupControlTypeId || kind == UIA_PaneControlTypeId || kind == UIA_TextControlTypeId)) {
+            return 1;
+        }
     }
     return 0;
 }
@@ -63,7 +97,9 @@ static int editorAt(double x, double y) {
     int result = -1;
     int blockedByControl = 0;
     HRESULT hr = CoInitializeEx(NULL,COINIT_MULTITHREADED);
-    if (FAILED(hr)) return result;
+    int didInit = SUCCEEDED(hr);
+    // Accept RPC_E_CHANGED_MODE (thread already initialized STA) instead of aborting!
+    if (!didInit && hr != RPC_E_CHANGED_MODE) return result;
     IUIAutomation *uia = NULL;
     if (SUCCEEDED(CoCreateInstance(&cls,NULL,CLSCTX_INPROC_SERVER,&iid,(void**)&uia))) {
         IUIAutomationTreeWalker *walker = NULL;
@@ -140,20 +176,33 @@ static int editorAt(double x, double y) {
         if (walker) IUIAutomationTreeWalker_Release(walker);
         IUIAutomation_Release(uia);
     }
-    CoUninitialize();
+    if (didInit) CoUninitialize();
 
-    // 3. Win32 foreground GUI thread caret fallback (query actual foreground window's thread, not 0!)
+    // 3. Win32 foreground GUI thread caret & classic Edit/RichEdit class fallback
     if (result < 0 && !blockedByControl) {
         HWND fg = GetForegroundWindow();
         DWORD fgTid = fg ? GetWindowThreadProcessId(fg, NULL) : 0;
         GUITHREADINFO info = {0};
         info.cbSize = sizeof(info);
-        if (GetGUIThreadInfo(fgTid, &info) && info.hwndCaret &&
-            (info.hwndFocus == info.hwndCaret || (info.flags & GUI_CARETBLINKING))) {
-            RECT r;
-            if (GetWindowRect(info.hwndCaret, &r)) {
-                InflateRect(&r, 24, 32);
-                if (PtInRect(&r, pt)) result = 1;
+        if (GetGUIThreadInfo(fgTid, &info)) {
+            if (info.hwndCaret && (info.hwndFocus == info.hwndCaret || (info.flags & GUI_CARETBLINKING))) {
+                RECT r;
+                if (GetWindowRect(info.hwndCaret, &r)) {
+                    InflateRect(&r, 28, 36);
+                    if (PtInRect(&r, pt)) result = 1;
+                }
+            }
+            if (result < 0 && info.hwndFocus) {
+                wchar_t clsName[128] = {0};
+                if (GetClassNameW(info.hwndFocus, clsName, 127) > 0 &&
+                    (wcsstr(clsName, L"Edit") != NULL || wcsstr(clsName, L"RICHEDIT") != NULL ||
+                     wcsstr(clsName, L"RichEdit") != NULL || wcsstr(clsName, L"Scintilla") != NULL)) {
+                    RECT r;
+                    if (GetWindowRect(info.hwndFocus, &r)) {
+                        InflateRect(&r, 24, 32);
+                        if (PtInRect(&r, pt)) result = 1;
+                    }
+                }
             }
         }
     }

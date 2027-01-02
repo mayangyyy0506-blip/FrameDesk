@@ -373,7 +373,7 @@ body.posture-folded #orbPanel{padding:12px;border-radius:16px}
       <span id="pwaModeInfo">局域网 WebRTC 硬件解码</span>
     </div>
   </div>
-  <div id="appVersion">v0.1.0-alpha.29</div>
+  <div id="appVersion">v0.1.0-alpha.30</div>
 </div>
 
 <!-- ===== CONNECTING OVERLAY ===== -->
@@ -517,7 +517,7 @@ body.posture-folded #orbPanel{padding:12px;border-radius:16px}
     </div>
   </div>
 
-  <input id="imeProxy" type="text" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false">
+  <input id="imeProxy" type="text" disabled readonly inputmode="none" tabindex="-1" style="display:none" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false">
 </div>
 
 <script>
@@ -992,7 +992,13 @@ window.__luxianFoldChange = function(status, w, h, top, bottom, left, right) {
   }
 };
 window.__luxianKeyboardHeight = function(kbVp) {
+  const prev = nativeKeyboardHeight;
   nativeKeyboardHeight = Math.max(0, Number(kbVp) || 0);
+  const justOpened = !!(imeLayout && prev < 55 && (performance.now() - (imeLayout.openedAt || 0) < 320));
+  if (nativeKeyboardHeight < 55 && !justOpened && (prev >= 55 || imeLayout || (imeProxy && !imeProxy.disabled))) {
+    closeIME();
+    return;
+  }
   updatePosture();
 };
 window.addEventListener("resize", () => updatePosture());
@@ -3137,6 +3143,11 @@ const resetTouch = (() => {
     ensureAudioUnlocked();
     if (!session || !session.live) return;
     if (!document.getElementById("orbPanel").classList.contains("hidden")) closeOrbPanel();
+    // Tapping or sliding anywhere on the remote desktop dismisses the soft keyboard
+    // and hard-locks imeProxy so ArkWeb/Chromium can NEVER re-pop it on later gestures.
+    if (imeLayout || !imeProxy.disabled || document.activeElement === imeProxy || nativeKeyboardHeight >= 55) {
+      closeIME();
+    }
     finishTap(session);
     if (session.imeProbe?.twice || e.touches.length !== 1) session.imeProbe = null;
     clearDragTimer();
@@ -3510,6 +3521,9 @@ function scheduleOrbDock() { snapOrbToEdge(true); }
 function toggleOrbPanel() {
   const panel = document.getElementById("orbPanel");
   if (panel.classList.contains("hidden")) {
+    if (imeLayout || (imeProxy && !imeProxy.disabled) || document.activeElement === imeProxy) {
+      closeIME();
+    }
     clearOrbDock();
     syncPanelUI();
     syncStatsLabel();
@@ -3706,7 +3720,8 @@ document.getElementById("btnCopyClip").addEventListener("click", async () => {
   closeOrbPanel();
 });
 
-// Virtual Keyboard IME Proxy
+// Virtual Keyboard IME Proxy (hard-locked disabled+readonly+display:none when closed
+// so HarmonyOS ArkWeb can NEVER re-pop the soft keyboard on subsequent touches/swipes!)
 const imeProxy = document.getElementById("imeProxy");
 let imeComposing = false;
 function openIME() {
@@ -3716,10 +3731,16 @@ function openIME() {
   if (session.imeProbe) session.imeProbe.opened = true;
   if (!imeLayout) {
     const fullH = Math.max(window.innerHeight || 1, fullStageMetrics.height || 1);
-    imeLayout = {width: innerWidth, height: fullH, lift: 0, visible: false, v: vp.cursorV};
-    imeProxy.value = "";
+    imeLayout = {width: innerWidth, height: fullH, lift: 0, visible: false, v: vp.cursorV, openedAt: performance.now()};
+  } else {
+    imeLayout.openedAt = performance.now();
   }
   imeLayout.v = vp.cursorV;
+  imeProxy.style.display = "block";
+  imeProxy.disabled = false;
+  imeProxy.readOnly = false;
+  imeProxy.setAttribute("inputmode", "text");
+  imeProxy.value = "";
   layoutIME();
   applyStageTransform(true);
   imeProxy.focus({preventScroll:true});
@@ -3728,14 +3749,31 @@ function openIME() {
 function closeIME() {
   flushPendingKeyUp();
   if (session) session.imeProbe = null;
-  if (!imeLayout) return;
+  const hadLayout = !!imeLayout;
   imeLayout = null;
   imeComposing = false;
-  imeProxy.value = "";
-  imeProxy.blur();
-  applyStageTransform(true);
+  try {
+    imeProxy.value = "";
+    imeProxy.blur();
+    imeProxy.readOnly = true;
+    imeProxy.disabled = true;
+    imeProxy.setAttribute("inputmode", "none");
+    imeProxy.style.display = "none";
+    if (document.activeElement === imeProxy) document.body?.focus?.();
+  } catch {}
+  try { navigator.virtualKeyboard?.hide(); } catch {}
+  try { window.LuXianHarmony?.hideKeyboard?.(); } catch {}
+  if (hadLayout && session && session.live) {
+    clampViewport();
+    applyStageTransform(true);
+    snapOrbToEdge(false);
+    updateCursorDOM();
+  }
 }
 document.getElementById("btnKeyboard").addEventListener("click", openIME);
+imeProxy.addEventListener("focus", () => {
+  if (!imeLayout) closeIME();
+});
 imeProxy.addEventListener("blur", closeIME);
 imeProxy.addEventListener("compositionstart", () => { imeComposing = true; });
 imeProxy.addEventListener("compositionend", () => {

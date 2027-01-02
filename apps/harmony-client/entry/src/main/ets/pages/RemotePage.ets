@@ -2,6 +2,7 @@ import { RelayProfile } from '../model/RelayProfile';
 import { KeyboardAvoidMode, router, window } from '@kit.ArkUI';
 import { webview } from '@kit.ArkWeb';
 import { common } from '@kit.AbilityKit';
+import { inputMethod } from '@kit.IMEKit';
 import { vibrator } from '@kit.SensorServiceKit';
 import { connection, socket } from '@kit.NetworkKit';
 import { util } from '@kit.ArkTS';
@@ -71,6 +72,12 @@ class HarmonyJSBridge {
     ImmersiveBarManager.notifyDesktopTouch();
   }
 
+  hideKeyboard(): void {
+    try {
+      inputMethod.getController().stopInputSession().catch(() => {});
+    } catch {}
+  }
+
   vibrate(ms: number): void {
     try {
       const duration = Math.max(5, Math.min(80, Math.round(ms || 12)));
@@ -110,7 +117,7 @@ class HarmonyJSBridge {
 @Component
 struct RemotePage {
   @StorageProp('foldChangeSeq') @Watch('onFoldMetricsUpdated') foldChangeSeq: number = 0;
-  @StorageProp('keyboardHeightVp') @Watch('onKeyboardHeightChanged') keyboardHeightVp: number = 0;
+  @StorageProp('keyboardChangeSeq') @Watch('onKeyboardHeightChanged') keyboardChangeSeq: number = 0;
 
   private controller: webview.WebviewController = new webview.WebviewController();
   private bridge: HarmonyJSBridge | null = null;
@@ -391,6 +398,7 @@ struct RemotePage {
               'getBarDiag',
               'notifyEdgeTouch',
               'notifyDesktopTouch',
+              'hideKeyboard',
               'vibrate',
               'saveDevice',
               'closeRemote'

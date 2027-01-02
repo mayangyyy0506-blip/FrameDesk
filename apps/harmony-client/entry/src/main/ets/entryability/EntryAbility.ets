@@ -20,6 +20,7 @@ export default class EntryAbility extends UIAbility {
     AppStorage.setOrCreate<number>('safeLeftVp', 0);
     AppStorage.setOrCreate<number>('safeRightVp', 0);
     AppStorage.setOrCreate<number>('keyboardHeightVp', 0);
+    AppStorage.setOrCreate<number>('keyboardChangeSeq', 0);
     AppStorage.setOrCreate<boolean>('immersiveRemoteActive', false);
     AppStorage.setOrCreate<number>('foldChangeSeq', 0);
   }
@@ -78,6 +79,8 @@ export default class EntryAbility extends UIAbility {
           } catch {}
           const kbVp = Math.max(0, Math.round((kbPx || 0) / density));
           AppStorage.setOrCreate<number>('keyboardHeightVp', kbVp);
+          const kbSeq = (AppStorage.get<number>('keyboardChangeSeq') ?? 0) + 1;
+          AppStorage.setOrCreate<number>('keyboardChangeSeq', kbSeq);
           if (kbVp === 0 && ImmersiveBarManager.isActive()) {
             ImmersiveBarManager.reinforceHide();
           }
