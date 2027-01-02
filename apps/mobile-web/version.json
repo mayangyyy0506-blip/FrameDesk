@@ -1,12 +1,12 @@
 {
-  "version": "0.1.0-alpha.38",
-  "versionCode": 10038,
+  "version": "0.1.0-alpha.39",
+  "versionCode": 10039,
   "nativeVersionCode": 10027,
-  "bundleUrl": "https://cdn.jsdelivr.net/gh/mayangyyy0506-blip/FrameDesk@v0.1.0-alpha.38/apps/mobile-web/index.html",
+  "bundleUrl": "https://cdn.jsdelivr.net/gh/mayangyyy0506-blip/FrameDesk@v0.1.0-alpha.39/apps/mobile-web/index.html",
   "fallbackBundleUrls": [
-    "https://fastly.jsdelivr.net/gh/mayangyyy0506-blip/FrameDesk@v0.1.0-alpha.38/apps/mobile-web/index.html",
+    "https://fastly.jsdelivr.net/gh/mayangyyy0506-blip/FrameDesk@v0.1.0-alpha.39/apps/mobile-web/index.html",
     "https://github.com/mayangyyy0506-blip/FrameDesk/releases/latest/download/LuXian-Mobile-OTA.html"
   ],
   "hapUrl": "https://github.com/mayangyyy0506-blip/FrameDesk/releases/latest/download/LuXian-HarmonyOS-unsigned.hap",
-  "notes": "Mac 远程 Windows 延迟与分辨率自适应深度优化：默认改为按 Mac 屏幕比例自适应 60fps（约 1920×1200 · 16Mbps，取代原先 2940×1836 · 36Mbps 的高负载 3K 流），Windows 1:1 匹配相同分辨率避免二次缩放，Mac Metal 关闭 VSync 等待（displaySyncEnabled=false），大幅降低延迟并提升操作跟手度。"
+  "notes": "Mac 远程 Windows 默认自适应分辨率调整为 1680×1050 @ 60fps（14Mbps），Windows 字体与桌面图标自然放大约 14.3% 更护眼舒适，同时保持极致低延迟流畅度。"
 }

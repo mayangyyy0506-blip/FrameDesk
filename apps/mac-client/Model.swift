@@ -16,9 +16,9 @@ enum Preset: String, CaseIterable, Codable {
     case native = "自适应流畅", ultra120 = "120帧 丝滑", fast = "极速", normal = "1080p", clear = "2K 高清", design = "4K 超清", animate = "高码率", custom = "自定义"
 
     /// Computes a crisp, low-latency resolution matching the Mac display's exact aspect ratio
-    /// (e.g. 1920×1200 on 16:10 MacBook, 1920×1080 on 16:9 display) so Windows switches 1:1
-    /// without wasting GPU encode/Wi-Fi bandwidth on 3K Retina pixels.
-    static func adaptiveMacSize(maxLongEdge: Int = 1920) -> (Int, Int) {
+    /// (e.g. 1680×1050 on 16:10 MacBook, ~1680×944 on 16:9 display) so Windows UI & fonts
+    /// appear ~15% larger and match Mac's natural visual comfort while keeping ultra-low latency.
+    static func adaptiveMacSize(maxLongEdge: Int = 1680) -> (Int, Int) {
         let screen = NSScreen.main ?? NSScreen.screens.first
         let safeTop = screen?.safeAreaInsets.top ?? 0
         let logicalW = max(640.0, Double(screen?.frame.width ?? 1440))
@@ -35,11 +35,11 @@ enum Preset: String, CaseIterable, Codable {
     var quality: Quality {
         switch self {
         case .native:
-            let (w, h) = Self.adaptiveMacSize(maxLongEdge: 1920)
-            return Quality(Width: w, Height: h, FPS: 60, Kbps: 16000)
+            let (w, h) = Self.adaptiveMacSize(maxLongEdge: 1680)
+            return Quality(Width: w, Height: h, FPS: 60, Kbps: 14000)
         case .ultra120:
-            let (w, h) = Self.adaptiveMacSize(maxLongEdge: 1920)
-            return Quality(Width: w, Height: h, FPS: 120, Kbps: 28000)
+            let (w, h) = Self.adaptiveMacSize(maxLongEdge: 1680)
+            return Quality(Width: w, Height: h, FPS: 120, Kbps: 24000)
         case .fast: return Quality(Width:1280,Height:720,FPS:60,Kbps:8000)
         case .normal,.custom: return Quality()
         case .clear: return Quality(Width:2560,Height:1440,FPS:60,Kbps:24000)
@@ -49,7 +49,7 @@ enum Preset: String, CaseIterable, Codable {
     }
     var detail: String {
         switch self {
-        case .native:return "按 Mac 屏幕比例自适应 60fps（约 1920×1200 · 16Mbps），Windows 1:1 匹配分辨率，兼顾清晰与超低延迟跟手。"
+        case .native:return "按 Mac 屏幕比例自适应 60fps（约 1680×1050 · 14Mbps），字体大小舒适且超低延迟跟手。"
         case .ultra120:return "自适应比例 + 120fps 高刷丝滑模式，适合高刷显示器与动作游戏。"
         case .fast:return "优先降低传输负载，适合带宽有限的网络。"
         case .normal:return "兼顾文字清晰度与响应速度，适合日常操作。"
