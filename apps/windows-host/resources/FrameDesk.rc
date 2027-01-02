@@ -13,11 +13,11 @@ BEGIN
     BLOCK "040904B0"
     BEGIN
       VALUE "FileDescription", "LuXian Remote Desktop\0"
-      VALUE "FileVersion", "0.1.0-alpha.33\0"
+      VALUE "FileVersion", "0.1.0-alpha.34\0"
       VALUE "InternalName", "LuXian\0"
       VALUE "OriginalFilename", "LuXian.exe\0"
       VALUE "ProductName", "LuXian\0"
-      VALUE "ProductVersion", "0.1.0-alpha.33\0"
+      VALUE "ProductVersion", "0.1.0-alpha.34\0"
     END
   END
   BLOCK "VarFileInfo"

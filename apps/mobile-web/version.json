@@ -1,12 +1,12 @@
 {
-  "version": "0.1.0-alpha.33",
-  "versionCode": 10033,
+  "version": "0.1.0-alpha.34",
+  "versionCode": 10034,
   "nativeVersionCode": 10027,
-  "bundleUrl": "https://cdn.jsdelivr.net/gh/mayangyyy0506-blip/FrameDesk@v0.1.0-alpha.33/apps/mobile-web/index.html",
+  "bundleUrl": "https://cdn.jsdelivr.net/gh/mayangyyy0506-blip/FrameDesk@v0.1.0-alpha.34/apps/mobile-web/index.html",
   "fallbackBundleUrls": [
-    "https://fastly.jsdelivr.net/gh/mayangyyy0506-blip/FrameDesk@v0.1.0-alpha.33/apps/mobile-web/index.html",
+    "https://fastly.jsdelivr.net/gh/mayangyyy0506-blip/FrameDesk@v0.1.0-alpha.34/apps/mobile-web/index.html",
     "https://github.com/mayangyyy0506-blip/FrameDesk/releases/latest/download/LuXian-Mobile-OTA.html"
   ],
   "hapUrl": "https://github.com/mayangyyy0506-blip/FrameDesk/releases/latest/download/LuXian-HarmonyOS-unsigned.hap",
-  "notes": "恢复默认低延迟「适配本屏 60帧」（保留严格等比无拉伸与右侧抽屉+快捷键栏）；修复 Windows 断开连接时分辨率/窗口偶发未恢复问题（CDS_RESET 强制校验 + DWM 二次窗口还原，Mac 同步加固）；修复鸿蒙端在线更新在 89% 偶发长时间卡顿"
+  "notes": "鸿蒙首页直连电脑列表点击「删」按钮新增二次确认弹窗（取消 / 确认删除），防止误触删除已配对电脑"
 }

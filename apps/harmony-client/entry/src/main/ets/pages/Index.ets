@@ -37,6 +37,7 @@ struct Index {
   @State updateResult: UpdateCheckResult | null = null;
   @State updateStatusText: string = '';
   @State checkSlow: boolean = false;
+  @State pendingDeleteComputer: SavedComputer | null = null;
   private checkSequence: number = 0;
   private lastAutoCheckAt: number = 0;
 
@@ -270,6 +271,19 @@ struct Index {
     this.computers = await DeviceStore.remove(ctx, pubKey);
   }
 
+  private requestRemoveComputer(item: SavedComputer): void {
+    this.pendingDeleteComputer = item;
+  }
+
+  private async confirmRemoveComputer(): Promise<void> {
+    const target = this.pendingDeleteComputer;
+    this.pendingDeleteComputer = null;
+    if (target) {
+      await this.removeComputer(target.pubKey);
+      this.showNotice(`已删除「${target.name || target.endpoint || target.roomId}」`, false);
+    }
+  }
+
   private showNotice(msg: string, isErr: boolean): void {
     this.notice = msg;
     this.noticeError = isErr;
@@ -330,7 +344,7 @@ struct Index {
               .backgroundColor('#33DC2626')
               .fontColor('#FCA5A5')
               .borderRadius(10)
-              .onClick(() => this.removeComputer(item.pubKey))
+              .onClick(() => this.requestRemoveComputer(item))
           }
           .width('100%')
           .padding(13)
@@ -409,7 +423,75 @@ struct Index {
   }
 
   onBackPress(): boolean {
+    if (this.pendingDeleteComputer !== null) {
+      this.pendingDeleteComputer = null;
+      return true;
+    }
     return this.manualChecking || this.updateDownloading;
+  }
+
+  @Builder
+  deleteConfirmDialog() {
+    if (this.pendingDeleteComputer !== null) {
+      Stack({ alignContent: Alignment.Center }) {
+        Column()
+          .width('100%')
+          .height('100%')
+          .backgroundColor('#A6020617')
+          .onClick(() => {
+            this.pendingDeleteComputer = null;
+          })
+
+        Column({ space: 14 }) {
+          Text('确认删除电脑')
+            .fontSize(18)
+            .fontWeight(FontWeight.Bold)
+            .fontColor('#F8FAFC')
+
+          Text(`确定要删除「${this.pendingDeleteComputer.name || this.pendingDeleteComputer.endpoint || this.pendingDeleteComputer.roomId}」吗？删除后需要重新扫码或输入控制码配对。`)
+            .fontSize(14)
+            .lineHeight(21)
+            .fontColor('#CBD5E1')
+            .textAlign(TextAlign.Center)
+
+          Row({ space: 10 }) {
+            Button('取消')
+              .layoutWeight(1)
+              .height(42)
+              .fontSize(14)
+              .fontWeight(FontWeight.Medium)
+              .backgroundColor('#1E293B')
+              .fontColor('#E2E8F0')
+              .borderRadius(12)
+              .onClick(() => {
+                this.pendingDeleteComputer = null;
+              })
+
+            Button('确认删除')
+              .layoutWeight(1)
+              .height(42)
+              .fontSize(14)
+              .fontWeight(FontWeight.Bold)
+              .backgroundColor('#DC2626')
+              .fontColor('#FFFFFF')
+              .borderRadius(12)
+              .onClick(() => {
+                this.confirmRemoveComputer();
+              })
+          }
+          .width('100%')
+          .margin({ top: 4 })
+        }
+        .constraintSize({ maxWidth: 340 })
+        .width('84%')
+        .padding(22)
+        .borderRadius(20)
+        .border({ width: 1, color: '#334155' })
+        .backgroundColor('#121F36')
+      }
+      .width('100%')
+      .height('100%')
+    }
   }
 
   @Builder
@@ -507,6 +589,7 @@ struct Index {
         .height('100%')
         .backgroundColor('#090F1C')
       }
+      this.deleteConfirmDialog()
     }
     .width('100%')
     .height('100%')
