@@ -285,8 +285,10 @@ func (h *Host) negotiate(ctx context.Context, cancel context.CancelCauseFunc, se
 		discMu.Unlock()
 	})
 	pc.OnDataChannel(s.accept)
+	// Use distinct stream IDs for video and audio so WebRTC RtpStreamsSynchronizer
+	// NEVER holds back video frames by 20-45ms to lip-sync with the Opus audio jitter buffer!
 	s.video, e = webrtc.NewTrackLocalStaticRTP(webrtc.RTPCodecCapability{
-		MimeType: webrtc.MimeTypeH264, ClockRate: 90000, SDPFmtpLine: "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f"}, "screen", "framedesk")
+		MimeType: webrtc.MimeTypeH264, ClockRate: 90000, SDPFmtpLine: "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f"}, "screen", "framedesk-video")
 	if e != nil {
 		return ans, nil, e
 	}
@@ -295,7 +297,7 @@ func (h *Host) negotiate(ctx context.Context, cancel context.CancelCauseFunc, se
 	}
 	if audio {
 		s.audio, err = webrtc.NewTrackLocalStaticSample(webrtc.RTPCodecCapability{
-			MimeType: webrtc.MimeTypeOpus, ClockRate: 48000, Channels: 2, SDPFmtpLine: "minptime=10;useinbandfec=1;stereo=1"}, "system", "framedesk")
+			MimeType: webrtc.MimeTypeOpus, ClockRate: 48000, Channels: 2, SDPFmtpLine: "minptime=10;useinbandfec=1;stereo=1"}, "system", "framedesk-audio")
 		if err != nil {
 			return
 		}

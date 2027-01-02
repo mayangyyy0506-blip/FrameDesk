@@ -318,7 +318,7 @@ struct Video {
         auto now = Clock::now();
         if (now-produced > (delivered ? 4s : 1800ms)) throw Failure("Encoder produced no frames");
         auto period = std::chrono::nanoseconds(1000000000 / fps);
-        auto minInteractiveGap = std::max(period / 2, std::chrono::nanoseconds(4000000));
+        auto minInteractiveGap = std::chrono::nanoseconds(4000000);
         bool earlyWake = force || (pendingNudge && (now - submitted >= minInteractiveGap));
         if ((!earlyWake && now < next) || (enc.events && enc.inputs==0)) {
             auto wait = (!earlyWake && now < next) ? std::min<long long>(2, std::chrono::duration_cast<std::chrono::milliseconds>(next - now).count()) : 1LL;
@@ -338,9 +338,9 @@ struct Video {
         } else {
             next = std::max(next+period,now+period/4);
         }
-        // Harvest hardware encoder output immediately (~0.5-1.5ms on NVENC/AMF/QSV) instead of falling into an outer 2.5ms timer sleep.
+        // Harvest hardware encoder output immediately (~0.5-1.5ms on NVENC/AMF/QSV) instead of falling into an outer timer sleep.
         if (enc.events) {
-            auto spinUntil = Clock::now() + 450us;
+            auto spinUntil = Clock::now() + 900us;
             while (!enc.outputs && Clock::now() < spinUntil) {
                 enc.poll();
                 if (enc.outputs) break;
@@ -365,6 +365,7 @@ extern "C" void *video_open(int maxWidth, int maxHeight, int fps, int kbps, char
     try {
         if (maxWidth<64 || maxHeight<64 || fps<1 || fps>240 || kbps<250 || kbps>500000)
             throw stream::Failure("Invalid capture settings");
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
         auto v=std::make_unique<stream::Video>();
         v->fps=fps; v->kbps=kbps;
         try {

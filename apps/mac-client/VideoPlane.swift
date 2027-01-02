@@ -260,7 +260,13 @@ final class VideoPlane: MTKView {
                 guard let self else {return}
                 self.inFlight -= 1
                 if finished.status == .error { self.failed?("Metal 呈现失败") }
-                if self.latest?.timeStamp != self.lastTimestamp { self.needsDisplay = true }
+                if self.latest?.timeStamp != self.lastTimestamp {
+                    if self.inFlight < 2 && self.window != nil && self.drawableSize.width > 0 && self.drawableSize.height > 0 {
+                        self.draw()
+                    } else {
+                        self.needsDisplay = true
+                    }
+                }
             }
         }
         cmd.present(drawable)

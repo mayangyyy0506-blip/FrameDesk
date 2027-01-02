@@ -513,12 +513,13 @@ final class RemoteInput: NSView, NSTextInputClient {
             guard let p = position(event, dragging: state.dragging) else { return }
             pending = p
         }
-        // Leading-edge 0ms dispatch for 60-120Hz trackpad/mouse drags; trailing 4ms coalescer for 1000Hz bursts.
+        // Leading-edge 0ms dispatch for trackpad/mouse drags; 2ms pacing during active drag (4ms hover) for ultra-tight window dragging.
+        let minGap = state.dragging ? 0.002 : 0.004
         let now = CACurrentMediaTime()
-        if (now - lastMoveFlushAt) >= 0.004 && !(isChannelCongested?() ?? false) {
+        if (now - lastMoveFlushAt) >= minGap && !(isChannelCongested?() ?? false) {
             flushMoveOnly()
         } else if timer == nil {
-            let wait = max(0.001, 0.004 - min(0.004, now - lastMoveFlushAt))
+            let wait = max(0.001, minGap - min(minGap, now - lastMoveFlushAt))
             let timer = Timer(timeInterval: wait, repeats: false) { [weak self] _ in
                 MainActor.assumeIsolated { self?.flushMoveOnly() }
             }

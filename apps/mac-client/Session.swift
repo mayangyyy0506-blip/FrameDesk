@@ -91,7 +91,7 @@ final class Session: NSObject, ObservableObject {
         super.init()
         self.surface.fillMode = self.fillMode
         surface.input.send = { [weak self] packet in self?.send(packet) }
-        surface.input.isChannelCongested = { [weak self] in (self?.dc?.bufferedAmount ?? 0) > 2048 }
+        surface.input.isChannelCongested = { [weak self] in (self?.dc?.bufferedAmount ?? 0) > 4096 }
         surface.input.onUnlock = { [weak self] in
             guard let self else { return }
             self.locked = false
@@ -244,6 +244,10 @@ final class Session: NSObject, ObservableObject {
         }
         if let track = receiver.track as? RTCAudioTrack {
             audioTrack = track
+            let sel = NSSelectorFromString("setPlayoutDelayHint:")
+            if receiver.responds(to: sel) {
+                receiver.setValue(NSNumber(value: 0.0), forKey: "playoutDelayHint")
+            }
             track.isEnabled = canHear
         }
     }

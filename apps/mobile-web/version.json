@@ -1,12 +1,12 @@
 {
-  "version": "0.1.0-alpha.39",
-  "versionCode": 10039,
+  "version": "0.1.0-alpha.40",
+  "versionCode": 10040,
   "nativeVersionCode": 10027,
-  "bundleUrl": "https://cdn.jsdelivr.net/gh/mayangyyy0506-blip/FrameDesk@v0.1.0-alpha.39/apps/mobile-web/index.html",
+  "bundleUrl": "https://cdn.jsdelivr.net/gh/mayangyyy0506-blip/FrameDesk@v0.1.0-alpha.40/apps/mobile-web/index.html",
   "fallbackBundleUrls": [
-    "https://fastly.jsdelivr.net/gh/mayangyyy0506-blip/FrameDesk@v0.1.0-alpha.39/apps/mobile-web/index.html",
+    "https://fastly.jsdelivr.net/gh/mayangyyy0506-blip/FrameDesk@v0.1.0-alpha.40/apps/mobile-web/index.html",
     "https://github.com/mayangyyy0506-blip/FrameDesk/releases/latest/download/LuXian-Mobile-OTA.html"
   ],
   "hapUrl": "https://github.com/mayangyyy0506-blip/FrameDesk/releases/latest/download/LuXian-HarmonyOS-unsigned.hap",
-  "notes": "Mac 远程 Windows 默认自适应分辨率调整为 1680×1050 @ 60fps（14Mbps），Windows 字体与桌面图标自然放大约 14.3% 更护眼舒适，同时保持极致低延迟流畅度。"
+  "notes": "Mac 远程 Windows 极限低延迟与拖拽跟手度终极优化：1. 彻底解除 WebRTC 音视频同步锁（分离音视频 streamID，砍掉 20~45ms 隐藏唇音同步延迟）；2. Windows 采集编码线程提至最高优先级 + 4ms 拖拽即时唤醒 + 900µs 零休眠收帧；3. Mac 拖拽坐标合帧缩紧至 2ms + Metal 帧完成直出绘制（砍掉最多 16ms AppKit 等待）。"
 }
