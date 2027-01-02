@@ -11,6 +11,18 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
     var isQuitting = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // Strict single-instance guard: prevent two LuXian copies (e.g. /Applications vs dist/)
+        // from fighting over port 47988 and the same MQTT WAN signaling room!
+        if let bundleID = Bundle.main.bundleIdentifier {
+            let me = ProcessInfo.processInfo.processIdentifier
+            let others = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
+                .filter { $0.processIdentifier != me }
+            if let existing = others.first {
+                existing.activate(options: [.activateAllWindows])
+                NSApp.terminate(nil)
+                return
+            }
+        }
         RTCInitializeSSL()
         // Prevent macOS App Nap from throttling/suspending the idle TLS listener & MQTT keepalive
         // so incoming phone/computer connections always succeed on the first tap without focusing the window!
