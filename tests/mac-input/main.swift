@@ -54,10 +54,10 @@ let movement = mouse.take("relative")
 precondition(movement?["dx"] as? Int == 1 && movement?["dy"] as? Int == -1)
 
 // Verify linear trackpad wheel de-acceleration & MacInputInjector sub-pixel wheel accumulation.
-precondition(abs(RemoteInput.preciseWheelDelta(2.0) - 3.5) < 1e-6)
-precondition(abs(RemoteInput.preciseWheelDelta(-6.0) - (-10.5)) < 1e-6)
+precondition(abs(RemoteInput.preciseWheelDelta(2.0) - 4.7) < 1e-6)
+precondition(abs(RemoteInput.preciseWheelDelta(-6.0) - (-14.1)) < 1e-6)
 let fastWheel = RemoteInput.preciseWheelDelta(30.0)
-precondition(fastWheel > 10.5 && fastWheel < 45.0, "trackpad high-speed spike must be de-accelerated")
+precondition(fastWheel > 14.1 && fastWheel < 55.0, "trackpad high-speed spike must be de-accelerated")
 var remX = 0.0, remY = 0.0
 // Slow 1-unit & 2-unit deltas must accumulate across events instead of truncating to 0!
 let s1 = MacInputInjector.consumeWheelPixels(dx: 0, dy: 1, remX: &remX, remY: &remY)

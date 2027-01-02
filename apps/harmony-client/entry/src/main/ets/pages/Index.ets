@@ -29,6 +29,7 @@ struct Index {
   @State noticeError: boolean = false;
   @State currentVersion: string = APP_NATIVE_VERSION;
   @State updateChecking: boolean = false;
+  @State manualChecking: boolean = false;
   @State updateDownloading: boolean = false;
   @State updateProgress: number = 0;
   @State updateCompleted: boolean = false;
@@ -69,6 +70,7 @@ struct Index {
     }, 3500);
     this.lastAutoCheckAt = Date.now();
     this.updateChecking = true;
+    this.manualChecking = !isAuto;
     this.updateFailed = false;
     this.updateCompleted = false;
     if (!isAuto) {
@@ -89,17 +91,20 @@ struct Index {
     }
     this.currentVersion = res.currentVersion;
     this.updateChecking = false;
+    this.manualChecking = false;
     this.updateResult = res;
 
     if (!res.ok) {
-      this.updateFailed = true;
-      this.updateProgress = 0;
-      this.updateStatusText = res.error || '本次未能检查更新，可以继续使用当前版本。';
+      if (!isAuto) {
+        this.updateFailed = true;
+        this.updateProgress = 0;
+        this.updateStatusText = res.error || '本次未能检查更新，可以继续使用当前版本。';
+      }
       return;
     }
 
     if (res.hasHotUpdate) {
-      // Zero-touch automatic update with live progress bar!
+      // Zero-touch automatic update with live progress bar ONLY when a genuinely newer version exists!
       await this.runHotUpdate(isAuto);
       return;
     }
@@ -404,7 +409,7 @@ struct Index {
   }
 
   onBackPress(): boolean {
-    return this.updateChecking || this.updateDownloading;
+    return this.manualChecking || this.updateDownloading;
   }
 
   @Builder
@@ -414,11 +419,11 @@ struct Index {
         .width(54)
         .height(54)
         .borderRadius(14)
-      Text(this.updateChecking ? '正在检查更新' : (this.updateCompleted ? '更新完成' : '正在更新璐线'))
+      Text(this.manualChecking ? '正在检查更新' : (this.updateCompleted ? '更新完成' : '正在更新璐线'))
         .fontSize(22)
         .fontWeight(FontWeight.Bold)
         .fontColor('#F8FAFC')
-      if (this.updateChecking) {
+      if (this.manualChecking) {
         LoadingProgress().width(32).height(32).color('#60A5FA')
         if (this.checkSlow) {
           Text('更新服务器响应较慢，可先使用当前版本。')
@@ -430,9 +435,10 @@ struct Index {
             .height(46)
             .backgroundColor('#244B87')
             .onClick(() => {
-              if (this.updateChecking && !this.updateDownloading) {
+              if (this.manualChecking && !this.updateDownloading) {
                 this.checkSequence++;
                 this.updateChecking = false;
+                this.manualChecking = false;
                 this.updateProgress = 0;
                 this.updateStatusText = '';
               }
@@ -470,7 +476,7 @@ struct Index {
 
   build() {
     Stack({ alignContent: Alignment.Center }) {
-      if (this.updateChecking || this.updateDownloading) {
+      if (this.manualChecking || this.updateDownloading) {
         // Keep interactive home controls out of the tree until installation finishes.
         Scroll() {
           Column() {

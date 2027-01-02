@@ -586,7 +586,7 @@ final class RemoteInput: NSView, NSTextInputClient {
         // Pure 1:1 linear precision up to 6pt/frame for line-accurate text alignment;
         // smoothly strip macOS's built-in non-linear trackpad acceleration above 6pt/frame.
         let linearized = mag <= 6.0 ? mag : (6.0 + pow(mag - 6.0, 0.75) * 1.35)
-        return sign * linearized * 1.75
+        return sign * linearized * 2.35
     }
 
     private func flushDelayedUp(for button: Int) {

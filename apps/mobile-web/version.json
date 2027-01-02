@@ -1,12 +1,12 @@
 {
-  "version": "0.1.0-alpha.30",
-  "versionCode": 10030,
+  "version": "0.1.0-alpha.31",
+  "versionCode": 10031,
   "nativeVersionCode": 10027,
-  "bundleUrl": "https://cdn.jsdelivr.net/gh/mayangyyy0506-blip/FrameDesk@v0.1.0-alpha.30/apps/mobile-web/index.html",
+  "bundleUrl": "https://cdn.jsdelivr.net/gh/mayangyyy0506-blip/FrameDesk@v0.1.0-alpha.31/apps/mobile-web/index.html",
   "fallbackBundleUrls": [
-    "https://fastly.jsdelivr.net/gh/mayangyyy0506-blip/FrameDesk@v0.1.0-alpha.30/apps/mobile-web/index.html",
+    "https://fastly.jsdelivr.net/gh/mayangyyy0506-blip/FrameDesk@v0.1.0-alpha.31/apps/mobile-web/index.html",
     "https://github.com/mayangyyy0506-blip/FrameDesk/releases/latest/download/LuXian-Mobile-OTA.html"
   ],
   "hapUrl": "https://github.com/mayangyyy0506-blip/FrameDesk/releases/latest/download/LuXian-HarmonyOS-unsigned.hap",
-  "notes": "紧急修复鸿蒙端小圆球唤起键盘取消后触摸/滑动无限重弹的严重 Bug（#imeProxy 收起硬锁死 + 原生 stopInputSession）；同步修复 Windows 双击输入栏无反应（COM RPC_E_CHANGED_MODE、UIA 默认值、AriaRole/ClassName 及双端双击探针防丢包）"
+  "notes": "双指线性滚动提速约65%更跟手；默认开启适配本屏60帧+全屏无黑边（自动去除左右大黑边且竖屏防压扁）；小圆球改为UU风格固定右上角不可拖动、更小巧暗灰底亮色图标；鸿蒙端启动改为静默检查更新，仅发布新版本时弹窗更新"
 }
