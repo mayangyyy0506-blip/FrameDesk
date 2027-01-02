@@ -1,12 +1,12 @@
 {
-  "version": "0.1.0-alpha.31",
-  "versionCode": 10031,
+  "version": "0.1.0-alpha.32",
+  "versionCode": 10032,
   "nativeVersionCode": 10027,
-  "bundleUrl": "https://cdn.jsdelivr.net/gh/mayangyyy0506-blip/FrameDesk@v0.1.0-alpha.31/apps/mobile-web/index.html",
+  "bundleUrl": "https://cdn.jsdelivr.net/gh/mayangyyy0506-blip/FrameDesk@v0.1.0-alpha.32/apps/mobile-web/index.html",
   "fallbackBundleUrls": [
-    "https://fastly.jsdelivr.net/gh/mayangyyy0506-blip/FrameDesk@v0.1.0-alpha.31/apps/mobile-web/index.html",
+    "https://fastly.jsdelivr.net/gh/mayangyyy0506-blip/FrameDesk@v0.1.0-alpha.32/apps/mobile-web/index.html",
     "https://github.com/mayangyyy0506-blip/FrameDesk/releases/latest/download/LuXian-Mobile-OTA.html"
   ],
   "hapUrl": "https://github.com/mayangyyy0506-blip/FrameDesk/releases/latest/download/LuXian-HarmonyOS-unsigned.hap",
-  "notes": "双指线性滚动提速约65%更跟手；默认开启适配本屏60帧+全屏无黑边（自动去除左右大黑边且竖屏防压扁）；小圆球改为UU风格固定右上角不可拖动、更小巧暗灰底亮色图标；鸿蒙端启动改为静默检查更新，仅发布新版本时弹窗更新"
+  "notes": "彻底移除画面拉伸（Mac 与 Windows 均严格等比无拉伸，保留清晰比例）；默认开启 2K 60帧；点击右上角小圆球后菜单改为右侧抽屉弹出，并在左下/中下方新增 Win/Mac 常用快捷键栏（复制、粘贴、全选、撤销、Win键、切窗、Esc、退格、回车、右键）"
 }
