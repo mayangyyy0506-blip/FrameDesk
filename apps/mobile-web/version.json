@@ -1,12 +1,12 @@
 {
-  "version": "0.1.0-alpha.36",
-  "versionCode": 10036,
+  "version": "0.1.0-alpha.37",
+  "versionCode": 10037,
   "nativeVersionCode": 10027,
-  "bundleUrl": "https://cdn.jsdelivr.net/gh/mayangyyy0506-blip/FrameDesk@v0.1.0-alpha.36/apps/mobile-web/index.html",
+  "bundleUrl": "https://cdn.jsdelivr.net/gh/mayangyyy0506-blip/FrameDesk@v0.1.0-alpha.37/apps/mobile-web/index.html",
   "fallbackBundleUrls": [
-    "https://fastly.jsdelivr.net/gh/mayangyyy0506-blip/FrameDesk@v0.1.0-alpha.36/apps/mobile-web/index.html",
+    "https://fastly.jsdelivr.net/gh/mayangyyy0506-blip/FrameDesk@v0.1.0-alpha.37/apps/mobile-web/index.html",
     "https://github.com/mayangyyy0506-blip/FrameDesk/releases/latest/download/LuXian-Mobile-OTA.html"
   ],
   "hapUrl": "https://github.com/mayangyyy0506-blip/FrameDesk/releases/latest/download/LuXian-HarmonyOS-unsigned.hap",
-  "notes": "1. 紧急修复 Windows 断开远程后多屏拓扑/分辨率/桌面无法恢复的严重 Bug（移除 alpha.33 引入的破坏性单屏 CDS_RESET / NULL 回退，改为按主屏优先 + CDS_SET_PRIMARY + 完整 DM_POSITION 原子批量恢复，并重试校验）。\n2. 新增微信输入法语音实时上屏（流式差分推送 CJK 语音结果并防重复，边说边在 Windows/Mac 输入框实时显示，不影响拼音选词）。"
+  "notes": "1. Mac 远程 Windows 新增微信输入法语音实时上屏（边说边输入，无需切换文本模式，支持语音纠错且不漏原始拼音）。\n2. Windows 新增原生 CCD 精确多显示器布局快照（支持 3 屏主屏 + 复制/克隆模式）：断开时优先精确还原；右键托盘图标新增「记住当前屏幕布局」与「恢复已记住的屏幕布局」一键恢复按钮。"
 }

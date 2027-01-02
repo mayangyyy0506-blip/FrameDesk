@@ -34,9 +34,11 @@ const (
 	checking  = 5
 
 	wmTrayIcon    = 0x8020
-	trayShow      = 901
-	trayExit      = 902
-	trayAutoStart = 903
+	trayShow          = 901
+	trayExit          = 902
+	trayAutoStart     = 903
+	traySaveLayout    = 904
+	trayRestoreLayout = 905
 )
 
 const (
@@ -73,7 +75,10 @@ type Callbacks struct {
 	OpenInvite     func() (string, error)
 	CloseInvite    func()
 	StopSession    func()
-	Shutdown       func()
+	SaveLayout    func() error
+	RestoreLayout func() error
+	HasLayout     func() bool
+	Shutdown      func()
 	Check          func(context.Context) string
 	ListTrusted    func() []trust.Peer
 	Revoke         func(pubKey string) error
@@ -251,6 +256,16 @@ func (w *window) showTrayMenu() {
 	}
 	defer destroyMenu.Call(menu)
 	appendMenuW.Call(menu, 0, trayShow, uintptr(unsafe.Pointer(wide("显示璐线主窗口"))))
+	appendMenuW.Call(menu, 0x0800, 0, 0) // MF_SEPARATOR
+	appendMenuW.Call(menu, 0, traySaveLayout, uintptr(unsafe.Pointer(wide("记住当前屏幕布局"))))
+	restoreLabel := "恢复已记住的屏幕布局"
+	restoreFlags := uintptr(0)
+	if w.cb.HasLayout != nil && !w.cb.HasLayout() {
+		restoreLabel = "恢复已记住的屏幕布局（尚未记录）"
+		restoreFlags = 0x0001 // MF_GRAYED
+	}
+	appendMenuW.Call(menu, restoreFlags, trayRestoreLayout, uintptr(unsafe.Pointer(wide(restoreLabel))))
+	appendMenuW.Call(menu, 0x0800, 0, 0) // MF_SEPARATOR
 	flags := uintptr(0)
 	if AutoStartEnabled() {
 		flags = 0x0008 // MF_CHECKED
@@ -508,6 +523,22 @@ func (w *window) command(id int) {
 	case id == trayShow:
 		showWindow.Call(w.hwnd, 9) // SW_RESTORE
 		setForegroundWnd.Call(w.hwnd)
+	case id == traySaveLayout:
+		if w.cb.SaveLayout != nil {
+			if err := w.cb.SaveLayout(); err != nil {
+				w.caption = "记住屏幕布局失败：" + err.Error()
+			} else {
+				w.caption = "已记住当前多显示器布局（含主屏与复制/扩展模式），随时可右键托盘一键恢复。"
+			}
+		}
+	case id == trayRestoreLayout:
+		if w.cb.RestoreLayout != nil {
+			if err := w.cb.RestoreLayout(); err != nil {
+				w.caption = "恢复屏幕布局失败：" + err.Error()
+			} else {
+				w.caption = "已一键恢复你记住的原始屏幕布局。"
+			}
+		}
 	case id == trayAutoStart:
 		want := !AutoStartEnabled()
 		if err := SetAutoStart(want); err != nil {
@@ -832,7 +863,7 @@ func (w *window) paint(hwnd uintptr) {
 	versionRect := w.rect(rx, height-30, rw, 22)
 	prevFont, _, _ := selectObject.Call(dc, w.small)
 	setTextColor.Call(dc, muted)
-	drawText.Call(dc, uintptr(unsafe.Pointer(wide("v0.1.0-alpha.36"))), ^uintptr(0), uintptr(unsafe.Pointer(&versionRect)), 0x8826) // right-aligned
+	drawText.Call(dc, uintptr(unsafe.Pointer(wide("v0.1.0-alpha.37"))), ^uintptr(0), uintptr(unsafe.Pointer(&versionRect)), 0x8826) // right-aligned
 	selectObject.Call(dc, prevFont)
 }
 
@@ -860,7 +891,7 @@ func (w *window) proc(hwnd uintptr, id uint32, wp, lp uintptr) uintptr {
 	case 0x111:
 		code := wp >> 16
 		ctrlID := int(wp & 0xffff)
-		if ctrlID == trayShow || ctrlID == trayExit || ctrlID == trayAutoStart {
+		if ctrlID == trayShow || ctrlID == trayExit || ctrlID == trayAutoStart || ctrlID == traySaveLayout || ctrlID == trayRestoreLayout {
 			w.command(ctrlID)
 		} else if ctrlID == address && code == 1 && w.state == idle {
 			w.bindSelected()

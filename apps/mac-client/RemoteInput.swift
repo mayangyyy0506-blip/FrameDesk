@@ -720,8 +720,43 @@ final class RemoteInput: NSView, NSTextInputClient {
         flushWheel(force: false)
     }
 
-    // Text mode is explicit. Marked composition stays on the Mac. Only commits
-    // are sent, split at Unicode scalar boundaries within the host packet limit.
+	// Text mode is explicit for Latin typing. For CJK voice dictation (e.g. WeChat Input Method),
+    // stream committed/revised Unicode characters live even without toggling text mode, without leaking raw pinyin.
+    private static func containsCJK(_ s: String) -> Bool {
+        s.unicodeScalars.contains { sc in
+            let v = sc.value
+            return (v >= 0x4E00 && v <= 0x9FFF) || (v >= 0x3000 && v <= 0x303F) || (v >= 0xFF00 && v <= 0xFFEF)
+        }
+    }
+    private static func hasRawPinyinTail(_ s: String) -> Bool {
+        guard let range = s.range(of: #"[a-zA-Z']{2,}$"#, options: .regularExpression) else { return false }
+        return !range.isEmpty
+    }
+    private var imeLastSent = ""
+
+    static func voiceIMEPacketDiff(previous: String, next: String, isFinal: Bool) -> (backspaces: Int, delta: String)? {
+        if !isFinal && (!containsCJK(next) || hasRawPinyinTail(next)) { return nil }
+        if next == previous { return nil }
+        let prevChars = Array(previous)
+        let nextChars = Array(next)
+        var prefix = 0
+        let limit = min(prevChars.count, nextChars.count)
+        while prefix < limit && prevChars[prefix] == nextChars[prefix] { prefix += 1 }
+        return (prevChars.count - prefix, String(nextChars[prefix...]))
+    }
+
+    private func emitIMETextDiff(_ value: String, isFinal: Bool) {
+        guard let diff = Self.voiceIMEPacketDiff(previous: imeLastSent, next: value, isFinal: isFinal) else { return }
+        for _ in 0..<diff.backspaces {
+            send?(RemoteKeys.packet(0x0E, true))
+            send?(RemoteKeys.packet(0x0E, false))
+        }
+        if !diff.delta.isEmpty {
+            for part in Self.chunks(diff.delta) { send?(["type": "text", "text": part]) }
+        }
+        imeLastSent = value
+    }
+
     static func chunks(_ value: String) -> [String] {
         var result = [String](), current = ""
         var units = 0
@@ -744,9 +779,10 @@ final class RemoteInput: NSView, NSTextInputClient {
     }
 
     func insertText(_ string: Any, replacementRange: NSRange) {
-        guard active && textMode else { return }
+        let value = plain(string)
+        guard active && (textMode || Self.containsCJK(value)) else { return }
+        emitIMETextDiff(value, isFinal: true)
         unmarkText()
-        for part in Self.chunks(plain(string)) { send?(["type":"text", "text":part]) }
     }
 
     override func doCommand(by selector: Selector) {
@@ -756,14 +792,17 @@ final class RemoteInput: NSView, NSTextInputClient {
     }
 
     func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
-        guard active && textMode else { return }
-        composing = plain(string)
+        let value = plain(string)
+        guard active && (textMode || Self.containsCJK(value)) else { return }
+        composing = value
         selection = selectedRange
         needsDisplay = true
+        emitIMETextDiff(value, isFinal: false)
     }
 
     func unmarkText() {
         composing = ""
+        imeLastSent = ""
         selection = NSRange(location: 0, length: 0)
         needsDisplay = true
     }

@@ -96,11 +96,12 @@ type windowPlacement struct {
 }
 
 type winController struct {
-	mu       sync.Mutex
-	stateDir string
-	active   bool
-	snapshot Snapshot
-	curtain  *privacyCurtain
+	mu          sync.Mutex
+	stateDir    string
+	active      bool
+	snapshot    Snapshot
+	ccdSnapshot *ccdSnapshot
+	curtain     *privacyCurtain
 }
 
 func NewController(stateDir string) Controller {
@@ -127,6 +128,9 @@ func (c *winController) Prepare(targetW, targetH int, privacy bool) AdaptResult 
 	if !c.active && len(monitors) > 0 {
 		wins := captureWindows(c.curtain.hwnd())
 		c.snapshot = Snapshot{Monitors: monitors, Windows: wins}
+		if ccd, err := captureCCDSnapshot(); err == nil {
+			c.ccdSnapshot = ccd
+		}
 		_ = SaveSnapshot(c.stateDir, c.snapshot)
 		c.active = true
 	}
@@ -228,9 +232,20 @@ func (c *winController) Restore() {
 		return
 	}
 	snap := c.snapshot
+	ccdSnap := c.ccdSnapshot
 	c.active = false
 	c.snapshot = Snapshot{}
-	restoreMonitors(snap.Monitors)
+	c.ccdSnapshot = nil
+	// Prefer exact Windows CCD topology restore (preserves Duplicate/Clone mode, primary display & exact positions).
+	restoredViaCCD := false
+	if ccdSnap != nil {
+		if err := applyCCDSnapshot(ccdSnap); err == nil {
+			restoredViaCCD = true
+		}
+	}
+	if !restoredViaCCD {
+		restoreMonitors(snap.Monitors)
+	}
 	ClearSnapshot(c.stateDir)
 	c.mu.Unlock()
 

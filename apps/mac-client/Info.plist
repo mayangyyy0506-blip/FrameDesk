@@ -7,8 +7,8 @@
     <key>CFBundleDisplayName</key><string>璐线</string>
     <key>CFBundleExecutable</key><string>LuXian</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleVersion</key><string>10036</string>
-    <key>LuXianVersion</key><string>0.1.0-alpha.36</string>
+    <key>CFBundleVersion</key><string>10037</string>
+    <key>LuXianVersion</key><string>0.1.0-alpha.37</string>
     <key>CFBundleShortVersionString</key><string>0.1.0</string>
     <key>CFBundleIconFile</key><string>LuXian.icns</string>
     <key>CFBundleDevelopmentRegion</key><string>zh_CN</string>

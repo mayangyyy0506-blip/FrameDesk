@@ -58,6 +58,14 @@ precondition(abs(RemoteInput.preciseWheelDelta(2.0) - 4.7) < 1e-6)
 precondition(abs(RemoteInput.preciseWheelDelta(-6.0) - (-14.1)) < 1e-6)
 let fastWheel = RemoteInput.preciseWheelDelta(30.0)
 precondition(fastWheel > 14.1 && fastWheel < 55.0, "trackpad high-speed spike must be de-accelerated")
+// Verify Mac WeChat voice IME streaming diff (never leaks raw ASCII pinyin, corrects mid-sentence edits cleanly).
+precondition(RemoteInput.voiceIMEPacketDiff(previous: "", next: "jintian", isFinal: false) == nil)
+let vd1 = RemoteInput.voiceIMEPacketDiff(previous: "", next: "今天", isFinal: false)!
+precondition(vd1.backspaces == 0 && vd1.delta == "今天")
+let vd2 = RemoteInput.voiceIMEPacketDiff(previous: "今天", next: "今天天气", isFinal: false)!
+precondition(vd2.backspaces == 0 && vd2.delta == "天气")
+let vd3 = RemoteInput.voiceIMEPacketDiff(previous: "今天天汽", next: "今天天气真好", isFinal: true)!
+precondition(vd3.backspaces == 1 && vd3.delta == "气真好")
 var remX = 0.0, remY = 0.0
 // Slow 1-unit & 2-unit deltas must accumulate across events instead of truncating to 0!
 let s1 = MacInputInjector.consumeWheelPixels(dx: 0, dy: 1, remX: &remX, remY: &remY)
