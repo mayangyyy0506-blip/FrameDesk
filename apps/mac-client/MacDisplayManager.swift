@@ -130,9 +130,18 @@ final class MacDisplayManager {
         privacyEnabled = false
         removeCurtains()
         if let orig = originalMode, originalDisplayID != 0 {
-            _ = applyMode(orig, to: originalDisplayID)
+            let dispID = originalDisplayID
+            let applied = applyMode(orig, to: dispID)
             originalMode = nil
             originalDisplayID = 0
+            // Verify mode actually restored; retry once after 120ms if CoreGraphics was busy during teardown.
+            let cur = CGDisplayCopyDisplayMode(dispID)
+            if !applied || cur?.pixelWidth != orig.pixelWidth || cur?.pixelHeight != orig.pixelHeight {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
+                    guard let self, self.originalMode == nil else { return }
+                    _ = self.applyMode(orig, to: dispID)
+                }
+            }
         }
         try? FileManager.default.removeItem(at: restoreURL)
     }

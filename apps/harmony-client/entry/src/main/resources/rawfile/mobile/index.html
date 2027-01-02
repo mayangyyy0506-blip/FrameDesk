@@ -399,7 +399,7 @@ body.posture-folded #orbPanel{padding:12px;border-radius:16px}
       <span id="pwaModeInfo">局域网 WebRTC 硬件解码</span>
     </div>
   </div>
-  <div id="appVersion">v0.1.0-alpha.32</div>
+  <div id="appVersion">v0.1.0-alpha.33</div>
 </div>
 
 <!-- ===== CONNECTING OVERLAY ===== -->
@@ -511,10 +511,10 @@ body.posture-folded #orbPanel{padding:12px;border-radius:16px}
 
     <div class="sec-label">画质与折叠屏分辨率适配（切换绝不取消操控权）</div>
     <div class="grid-3">
-      <button class="pill-btn q-btn" data-q="adapt">适配本屏 60帧</button>
+      <button class="pill-btn q-btn active" data-q="adapt">适配本屏 60帧</button>
       <button class="pill-btn q-btn" data-q="120">120帧 丝滑</button>
       <button class="pill-btn q-btn" data-q="4k">4K 60帧</button>
-      <button class="pill-btn q-btn active" data-q="2k">2K 60帧</button>
+      <button class="pill-btn q-btn" data-q="2k">2K 60帧</button>
       <button class="pill-btn q-btn" data-q="1080">1080p 60帧</button>
       <button class="pill-btn q-btn" data-q="720">720p 省流</button>
     </div>
@@ -1663,10 +1663,10 @@ function startSession(target, isSilentReconnect = false) {
     canHear: false,
     privacyActive: true,
     displayMode: "contain", // Strictly zero-stretch aspect ratio ("contain" default | "cover" optional)
-    qualityPreset: "2k", // Default to 2K 60fps on every connection!
+    qualityPreset: "adapt", // Default to low-latency phone-adapted 60fps on every connection!
     touchMode: "direct", // Default to Direct-Touch ("指哪点哪") per user preference!
     peerName: t.name || t.endpoint || t.roomId || "远程电脑",
-    quality: default2KQuality(false),
+    quality: nativeScreenQuality(60, false, false),
     seq: 0,
     pingSentAt: {},
     rttMs: 0,
@@ -2113,8 +2113,8 @@ async function runSingleHandshake(s) {
   s.activeBase = base;
   if (mode !== "wan-mqtt") { s.mqtt?.close(); s.mqtt = null; }
   s.target.isWAN = mode !== "lan";
-  s.quality = default2KQuality(s.target.isWAN);
-  s.screenAdapt = nativeScreenQuality(60, false, s.target.isWAN);
+  s.quality = nativeScreenQuality(60, false, s.target.isWAN);
+  s.screenAdapt = s.quality;
   document.getElementById("connSub").textContent = "步骤 2/3：已核验电脑，正在建立连接…";
 
   // Configure LAN direct OR WAN STUN/TURN ICE servers (reuse pre-warmed PC when no custom TURN!)
@@ -3590,7 +3590,7 @@ function syncPanelUI() {
     fillBtn.classList.toggle("active", session.displayMode === "cover");
   }
   document.querySelectorAll(".q-btn").forEach(x => {
-    x.classList.toggle("active", x.dataset.q === (session.qualityPreset || "2k"));
+    x.classList.toggle("active", x.dataset.q === (session.qualityPreset || "adapt"));
   });
   const qkTitle = document.getElementById("qkTitle");
   if (qkTitle) {

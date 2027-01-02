@@ -4,8 +4,8 @@ import { preferences } from '@kit.ArkData';
 import { common } from '@kit.AbilityKit';
 import { util } from '@kit.ArkTS';
 
-export const APP_NATIVE_VERSION = '0.1.0-alpha.32';
-export const APP_NATIVE_CODE = 10032;
+export const APP_NATIVE_VERSION = '0.1.0-alpha.33';
+export const APP_NATIVE_CODE = 10033;
 
 const PREF_OTA = 'luxian_ota_v1';
 const KEY_OTA_VER = 'ota_version';
@@ -168,7 +168,7 @@ export class UpdateManager {
   private static async httpDownloadTextWithProgress(
     url: string,
     onProgress: (pct: number) => void,
-    timeoutMs: number = 22000
+    timeoutMs: number = 10000
   ): Promise<string> {
     const req = http.createHttp();
     const chunks: Uint8Array[] = [];
@@ -188,12 +188,13 @@ export class UpdateManager {
       });
       const code = await req.requestInStream(url, {
         method: http.RequestMethod.GET,
-        connectTimeout: 10000,
+        connectTimeout: 5500,
         readTimeout: timeoutMs,
         header: {
           'User-Agent': 'LuXian-HarmonyOS/' + APP_NATIVE_VERSION,
           'Accept': 'text/html, */*',
-          'Cache-Control': 'no-cache'
+          'Cache-Control': 'no-cache',
+          'Connection': 'close'
         }
       });
       if (code < 200 || code >= 300 || totalBytes === 0) {

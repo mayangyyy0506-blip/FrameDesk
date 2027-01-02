@@ -38,6 +38,7 @@ const (
 	dmDisplayFrequency             = 0x00400000
 	cdsUpdateRegistry              = 0x00000001
 	cdsNoReset                     = 0x10000000
+	cdsReset                       = 0x40000000
 )
 
 type displayDeviceW struct {
@@ -221,20 +222,37 @@ func (c *winController) SetPrivacy(enabled bool) (bool, string) {
 
 func (c *winController) Restore() {
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	c.curtain.setEnabled(false)
 	if !c.active {
+		c.mu.Unlock()
 		return
 	}
 	snap := c.snapshot
 	c.active = false
 	c.snapshot = Snapshot{}
 	restoreMonitors(snap.Monitors)
-	if len(snap.Windows) > 0 {
-		time.Sleep(250 * time.Millisecond)
-		restoreWindows(snap.Windows)
-	}
 	ClearSnapshot(c.stateDir)
+	c.mu.Unlock()
+
+	if len(snap.Windows) > 0 {
+		time.Sleep(220 * time.Millisecond)
+		c.mu.Lock()
+		stillIdle := !c.active
+		c.mu.Unlock()
+		if stillIdle {
+			restoreWindows(snap.Windows)
+			// Second confirmation pass after DWM/Explorer finishes WM_DISPLAYCHANGE repositioning.
+			go func(wins []SavedWindow) {
+				time.Sleep(380 * time.Millisecond)
+				c.mu.Lock()
+				idle := !c.active
+				c.mu.Unlock()
+				if idle {
+					restoreWindows(wins)
+				}
+			}(snap.Windows)
+		}
+	}
 }
 
 func (c *winController) Close() {
@@ -329,6 +347,36 @@ func restoreMonitors(monitors []SavedMonitor) {
 		changeDisplaySettingsEx.Call(uintptr(unsafe.Pointer(dev)), uintptr(unsafe.Pointer(&dm)), 0, cdsUpdateRegistry|cdsNoReset, 0)
 	}
 	changeDisplaySettingsEx.Call(0, 0, 0, 0, 0)
+
+	// Verify each monitor actually snapped back to its saved resolution/refresh.
+	// When Prepare() applied a temporary mode (flags=0), the registry already matches
+	// the saved mode, so CDS_UPDATEREGISTRY|CDS_NORESET + commit can be a no-op unless
+	// we force-apply with CDS_RESET!
+	for _, m := range monitors {
+		dev, _ := windows.UTF16PtrFromString(m.DeviceName)
+		var cur devModeW
+		cur.size = uint16(unsafe.Sizeof(cur))
+		r, _, _ := enumDisplaySettingsW.Call(uintptr(unsafe.Pointer(dev)), uintptr(enumCurrentSettings), uintptr(unsafe.Pointer(&cur)))
+		matched := r != 0 && int(cur.pelsWidth) == m.Width && int(cur.pelsHeight) == m.Height && (m.Refresh <= 0 || int(cur.displayFreq) == m.Refresh)
+		if matched {
+			continue
+		}
+		var dm devModeW
+		dm.size = uint16(unsafe.Sizeof(dm))
+		dm.fields = dmPelsWidth | dmPelsHeight | dmBitsPerPel
+		dm.pelsWidth = uint32(m.Width)
+		dm.pelsHeight = uint32(m.Height)
+		dm.bitsPerPel = uint32(max(32, m.Bits))
+		if m.Refresh > 0 {
+			dm.fields |= dmDisplayFrequency
+			dm.displayFreq = uint32(m.Refresh)
+		}
+		res, _, _ := changeDisplaySettingsEx.Call(uintptr(unsafe.Pointer(dev)), uintptr(unsafe.Pointer(&dm)), 0, cdsReset, 0)
+		if res != 0 {
+			// Fallback: reset directly to registry default mode.
+			changeDisplaySettingsEx.Call(uintptr(unsafe.Pointer(dev)), 0, 0, 0, 0)
+		}
+	}
 }
 
 func captureWindows(excludeHWND uintptr) []SavedWindow {

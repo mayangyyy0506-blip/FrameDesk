@@ -1,12 +1,12 @@
 {
-  "version": "0.1.0-alpha.32",
-  "versionCode": 10032,
+  "version": "0.1.0-alpha.33",
+  "versionCode": 10033,
   "nativeVersionCode": 10027,
-  "bundleUrl": "https://cdn.jsdelivr.net/gh/mayangyyy0506-blip/FrameDesk@v0.1.0-alpha.32/apps/mobile-web/index.html",
+  "bundleUrl": "https://cdn.jsdelivr.net/gh/mayangyyy0506-blip/FrameDesk@v0.1.0-alpha.33/apps/mobile-web/index.html",
   "fallbackBundleUrls": [
-    "https://fastly.jsdelivr.net/gh/mayangyyy0506-blip/FrameDesk@v0.1.0-alpha.32/apps/mobile-web/index.html",
+    "https://fastly.jsdelivr.net/gh/mayangyyy0506-blip/FrameDesk@v0.1.0-alpha.33/apps/mobile-web/index.html",
     "https://github.com/mayangyyy0506-blip/FrameDesk/releases/latest/download/LuXian-Mobile-OTA.html"
   ],
   "hapUrl": "https://github.com/mayangyyy0506-blip/FrameDesk/releases/latest/download/LuXian-HarmonyOS-unsigned.hap",
-  "notes": "彻底移除画面拉伸（Mac 与 Windows 均严格等比无拉伸，保留清晰比例）；默认开启 2K 60帧；点击右上角小圆球后菜单改为右侧抽屉弹出，并在左下/中下方新增 Win/Mac 常用快捷键栏（复制、粘贴、全选、撤销、Win键、切窗、Esc、退格、回车、右键）"
+  "notes": "恢复默认低延迟「适配本屏 60帧」（保留严格等比无拉伸与右侧抽屉+快捷键栏）；修复 Windows 断开连接时分辨率/窗口偶发未恢复问题（CDS_RESET 强制校验 + DWM 二次窗口还原，Mac 同步加固）；修复鸿蒙端在线更新在 89% 偶发长时间卡顿"
 }
