@@ -1536,6 +1536,10 @@ extension MacHost: RTCPeerConnectionDelegate, RTCDataChannelDelegate {
                         self.lastClipCount = pb.changeCount
                     }
                 }
+            case "desktop":
+                if self.inputActive && !self.headlessTestMode {
+                    self.injector.showDesktop()
+                }
             case "bye":
                 self.stopActiveSession("主控端已断开")
             default:

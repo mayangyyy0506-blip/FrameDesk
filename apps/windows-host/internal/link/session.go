@@ -783,6 +783,10 @@ func (s *session) control(ch *webrtc.DataChannel) error {
 					lastClipSeq = s.sync.ClipboardSeq()
 				}
 			}
+		case "desktop":
+			if active && s.sync.ShowDesktop != nil {
+				s.sync.ShowDesktop()
+			}
 		case "bye":
 			return errors.New("主控端已断开")
 		default:

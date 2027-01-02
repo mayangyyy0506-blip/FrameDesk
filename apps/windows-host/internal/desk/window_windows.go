@@ -33,9 +33,10 @@ const (
 	stopping  = 4
 	checking  = 5
 
-	wmTrayIcon = 0x8020
-	trayShow   = 901
-	trayExit   = 902
+	wmTrayIcon    = 0x8020
+	trayShow      = 901
+	trayExit      = 902
+	trayAutoStart = 903
 )
 
 const (
@@ -250,6 +251,12 @@ func (w *window) showTrayMenu() {
 	}
 	defer destroyMenu.Call(menu)
 	appendMenuW.Call(menu, 0, trayShow, uintptr(unsafe.Pointer(wide("显示璐线主窗口"))))
+	flags := uintptr(0)
+	if AutoStartEnabled() {
+		flags = 0x0008 // MF_CHECKED
+	}
+	appendMenuW.Call(menu, flags, trayAutoStart, uintptr(unsafe.Pointer(wide("开机启动"))))
+	appendMenuW.Call(menu, 0x0800, 0, 0) // MF_SEPARATOR
 	appendMenuW.Call(menu, 0, trayExit, uintptr(unsafe.Pointer(wide("退出璐线"))))
 	var pt struct{ x, y int32 }
 	getCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
@@ -501,6 +508,22 @@ func (w *window) command(id int) {
 	case id == trayShow:
 		showWindow.Call(w.hwnd, 9) // SW_RESTORE
 		setForegroundWnd.Call(w.hwnd)
+	case id == trayAutoStart:
+		want := !AutoStartEnabled()
+		if err := SetAutoStart(want); err != nil {
+			w.caption = err.Error()
+		} else if want {
+			w.caption = "已开启免 UAC 开机高权限自启：重启电脑后将自动静默就绪。"
+		} else {
+			w.caption = "已关闭开机高权限自启。"
+		}
+		if w.items[autoStartCheck] != 0 {
+			if AutoStartEnabled() {
+				sendMessage.Call(w.items[autoStartCheck], 0xf1, 1, 0)
+			} else {
+				sendMessage.Call(w.items[autoStartCheck], 0xf1, 0, 0)
+			}
+		}
 	case id == trayExit:
 		w.closing = true
 		if w.state == idle || w.state == waiting {
@@ -809,7 +832,7 @@ func (w *window) paint(hwnd uintptr) {
 	versionRect := w.rect(rx, height-30, rw, 22)
 	prevFont, _, _ := selectObject.Call(dc, w.small)
 	setTextColor.Call(dc, muted)
-	drawText.Call(dc, uintptr(unsafe.Pointer(wide("v0.1.0-alpha.34"))), ^uintptr(0), uintptr(unsafe.Pointer(&versionRect)), 0x8826) // right-aligned
+	drawText.Call(dc, uintptr(unsafe.Pointer(wide("v0.1.0-alpha.35"))), ^uintptr(0), uintptr(unsafe.Pointer(&versionRect)), 0x8826) // right-aligned
 	selectObject.Call(dc, prevFont)
 }
 
@@ -837,7 +860,7 @@ func (w *window) proc(hwnd uintptr, id uint32, wp, lp uintptr) uintptr {
 	case 0x111:
 		code := wp >> 16
 		ctrlID := int(wp & 0xffff)
-		if ctrlID == trayShow || ctrlID == trayExit {
+		if ctrlID == trayShow || ctrlID == trayExit || ctrlID == trayAutoStart {
 			w.command(ctrlID)
 		} else if ctrlID == address && code == 1 && w.state == idle {
 			w.bindSelected()
@@ -851,8 +874,8 @@ func (w *window) proc(hwnd uintptr, id uint32, wp, lp uintptr) uintptr {
 		w.poll()
 	case 0x312:
 		w.cancel()
-	case 0x10: // WM_CLOSE: hide to system tray when idle so elevated host stays ready with zero future UAC!
-		if w.trayAdded && !w.closing && w.state == idle {
+	case 0x10: // WM_CLOSE: always hide to system tray so host stays resident until user explicitly exits from tray!
+		if w.trayAdded && !w.closing {
 			showWindow.Call(hwnd, 0)
 			return 0
 		}

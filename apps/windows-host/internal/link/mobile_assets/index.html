@@ -399,7 +399,7 @@ body.posture-folded #orbPanel{padding:12px;border-radius:16px}
       <span id="pwaModeInfo">局域网 WebRTC 硬件解码</span>
     </div>
   </div>
-  <div id="appVersion">v0.1.0-alpha.34</div>
+  <div id="appVersion">v0.1.0-alpha.35</div>
 </div>
 
 <!-- ===== CONNECTING OVERLAY ===== -->
@@ -465,6 +465,7 @@ body.posture-folded #orbPanel{padding:12px;border-radius:16px}
       <button class="qk-btn" data-scan="1">Esc</button>
       <button class="qk-btn" data-scan="14">退格 ⌫</button>
       <button class="qk-btn" data-scan="28">回车 ↵</button>
+      <button class="qk-btn" data-action="desktop">显示桌面</button>
       <button class="qk-btn" data-action="rclick">右键</button>
     </div>
   </div>
@@ -540,6 +541,7 @@ body.posture-folded #orbPanel{padding:12px;border-radius:16px}
       <button class="sc-key" data-combo="copy">复制</button>
       <button class="sc-key" data-combo="paste">粘贴</button>
       <button class="sc-key" data-combo="alttab">切窗</button>
+      <button class="sc-key" data-action="desktop">桌面</button>
       <button class="sc-key" data-action="rclick">右键</button>
       <button class="sc-key" data-action="mclick">中键</button>
     </div>
@@ -3894,6 +3896,7 @@ document.getElementById("shortcutBar").addEventListener("click", (e) => {
   if (btn.dataset.combo === "copy") sendChord(29, false, 46, false);       // Ctrl/⌘+C
   else if (btn.dataset.combo === "paste") sendChord(29, false, 47, false); // Ctrl/⌘+V
   else if (btn.dataset.combo === "alttab") sendChord(56, false, 15, false);// Alt+Tab
+  else if (btn.dataset.action === "desktop") sendControl({ type: "desktop" });
   else if (btn.dataset.action === "rclick") sendClick(1, vp.cursorU, vp.cursorV);
   else if (btn.dataset.action === "mclick") sendClick(2, vp.cursorU, vp.cursorV);
   else if (btn.dataset.action === "ime") openIME();
@@ -3923,6 +3926,8 @@ document.getElementById("menuQuickKeys")?.addEventListener("click", (e) => {
   } else if (btn.dataset.combo === "switchapp") {
     if (isMac) sendChord(29, false, 15, false); // ⌘+Tab
     else sendChord(56, false, 15, false);       // Alt+Tab
+  } else if (btn.dataset.action === "desktop") {
+    sendControl({ type: "desktop" });
   } else if (btn.dataset.action === "rclick") {
     sendClick(1, vp.cursorU, vp.cursorV);
   }

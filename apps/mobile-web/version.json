@@ -1,12 +1,12 @@
 {
-  "version": "0.1.0-alpha.34",
-  "versionCode": 10034,
+  "version": "0.1.0-alpha.35",
+  "versionCode": 10035,
   "nativeVersionCode": 10027,
-  "bundleUrl": "https://cdn.jsdelivr.net/gh/mayangyyy0506-blip/FrameDesk@v0.1.0-alpha.34/apps/mobile-web/index.html",
+  "bundleUrl": "https://cdn.jsdelivr.net/gh/mayangyyy0506-blip/FrameDesk@v0.1.0-alpha.35/apps/mobile-web/index.html",
   "fallbackBundleUrls": [
-    "https://fastly.jsdelivr.net/gh/mayangyyy0506-blip/FrameDesk@v0.1.0-alpha.34/apps/mobile-web/index.html",
+    "https://fastly.jsdelivr.net/gh/mayangyyy0506-blip/FrameDesk@v0.1.0-alpha.35/apps/mobile-web/index.html",
     "https://github.com/mayangyyy0506-blip/FrameDesk/releases/latest/download/LuXian-Mobile-OTA.html"
   ],
   "hapUrl": "https://github.com/mayangyyy0506-blip/FrameDesk/releases/latest/download/LuXian-HarmonyOS-unsigned.hap",
-  "notes": "鸿蒙首页直连电脑列表点击「删」按钮新增二次确认弹窗（取消 / 确认删除），防止误触删除已配对电脑"
+  "notes": "1. 快捷键栏新增「显示桌面」按钮，一键缩小/隐藏电脑所有窗口回到桌面（Windows Win+D，Mac 隐藏窗口）。\n2. Mac 与 Windows 均支持常驻菜单栏/托盘图标：关闭或最小化不退出，并防止 macOS App Nap 休眠，手机随时秒连。\n3. Mac 与 Windows 托盘/菜单栏右键均新增「开机启动」勾选开关。\n4. Mac 应用正式安装至「应用程序」（/Applications/璐线.app），启动台可直接找到图标。"
 }

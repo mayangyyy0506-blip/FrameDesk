@@ -238,6 +238,16 @@ final class MacInputInjector {
         }
     }
 
+    func showDesktop() {
+        DispatchQueue.main.async {
+            for app in NSWorkspace.shared.runningApplications {
+                if app.activationPolicy == .regular && app.bundleIdentifier != "com.apple.finder" && !app.isHidden {
+                    app.hide()
+                }
+            }
+        }
+    }
+
     func releaseAll() {
         for btn in heldButtons.reversed() {
             postButton(btn, down: false, at: lastPoint)

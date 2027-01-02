@@ -8,3 +8,4 @@ func ClipboardSequence() uint32   { return 0 }
 func ReadClipboardText() string   { return "" }
 func WriteClipboardText(string)   {}
 func SetKeepAwake(bool)           {}
+func ShowDesktop()                {}

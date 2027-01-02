@@ -118,6 +118,7 @@ type DeskSync struct {
 	ReadClipboard  func() string
 	WriteClipboard func(string)
 	KeepAwake      func(bool)
+	ShowDesktop    func()
 }
 
 type Host struct {

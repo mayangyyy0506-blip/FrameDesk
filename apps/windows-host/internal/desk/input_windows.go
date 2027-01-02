@@ -79,6 +79,17 @@ func IsElevated() bool {
 	return token.IsElevated()
 }
 
+// ShowDesktop minimizes or restores all windows (Win+D) on Windows.
+func ShowDesktop() {
+	events := []nativeEvent{
+		keyboard(0x5b, 8|1),     // Left Win down (extended scan 0x5B)
+		keyboard(0x20, 8),       // D down (scan 0x20)
+		keyboard(0x20, 8|2),     // D up
+		keyboard(0x5b, 8|1|2),   // Left Win up
+	}
+	send(events)
+}
+
 // Apply must only be called by the authorized session's input loop.
 func (i *Input) Apply(msg []byte) error {
 	return i.applyWithCursor(msg, send, localDown, setCursorNormalized)

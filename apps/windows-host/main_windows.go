@@ -74,6 +74,7 @@ func main() {
 			ReadClipboard:  desk.ReadClipboardText,
 			WriteClipboard: desk.WriteClipboardText,
 			KeepAwake:      desk.SetKeepAwake,
+			ShowDesktop:    desk.ShowDesktop,
 		})
 		h.SetExternalBusy(clientBusy.Load)
 		h.SetRelay(link.LoadRelayConfig(stateDir))
